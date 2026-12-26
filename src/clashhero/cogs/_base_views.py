@@ -8,21 +8,25 @@ functions."""
 
 from __future__ import annotations
 
+import os
+import re
+import secrets
 import sqlite3
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Self
 
 import discord
 from discord.utils import escape_markdown
 
-from clashhero.cogs._accounts_ui import MAX_OPTIONS, th_emoji
+from clashhero.cogs._accounts_ui import MAX_OPTIONS, shown_now, th_emoji
 from clashhero.cogs._base import check_can_post, closed_channels, closed_lines, send_error
 from clashhero.cogs._log_embeds import star_icon
-from clashhero.cogs._roster_views import ChannelPicker, EphemeralView
+from clashhero.cogs._roster_views import ChannelPicker, EphemeralView, PostButton
 from clashhero.cogs._war_embeds import bold_count, cwl_season_label, plural
+from clashhero.cogs._war_views import answer_click, season_from_id, season_id
 from clashhero.constants import NEWEST_TOWN_HALL
 from clashhero.repos import bases as base_repo
 from clashhero.repos import cwl_bases as cwl_repo
@@ -30,26 +34,44 @@ from clashhero.repos.cwl_bases import CwlBaseSettings
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.units import static_top_town_hall
 from clashhero.utils.checks import require
-from clashhero.utils.fmt import MISSING, cell_text, clip, guild_color, ts
-from clashhero.utils.resolve import ResolveError
+from clashhero.utils.fmt import (
+    MISSING,
+    and_list,
+    cell_text,
+    clip,
+    display_width,
+    guild_color,
+    plain_name,
+    shown_name,
+    ts,
+)
+from clashhero.utils.resolve import NO_CLANS, ResolveError
 from clashhero.utils.seasons import cwl_season_id
 from clashhero.utils.style import FAILURE, ICONS, SEP, chip, chip_width, fail_embed, ok_embed
 
-BASE_WIDTH = 16  # columns of a base name in a round panel row
+BASE_WIDTH = 12  # columns of a base name in a round panel row: on a phone the player still fits beside it
+LIST_NAME_WIDTH = 40  # and at most in a list, where names aren't in a column
 NAME_WIDTH = 20  # columns of a player name (game names are at most 15 characters)
+PLAYERS_NAMED = 3  # in one line about players without a base, at most: more are only counted
 AUTO_SEND_BEFORE_LOCK = timedelta(hours=1)  # a round drafted late still sends by itself this early
 
+# ``delivered_via`` of a base that only a list in the channel names: nobody can message the player.
+LISTED = "list"
 # A round panel row's state: (icon, an ICONS key or emoji; what it means).
 ROW_STATES = {
     "draft": ("📝", "to send"),
     "none": ("warning", "no base"),
     "sent": ("📨", "sent"),
+    "listed": ("🔗", "not linked to Discord"),
     "set": ("done", "set"),
     "kept": ("📌", "kept"),
     "paused": ("⏸️", "swap paused"),  # no fresh base was left for their swap: Re-pick retries it
     "unknown": ("❔", "unknown base"),
 }
+REUSED = "♻️"  # behind the player's name: the base was used before
 DELIVERY_LABELS = {"dm": "DM", "channel": "channel", "both": "DM and channel"}
+# A word of a base's name: a number with the few letters before it ("TH19", "v2"), or letters.
+WORD = re.compile(r"[(\[{#]*([^\W\d_]{0,3}\d+|[^\W\d_]+(?:[-'’][^\W\d_]+)*)")
 
 
 def _icon(key: str) -> str:
@@ -79,40 +101,125 @@ def round_locked(round_row: Mapping[str, Any], now: datetime) -> bool:
     return locks is None or now >= locks or _field(round_row, "recorded_at") is not None
 
 
+def panel_link(round_row: Mapping[str, Any], text: str) -> str:
+    """``text``, as a link to the round's panel when it has one."""
+    channel_id, message_id = round_row["panel_channel_id"], round_row["panel_message_id"]
+    if not (channel_id and message_id):
+        return text
+    return f"[{text}](https://discord.com/channels/{round_row['guild_id']}/{channel_id}/{message_id})"
+
+
 def row_state(a: Mapping[str, Any]) -> str:
     """The ROW_STATES key for an assignment row."""
     status = a["status"]
-    if status == "kept" and a["reason"] == "paused":
-        return "paused"
-    if status == "kept":
-        return "kept" if a["base_id"] is not None else "unknown"
-    if status == "draft" and a["base_id"] is None:
-        return "none"
+    if status == "kept" and a["reason"] in ("paused", "unknown"):
+        return a["reason"]
+    if a["base_id"] is None and status != "withdrawn":
+        return "none"  # there was none for them, or it was deleted
+    if status == "sent" and _field(a, "delivered_via") == LISTED:
+        return "listed"
     return status
 
 
-def _base_text(a: Mapping[str, Any], bases: Mapping[int, Mapping[str, Any]]) -> str:
-    base = bases.get(a["base_id"])
-    if base is None:
-        return MISSING
-    name = cell_text(base["name"], BASE_WIDTH)
-    return f"{name} (reused)" if a["reused"] else name
+def repickable(a: Mapping[str, Any]) -> bool:
+    """Whether **Re-pick** picks this player's base again: one the bot picked that hasn't gone out (not a
+    leader's pick), a swap paused because no fresh base was left, or no base at all: there was none, or
+    it was deleted."""
+    return row_state(a) in ("none", "paused") or (a["status"] == "draft" and a["reason"] != "leader")
+
+
+def count_without_base(rows: Iterable[Mapping[str, Any]]) -> int:
+    """How many of a round's players have no base."""
+    return sum(row_state(a) == "none" for a in rows)
+
+
+def no_bases_text(without: int) -> str:
+    """Why nothing is sent or picked while players have no base."""
+    who = plural(without, "player")
+    return f"There are no bases for {who}. Add some with `/bases panel`, then press **Re-pick**."
+
+
+def without_base_line(without: int) -> str:
+    """The same, below what did go out or was picked."""
+    who = plural(without, "player")
+    return f"{_icon('warning')} No base for {who}: add some with `/bases panel`, then press **Re-pick**."
+
+
+def missing_base_text(names: Sequence[str], without: int) -> str:
+    """What to do for the players who have no base though there is one for them (``names``: as a line
+    shows them). ``without``: how many more there is none for."""
+    if without:
+        there = "There's a base" if len(names) == 1 else "There are bases"
+        return (
+            f"{there} for {len(names)} of the {len(names) + without} players without one: press "
+            "**Re-pick**, or add more with `/bases panel` first."
+        )
+    if len(names) > PLAYERS_NAMED:
+        return f"There are bases for all {len(names)} players without one: press **Re-pick**."
+    return f"No base: {and_list(names)}. Give them one with **Re-pick** or **Change a base**."
+
+
+def short_names(bases: Iterable[Mapping[str, Any]], shown: Iterable[int], width: int) -> dict[int, str]:
+    """What stands for each of the ``shown`` bases in at most ``width`` columns. A name that fits a round
+    panel stays whole. The names of a pack start alike ("Pack CWL | 14 | box"), so a longer one loses the
+    words that another base of its Town Hall starts with too, except its last two. Where that makes two
+    bases read the same (two packs with a "14 | box"), the first word that tells them apart goes in
+    front."""
+    names = {b["id"]: cell_text(b["name"]) for b in bases}
+    words = {i: list(WORD.finditer(name)) for i, name in names.items()}
+    keys = {i: tuple(m[1].casefold() for m in found) for i, found in words.items()}
+    halls = {b["id"]: b["town_hall"] for b in bases}
+    starts = Counter((halls[i], key[:n]) for i, key in keys.items() for n in range(1, len(key) + 1))
+    drop, texts = {}, {}  # how many words each loses, and what is left
+
+    def rest(i: int) -> str:
+        return names[i][words[i][drop[i]].start() :] if drop[i] else names[i]
+
+    for i in set(shown) & names.keys():
+        shared = sum(starts[halls[i], keys[i][:n]] > 1 for n in range(1, len(keys[i]) + 1))
+        whole = display_width(names[i]) <= BASE_WIDTH
+        drop[i] = 0 if whole else max(0, min(shared, len(keys[i]) - 2))
+        texts[i] = clip(rest(i), width)
+    for _ in range(3):  # what tells the bases apart may be the same again for some of them
+        alike: dict[tuple[int, str], list[int]] = {}
+        for i, text in texts.items():
+            alike.setdefault((halls[i], text), []).append(i)
+        for group in alike.values():
+            if len(group) == 1:
+                continue
+            first = len(os.path.commonprefix([keys[i] for i in group]))
+            for i in group:
+                if first < drop[i]:
+                    lead = clip(words[i][first][1], max(4, width - display_width(rest(i)) - 1))
+                    texts[i] = clip(f"{lead} {rest(i)}", width)
+                else:
+                    texts[i] = _clip_start(names[i], width)
+    return texts
+
+
+def _clip_start(text: str, width: int) -> str:
+    """The end of ``text`` in at most ``width`` columns, after an ellipsis when it's cut."""
+    if display_width(text) <= width:
+        return text
+    while display_width(text) >= width:
+        text = text[1:]
+    return f"…{text}"
 
 
 def _th_text(level: int | None) -> str:
     return f"TH{level}" if level else MISSING
 
 
-def panel_row(
-    a: Mapping[str, Any], bases: Mapping[int, Mapping[str, Any]], *, th_width: int, base_width: int
-) -> str:
+def panel_row(a: Mapping[str, Any], names: Mapping[int, str], *, th_width: int, base_width: int) -> str:
     """``<th16> 📝 `Ring    ` Alpha``: the Town Hall, the state, the base in a padded chip, and
-    the player's name last, so a wide name can't push the other columns out of line."""
+    the player's name last, so a wide name can't push the other columns out of line. ``names``: as
+    ``short_names`` gives them."""
     th = a["town_hall"]
     th_txt = EMOJIS.town_hall(th) or chip(_th_text(th), th_width, right=False)
     icon = _icon(ROW_STATES[row_state(a)][0])
-    name = escape_markdown(cell_text(a["player_name"] or a["player_tag"], NAME_WIDTH))
-    return " ".join((th_txt, icon, chip(_base_text(a, bases), base_width, right=False), name))
+    base = chip(names.get(a["base_id"], MISSING), base_width, right=False)
+    name = escape_markdown(cell_text(shown_name(a["player_name"], a["player_tag"]), NAME_WIDTH))
+    return " ".join((th_txt, icon, base, name, *([REUSED] if a["reused"] else [])))
 
 
 def auto_send_at(round_row: Mapping[str, Any], minutes: int) -> datetime | None:
@@ -129,17 +236,39 @@ def auto_send_at(round_row: Mapping[str, Any], minutes: int) -> datetime | None:
     return due
 
 
-def _send_line(round_row: Mapping[str, Any], settings: CwlBaseSettings, to_send: int) -> str:
-    if round_row["sent_at"]:
-        return f"📨 Sent {ts(round_row['sent_at'], 'R')}"
-    if not to_send:
-        return f"{_icon('done')} Nothing to send: everyone keeps their base."
-    if not settings.enabled:
-        return f"{_icon('warning')} Turned off: won't send by itself (a leader can still send it)"
-    due = auto_send_at(round_row, settings.auto_send_after_minutes) if settings.auto_send else None
-    if due is not None:
-        return f"{_icon('time')} Sends by itself {ts(due, 'R')} unless a leader sends it sooner"
-    return f"{_icon('time')} Waiting for a leader to send it"
+def _auto_send_due(round_row: Mapping[str, Any], settings: CwlBaseSettings) -> datetime | None:
+    """When the round's bases go out by themselves; None when they wait for a leader."""
+    if not (settings.enabled and settings.auto_send):
+        return None
+    return auto_send_at(round_row, settings.auto_send_after_minutes)
+
+
+def _send_line(
+    round_row: Mapping[str, Any], settings: CwlBaseSettings, states: Mapping[str, int], *, locked: bool
+) -> str:
+    """Whether the round's bases went out, when they will, or why there's nothing to send. ``states``:
+    how many of its players are in each of the ROW_STATES."""
+    given = states["sent"] + states["listed"] + states["set"]
+    went_out = given and round_row["sent_at"]
+    if not (states["draft"] or went_out):
+        if states["none"]:
+            have = "had" if locked else "has" if states["none"] == 1 else "have"
+            return f"{_icon('warning')} Nothing to send: {plural(states['none'], 'player')} {have} no base"
+        # A swap after a 3-star goes out at once, also in a round where nobody else gets a new base.
+        return f"{_icon('done')} Nothing to send: everyone {'else ' if given else ''}keeps their base"
+    if locked and not went_out:
+        return f"{_icon('warning')} Never sent: the round locked first"
+    if went_out:
+        text = f"📨 Sent {ts(round_row['sent_at'], 'R')}"
+    elif round_row["sent_at"]:  # it reached nobody, or the bases that did go out were deleted
+        text = f"{_icon('warning')} Still to send: a leader can press **Send now**"
+    elif not settings.enabled:
+        text = f"{_icon('warning')} CWL bases are off: no auto-send (a leader can still send it)"
+    elif (due := _auto_send_due(round_row, settings)) is not None:
+        text = f"{_icon('time')} Auto-send {ts(due, 'R')} unless a leader sends it sooner"
+    else:
+        text = f"{_icon('time')} Waiting for a leader to send it"
+    return f"{text}{SEP}Delivery: {DELIVERY_LABELS[settings.delivery]}"
 
 
 def round_panel_message(
@@ -154,37 +283,49 @@ def round_panel_message(
 ) -> tuple[discord.Embed, discord.ui.View]:
     """The round panel: the season and round, when the bases lock, whether they went out, then one
     row per player (Town Hall, state, base, name last) and what the state icons mean; with the
-    leaders' buttons (change a base, re-pick, send, settings). Once the round has locked (as of
-    ``now``, default the clock), only Settings still works."""
+    leaders' buttons (change a base, re-pick, send, settings), greyed out while there's nothing to do
+    with them. Once the round has locked (as of ``now``, default the clock), only Settings still
+    works."""
     rows = [a for a in assignments if a["status"] != "withdrawn"]
     states = Counter(row_state(a) for a in rows)
-    locks = parse_time(round_row["locks_at"])
+    locks, locked = parse_time(round_row["locks_at"]), round_locked(round_row, now or datetime.now(UTC))
+    meanings = {key: meaning for key, (_, meaning) in ROW_STATES.items()}
+    if locked:
+        meanings["draft"] = "not sent"
     season = cwl_season_label(round_row["season_id"])
     lines = [
         f"{_icon('cwl')} **CWL {season}**{SEP}Round **{round_row['round_no']}**",
-        f"{_icon('lock')} Bases lock {ts(locks, 'f')} ({ts(locks, 'R')})",
-        _send_line(round_row, settings, states["draft"])
-        + f"{SEP}Delivery: {DELIVERY_LABELS[settings.delivery]}",
+        f"{_icon('lock')} Bases {'locked' if locked else 'lock'} {ts(locks, 'f')} ({ts(locks, 'R')})",
+        _send_line(round_row, settings, states, locked=locked),
         SEP.join(
             [plural(len(rows), "player")]
-            + [f"{n} {ROW_STATES[key][1]}" for key in ROW_STATES if (n := states[key])]
+            + [f"{n} {meaning}" for key, meaning in meanings.items() if (n := states[key])]
         ),
         "",
     ]
+    names = short_names(bases.values(), {a["base_id"] for a in rows}, BASE_WIDTH)
     th_width = chip_width(_th_text(a["town_hall"]) for a in rows)
-    base_width = chip_width(_base_text(a, bases) for a in rows)
-    lines += [panel_row(a, bases, th_width=th_width, base_width=base_width) for a in rows]
+    base_width = chip_width(names.get(a["base_id"], MISSING) for a in rows)
+    lines += [panel_row(a, names, th_width=th_width, base_width=base_width) for a in rows]
     if rows:
-        legend = [f"{_icon(icon)} {meaning}" for key, (icon, meaning) in ROW_STATES.items() if states[key]]
+        legend = [f"{_icon(ROW_STATES[key][0])} {text}" for key, text in meanings.items() if states[key]]
+        if any(a["reused"] for a in rows):
+            legend.append(f"{REUSED} used earlier this season")
         lines += ["", "-# " + SEP.join(legend)]
     title = f"Round {round_row['round_no']} bases"
     if clan_name:
         title += f"{SEP}{escape_markdown(clan_name)}"
     embed = discord.Embed(title=title[:256], description="\n".join(lines), color=color)
-    locked = round_locked(round_row, now or datetime.now(UTC))
+    works = {
+        "change": True,
+        "repick": any(repickable(a) for a in rows),
+        "send": bool(states["draft"] or states["none"]),  # without a base to send it says what to do
+        "settings": True,
+    }
     view = discord.ui.View(timeout=None)
     for action in ROUND_ACTIONS:
-        view.add_item(RoundButton(round_row["id"], action, disabled=locked and action != "settings"))
+        off = not works[action] or (locked and action != "settings")
+        view.add_item(RoundButton(round_row["id"], action, disabled=off))
     return embed, view
 
 
@@ -296,8 +437,11 @@ class RoundButton(
         from clashhero.cogs._cwl_base_rounds import repick_round
 
         await interaction.response.defer(ephemeral=True, thinking=True)
-        report = await repick_round(interaction.client, rnd["id"])
-        await interaction.followup.send(embed=repick_embed(report), ephemeral=True)
+        bot = interaction.client
+        report = await repick_round(bot, rnd["id"])
+        rnd = await cwl_repo.get_round(bot.db, rnd["id"]) or rnd  # it may have gone out meanwhile
+        settings = await cwl_repo.get_settings(bot.db, rnd["guild_id"], rnd["clan_tag"])
+        await interaction.followup.send(embed=repick_embed(report, rnd, settings), ephemeral=True)
 
     async def _send(self, interaction: discord.Interaction, rnd: Mapping[str, Any]) -> None:
         from clashhero.cogs import _cwl_base_rounds as rounds
@@ -310,10 +454,13 @@ class RoundButton(
             await rounds.refresh_panel(bot, rnd["id"])
             return
         if report.sent or report.undelivered or report.held_up:
-            color = await guild_color(bot, rnd["guild_id"])
-            embed = discord.Embed(
-                description=rounds.send_summary(rnd, report, interaction.user.id), color=color
+            embed = rounds.send_answer(
+                rnd, report, interaction.user.id, color=await guild_color(bot, rnd["guild_id"])
             )
+        elif report.missing:
+            embed = fail_embed(missing_base_text(report.missing, report.without))
+        elif report.without:
+            embed = fail_embed(no_bases_text(report.without))
         else:
             embed = ok_embed("Nothing to send: every base drafted for this round has gone out.")
         await interaction.followup.send(embed=embed, ephemeral=True)
@@ -322,32 +469,172 @@ class RoundButton(
         await SettingsView.show(interaction, interaction.client, rnd["guild_id"], rnd["clan_tag"])
 
 
-DYNAMIC_ITEMS = (BaseSetButton, RoundButton)
+def _going_out(round_row: Mapping[str, Any], settings: CwlBaseSettings) -> str:
+    """When the bases picked again for a round reach the players."""
+    if round_row["sent_at"]:
+        return "Press **Send now** to send them."
+    due = _auto_send_due(round_row, settings)
+    if due is None:
+        return "They go out when a leader presses **Send now**."
+    if due <= datetime.now(UTC):
+        return "They go out within a minute."
+    return f"They go out at {ts(due, 't')}, or now with **Send now**."
 
 
-def repick_embed(report: Any) -> discord.Embed:
-    """What a re-pick changed (``report``: a ``RepickReport``)."""
+def repick_embed(report: Any, round_row: Mapping[str, Any], settings: CwlBaseSettings) -> discord.Embed:
+    """What a re-pick changed (``report``: a ``RepickReport``), and when the new bases go out."""
     if not report.redrafted:
         return ok_embed(
             "Nothing to re-pick: no base the bot picked is waiting to be sent, and no swap is paused."
         )
+    if not report.changes and report.without:
+        return fail_embed(no_bases_text(report.without))
     if not report.changes:
         return ok_embed("Nothing changed: the bot's picks are still the best fresh bases.")
     lines = [f"Re-picked {plural(len(report.changes), 'base')}:"]
     for c in report.changes:
         new = f"keeps {_md(c.new)} (no fresh base left)" if c.kept else _md(c.new)
-        lines.append(f"**{_md(c.player)}**: {_md(c.old)} → {new}")
-    lines.append(
-        "-# A leader's picks and bases sent, set or kept stay as they are. New picks go out with the "
-        "round, or with **Send now** once it went out."
-    )
+        lines.append(f"**{c.player}**: {_md(c.old)} → {new}")
+    if any(c.new and not c.kept for c in report.changes):
+        lines.append(_going_out(round_row, settings))
+    if report.without:
+        lines.append(without_base_line(report.without))
+    lines.append("-# A leader's picks and bases sent, set or kept stay as they are.")
     return ok_embed("\n".join(lines))
+
+
+# ------------------------------------------------------------------ private panels, and a restart
+
+RUN = secrets.token_hex(4)  # this run of the bot
+REOPEN = {  # how leaders get back to a private view, by the word in the ids of its controls
+    "panel": "Open a new panel with `/bases panel`.",
+    "round": "Press **Change a base** on the round's panel again.",
+}
+
+
+class PanelView(EphemeralView):
+    """A private view. After a restart nothing stands behind it any more, though its buttons and menus
+    still look alive. So their ids name the run of the bot that made them, and ``OldControl`` answers
+    for those of an earlier one."""
+
+    reopen = "panel"  # a key of REOPEN
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        for item in self.children:  # its decorated buttons, which don't come by ``add_item``
+            self._name_run(item)
+
+    def add_item(self, item: discord.ui.Item) -> Self:
+        self._name_run(item)
+        return super().add_item(item)
+
+    def _name_run(self, item: discord.ui.Item) -> None:
+        if item.is_dispatchable() and not item.custom_id.startswith("bases:"):
+            item.custom_id = f"bases:{RUN}:{self.reopen}:{item.custom_id}"
+
+
+class OldControl(
+    discord.ui.DynamicItem[discord.ui.Item], template=rf"bases:(?!{RUN}:)\w+:(?P<reopen>\w+):.+"
+):
+    """A button or menu of a private view that an earlier run of the bot made: the message turns into
+    how to open a new one."""
+
+    def __init__(self, item: discord.ui.Item, reopen: str) -> None:
+        super().__init__(item)
+        self.reopen = reopen
+
+    @classmethod
+    async def from_custom_id(
+        cls, interaction: discord.Interaction, item: discord.ui.Item, match: Any
+    ) -> OldControl:
+        return cls(item, match["reopen"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        text = (
+            "ClashHero has restarted since this was opened, so its buttons don't work any more. "
+            + REOPEN.get(self.reopen, REOPEN["panel"])
+        )
+        await interaction.response.edit_message(embed=fail_embed(text), view=None, attachments=[])
+
+
+class UsageRoundSelect(
+    discord.ui.DynamicItem[discord.ui.Select],
+    template=r"cwlbase:usage:(?P<tag>[0289PYLQGRJCUV]*):(?P<season>\d{4})",
+):
+    """The rounds in which a clan used bases (no tag: uses recorded without a clan), below its list in
+    ``/bases usage``. Picking one shows it there, or in private to anybody who didn't ask for the list."""
+
+    def __init__(
+        self, clan_tag: str | None, season: str, options: Sequence[discord.SelectOption] = ()
+    ) -> None:
+        super().__init__(
+            discord.ui.Select(
+                custom_id=f"cwlbase:usage:{(clan_tag or '').lstrip('#')}:{season_id(season)}",
+                placeholder="Pick a round",
+                options=list(options) or [discord.SelectOption(label=MISSING, value="0")],
+            )
+        )
+        self.clan_tag, self.season = clan_tag, season
+
+    @classmethod
+    async def from_custom_id(
+        cls, interaction: discord.Interaction, item: discord.ui.Select, match: Any
+    ) -> UsageRoundSelect:
+        return cls(
+            f"#{match['tag']}" if match["tag"] else None, season_from_id(match["season"]), item.options
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from clashhero.cogs.bases import usage_page
+
+        async def render() -> tuple[list[discord.Embed], discord.ui.View]:
+            bot, guild_id = interaction.client, interaction.guild_id
+            rows = await base_repo.usage_report(bot.db, guild_id, self.season)
+            theirs = [r for r in rows if r["clan_tag"] == self.clan_tag]
+            picked = int(self.item.values[0])
+            return await usage_page(bot, guild_id, self.clan_tag, self.season, theirs, picked)
+
+        await answer_click(interaction, render)
+
+
+DYNAMIC_ITEMS = (BaseSetButton, RoundButton, UsageRoundSelect, OldControl)
 
 
 # ------------------------------------------------------------------ changing a base
 
 
 PLAYER_MENUS = 2  # menus of 25 players: a CWL lineup is at most 30
+MORE_BASES = "more"  # the last option of a menu that can't hold every base
+BASES_PER_PAGE = MAX_OPTIONS - 1  # beside it
+
+
+class BaseSelect(discord.ui.Select):
+    """A menu of bases. When they don't all fit, its last option turns the page; the view offers them
+    again then (``turn``), as they may have changed. After the last page comes the first."""
+
+    def __init__(self, *, row: int) -> None:
+        super().__init__(placeholder="Base", row=row)
+        self.start = 0
+
+    @property
+    def turned(self) -> bool:
+        return self.values == [MORE_BASES]
+
+    def offer(self, options: Sequence[discord.SelectOption], *, turn: bool = False) -> None:
+        total = len(options)
+        if total <= MAX_OPTIONS:
+            self.options, self.placeholder = list(options), "Base"
+            return
+        after = self.start + BASES_PER_PAGE
+        self.start = after if turn and after < total else 0
+        shown = options[self.start : self.start + BASES_PER_PAGE]
+        more = discord.SelectOption(
+            label="More bases",
+            value=MORE_BASES,
+            description=shown_now(self.start, len(shown), total),
+            emoji="➡️",
+        )
+        self.options, self.placeholder = [*shown, more], f"Base ({total})"
 
 
 def _choice_text(choice: Any) -> str:
@@ -366,12 +653,14 @@ class _PlayerSelect(discord.ui.Select):
         await flow.pick_player(interaction, int(self.values[0]))
 
 
-class ChangeBaseFlow(EphemeralView):
+class ChangeBaseFlow(PanelView):
     """**Change a base** on a round panel: pick a player (two menus for a lineup over 25), then a
     base for their Town Hall: fresh ones first, then the ones the clan used this season (marked),
     and one another player has this round named (the leader may still give it). Picking one saves
     it as the leader's pick; once the round went out, it's sent to the player at once. The menus
     stay, for the next change."""
+
+    reopen = "round"
 
     def __init__(self, bot, rnd: Mapping[str, Any], *, color: discord.Color | None) -> None:
         super().__init__(timeout=900)
@@ -379,7 +668,7 @@ class ChangeBaseFlow(EphemeralView):
         self.row: Mapping[str, Any] | None = None  # the player being changed
         self.bases: dict[int, Mapping[str, Any]] = {}
         self.player_selects: list[discord.ui.Select] = []
-        self.base_select = discord.ui.Select(placeholder="Base", row=PLAYER_MENUS)
+        self.base_select = BaseSelect(row=PLAYER_MENUS)
         self.base_select.callback = self.pick_base
 
     async def reload(self) -> None:
@@ -409,7 +698,7 @@ class ChangeBaseFlow(EphemeralView):
         state = ROW_STATES[row_state(a)][1]
         text = SEP.join((_th_text(a["town_hall"]), base["name"] if base else MISSING, state))
         return discord.SelectOption(
-            label=clip(a["player_name"] or a["player_tag"], 100),
+            label=clip(shown_name(a["player_name"], a["player_tag"]), 100),
             value=str(a["id"]),
             description=clip(text, 100),
             emoji=th_emoji(a["town_hall"]),
@@ -421,7 +710,7 @@ class ChangeBaseFlow(EphemeralView):
         else:
             base = self.bases.get(self.row["base_id"])
             text = (
-                f"**{_md(self.row['player_name'] or self.row['player_tag'])}** "
+                f"**{plain_name(self.row['player_name'], self.row['player_tag'])}** "
                 f"({_th_text(self.row['town_hall'])}) has **{_md(base['name'] if base else None)}**. "
                 "Pick their new base: fresh ones come first."
             )
@@ -430,7 +719,10 @@ class ChangeBaseFlow(EphemeralView):
             title=f"Change a base{SEP}Round {self.round_no}", description=text, color=self.color
         )
 
-    async def pick_player(self, interaction: discord.Interaction, assignment_id: int) -> None:
+    async def pick_player(
+        self, interaction: discord.Interaction, assignment_id: int, *, turn: bool = False
+    ) -> None:
+        """Offer the bases for this player (``turn``: the next page of them)."""
         from clashhero.cogs import _cwl_base_rounds as rounds
 
         await require(interaction)
@@ -450,13 +742,11 @@ class ChangeBaseFlow(EphemeralView):
                 f"There are no {th} war or CWL bases in the library. Add some with `/bases panel`."
             )
         self.row = row
-        self.base_select.options = [
+        options = [
             discord.SelectOption(label=clip(c.name, 100), value=str(c.id), description=_choice_text(c))
-            for c in choices[:MAX_OPTIONS]
+            for c in choices
         ]
-        self.base_select.placeholder = (
-            "Base" if len(choices) <= MAX_OPTIONS else f"Base: the first {MAX_OPTIONS} of {len(choices)}"
-        )
+        self.base_select.offer(options, turn=turn)
         if self.base_select not in self.children:
             self.add_item(self.base_select)
         await interaction.response.edit_message(embed=self.embed(), view=self)
@@ -467,6 +757,9 @@ class ChangeBaseFlow(EphemeralView):
         await require(interaction)
         if self.row is None:
             raise ResolveError("Pick a player first.")
+        if self.base_select.turned:
+            await self.pick_player(interaction, self.row["id"], turn=True)
+            return
         await interaction.response.defer()  # a base changed after sending is sent at once
         change = await change_base(self.bot, self.round_id, self.row["id"], int(self.base_select.values[0]))
         self.row = None
@@ -480,11 +773,15 @@ VIA_TEXTS = {"dm": "by DM", "channel": "in the clan's channel", "both": "by DM a
 
 def change_embed(change: Any) -> discord.Embed:
     """What a leader's base change did (``change``: a ``BaseChange``)."""
-    who, base = _md(change.player), _md(change.base)
+    who, base = change.player, _md(change.base)
     if change.outcome == "same":
         return ok_embed(f"**{who}** already has **{base}**: nothing changed.")
     if change.outcome == "draft":
         return ok_embed(f"**{who}** gets **{base}**. It goes out with the round's other bases.")
+    if change.outcome == "sent" and change.via == LISTED:
+        return ok_embed(
+            f"**{who}** now has **{base}**. I can't message them, so I posted it in the clan's channel."
+        )
     if change.outcome == "sent":
         return ok_embed(
             f"Sent **{base}** to **{who}** {VIA_TEXTS[change.via]}. The **Base set ✅** button on "
@@ -509,7 +806,6 @@ CC_TROOPS_MAX = 200  # characters of a base's clan castle troops
 NOTES_MAX = 500  # characters of a base's notes (as /bases add)
 LINK_MAX = 500  # characters of its copy link: Discord takes at most 512 on a button
 NO_BASES = "No bases yet. Press **Add base** to add one."
-NO_CLANS = "No clans are linked to this server yet. Use `/setup clan`."
 GONE = "This base was deleted."
 ALL_ROUNDS = 100  # above any CWL round number: "handed out in an earlier round" then means any round
 SWAP_LABELS = {0: "never", 1: "every round"}
@@ -554,6 +850,7 @@ class Library:
     clan_tag: str | None = None
     used: set[int] = field(default_factory=set)  # used or handed out this season
     uses: Counter[int] = field(default_factory=Counter)  # recorded uses this season
+    cwl: str | None = None  # whether the clan's players get CWL bases (``cwl_line``)
 
     def town_halls(self) -> list[int]:
         """The Town Halls that have bases, highest first."""
@@ -566,7 +863,8 @@ class Library:
         """A Town Hall's bases: fresh ones first, then the clan's used ones, then the layouts CWL
         never hands out; by name within each."""
         rows = [b for b in self.bases if b["town_hall"] == town_hall]
-        return sorted(rows, key=lambda b: (not self.is_fresh(b), not in_cwl_pool(b), b["name"].lower()))
+        order = base_repo.name_order
+        return sorted(rows, key=lambda b: (not self.is_fresh(b), not in_cwl_pool(b), order(b["name"])))
 
     def fresh(self, rows: Sequence[Mapping[str, Any]]) -> int:
         return sum(self.is_fresh(b) for b in rows)
@@ -578,6 +876,22 @@ async def clan_use_counts(db, guild_id: int, clan_tag: str) -> Counter[int]:
     return Counter(r["base_id"] for r in rows if r["clan_tag"] in (clan_tag, None))
 
 
+async def cwl_line(db, guild_id: int, clan_tag: str) -> str:
+    """Whether the clan's players get CWL bases from the bot, and where to see those of the round in
+    preparation."""
+    if await managed_elsewhere(db, guild_id, clan_tag):
+        return f"{ICONS['cwl']} **CWL bases** for this clan are handed out in another server."
+    s = await cwl_repo.get_settings(db, guild_id, clan_tag)
+    line = f"{ICONS['cwl']} **CWL bases: {'on' if s.enabled else 'off'}**{SEP}"
+    if not s.enabled:
+        return f"{line}turn them on under **Settings**, and I pick every player a base for each round"
+    now = datetime.now(UTC)
+    for rnd in reversed(await cwl_repo.open_rounds(db, guild_id, clan_tag)):
+        if rnd["panel_message_id"] and not round_locked(rnd, now):
+            return line + panel_link(rnd, f"Round {rnd['round_no']}'s bases")
+    return f"{line}each round's bases come to <#{s.channel_id}> when its preparation starts"
+
+
 async def load_library(db, guild_id: int, clan_tag: str | None) -> Library:
     """The library, with ``clan_tag``'s use this season counted as drafting counts it."""
     bases = list(await base_repo.all_bases(db, guild_id))
@@ -586,16 +900,18 @@ async def load_library(db, guild_id: int, clan_tag: str | None) -> Library:
     season = cwl_season_id()
     used = await base_repo.used_this_season(db, guild_id, clan_tag, season)
     used |= await cwl_repo.assigned_this_season(db, guild_id, clan_tag, season, before_round=ALL_ROUNDS)
-    return Library(bases, clan_tag, used, await clan_use_counts(db, guild_id, clan_tag))
+    uses = await clan_use_counts(db, guild_id, clan_tag)
+    return Library(bases, clan_tag, used, uses, await cwl_line(db, guild_id, clan_tag))
 
 
 def library_embed(lib: Library, *, clan_name: str | None, color: discord.Color | None) -> discord.Embed:
     """The panel: the totals, then per Town Hall (highest first) its bases and how many are fresh
-    for the clan, in padded chips so the columns line up."""
+    for the clan, in padded chips so the columns line up, and whether its players get CWL bases."""
     title = "Base library" + (f"{SEP}{escape_markdown(clan_name)}" if clan_name else "")
+    about_cwl = ["", lib.cwl] if lib.cwl else []
     if not lib.bases:
         text = f"{NO_BASES} A base takes a screenshot, a name, its copy link, CC troops and notes."
-        return discord.Embed(title=title, description=text, color=color)
+        return discord.Embed(title=title, description="\n".join([text, *about_cwl]), color=color)
     ths = lib.town_halls()
     rows = {th: lib.at(th) for th in ths}
     counts = {th: plural(len(rows[th]), "base") for th in ths}
@@ -614,6 +930,7 @@ def library_embed(lib: Library, *, clan_name: str | None, color: discord.Color |
         if clan_name:
             parts.append(chip(fresh[th], fresh_width))
         lines.append(SEP.join(parts))
+    lines += about_cwl
     if clan_name:
         lines += [
             "",
@@ -655,7 +972,7 @@ class _ClanSelect(discord.ui.Select):
         await panel.select_clan(interaction, self.values[0])
 
 
-class LibraryPanel(EphemeralView):
+class LibraryPanel(PanelView):
     """``/bases panel``: how many bases the server has per Town Hall and how many are fresh for a
     clan this CWL season, a menu to pick that clan, and buttons to add, browse and post bases and
     to change the clan's CWL base settings. Private, for managers; every control checks again."""
@@ -749,7 +1066,13 @@ class LibraryPanel(EphemeralView):
         if self.clan_tag is None:
             raise ResolveError(NO_CLANS)
         await SettingsView.show(
-            interaction, self.bot, self.guild_id, self.clan_tag, clan_name=self.clan_name, color=self.color
+            interaction,
+            self.bot,
+            self.guild_id,
+            self.clan_tag,
+            clan_name=self.clan_name,
+            color=self.color,
+            panel=self,
         )
 
     async def _open_browser(self, interaction: discord.Interaction, mode: str) -> None:
@@ -762,10 +1085,6 @@ class LibraryPanel(EphemeralView):
         browser.origin = interaction
 
 
-def _on_off(value: bool) -> str:
-    return f"**{'on' if value else 'off'}**"
-
-
 def swap_label(every: int) -> str:
     return SWAP_LABELS.get(every, f"every {every} rounds")
 
@@ -774,29 +1093,48 @@ def delay_label(minutes: int) -> str:
     return plural(minutes // 60, "hour") if minutes % 60 == 0 else plural(minutes, "minute")
 
 
+def turned_on_text(s: CwlBaseSettings) -> str:
+    """What happens next, once a clan's CWL bases are turned on."""
+    if s.auto_send:
+        then = f"**{delay_label(s.auto_send_after_minutes)}** later they go out by themselves."
+    else:
+        then = "They go out when a leader presses **Send now**."
+    return (
+        "CWL bases are **on**. When a round's preparation starts, I post who gets which base in "
+        f"<#{s.channel_id}>, for you to change. {then}"
+    )
+
+
 def settings_embed(
     s: CwlBaseSettings, *, clan_name: str, color: discord.Color | None, closed: Sequence[str] = ()
 ) -> discord.Embed:
-    """A clan's CWL base layout settings, one line each, and who changed them last and when
-    (left out until they're first saved). ``closed``: why the channel takes no posts."""
-    channel = f"<#{s.channel_id}>" if s.channel_id else MISSING
-    lines = [
-        f"{ICONS['cwl']} CWL base layouts: {_on_off(s.enabled)}",
-        f"📨 Delivery: **{DELIVERY_LABELS.get(s.delivery, s.delivery)}**{SEP}channel: {channel}",
-        f"🔄 New bases: **{swap_label(s.swap_every)}**"
-        f"{SEP}{star_icon()} only after a 3-star: {_on_off(s.only_three_starred)}",
-        f"{ICONS['time']} Send by itself: {_on_off(s.auto_send)}"
-        f"{SEP}after **{delay_label(s.auto_send_after_minutes)}**",
-        f"🔔 Reminders: {_on_off(s.reminders)}",
-        f"♻️ Reuse bases when none are fresh: {_on_off(s.reuse_when_out)}",
-    ]
+    """What the bot does, then a clan's CWL base settings, one line each, and who changed them last and
+    when (left out until they're first saved). ``closed``: why the channel takes no posts."""
+
+    def switch(key: str) -> str:  # by the name on its button
+        return f"{TOGGLES[key][0]}: **{'on' if getattr(s, key) else 'off'}**"
+
+    channel = f"<#{s.channel_id}>" if s.channel_id else f"**{NOT_SET}**"
+    no_effect = []
     if s.only_three_starred and s.swap_every == 0:  # it picks who is swapped on a swap round
-        lines.insert(
-            3,
+        no_effect = [
             f"-# {ICONS['warning']} Only if 3-starred has no effect until a swap schedule is chosen: "
-            "with New bases **never**, nobody is swapped.",
-        )
-    lines[2:2] = closed  # under the channel
+            "with New bases **never**, nobody is swapped."
+        ]
+    lines = [
+        "Before each CWL round I post who gets which base. You can change any of them before they go out.",
+        "",
+        f"{ICONS['cwl']} {switch('enabled')}",
+        f"📨 Delivery: **{DELIVERY_LABELS.get(s.delivery, s.delivery)}**",
+        f"💬 Channel: {channel} ({CHANNEL_GETS.get(s.delivery, CHANNEL_GETS['both'])})",
+        *closed,
+        f"🔄 New bases: **{swap_label(s.swap_every)}**",
+        f"{star_icon()} {switch('only_three_starred')}",
+        *no_effect,
+        f"{ICONS['time']} {switch('auto_send')}{SEP}after **{delay_label(s.auto_send_after_minutes)}**",
+        f"🔔 {switch('reminders')}",
+        f"♻️ {switch('reuse_when_out')}{SEP}sends a used base again when no fresh one is left",
+    ]
     if s.updated_by:  # 0 once the person asked for their data to be deleted
         when = parse_time(s.updated_at)  # stored by SQLite as UTC without an offset
         lines += ["", f"-# Last changed by <@{s.updated_by}>" + (f" {ts(when, 'R')}" if when else "")]
@@ -813,9 +1151,14 @@ TOGGLES = {
     "reuse_when_out": ("Reuse when out", "♻️"),
 }
 DELIVERY_TEXTS = {
-    "dm": "Each player by DM (pinged in the channel if their DMs are closed)",
+    "dm": "By DM. Closed DMs: pinged in the channel. Not linked: listed there.",
     "channel": "In the channel, pinging each player",
     "both": "By DM and in the channel",
+}
+CHANNEL_GETS = {
+    "dm": "round panels, and the bases of players I can't message",
+    "channel": "round panels and everybody's base",
+    "both": "round panels and everybody's base",
 }
 SWAP_CHOICES = (0, 1, 2, 3)
 DELAY_CHOICES = (60, 120, 180, 240, 360)  # minutes after a round's preparation starts
@@ -826,6 +1169,7 @@ SETTING_LABELS = {
     "swap_every": "New bases",
     "auto_send_after_minutes": "Auto-send delay",
 }
+NOT_SET = "not set"  # the channel
 
 
 def _setting_text(key: str, value: Any) -> str:
@@ -835,7 +1179,7 @@ def _setting_text(key: str, value: Any) -> str:
     if key == "delivery":
         return DELIVERY_LABELS.get(value, value)
     if key == "channel_id":
-        return f"<#{value}>" if value else MISSING
+        return f"<#{value}>" if value else NOT_SET
     if key == "swap_every":
         return swap_label(value)
     return delay_label(value)
@@ -873,13 +1217,13 @@ class _Toggle(discord.ui.Button):
         await view.toggle(interaction, self.key)
 
 
-class SettingsView(EphemeralView):
-    """A clan's CWL base layout settings, for managers: switches (on, only after a 3-star,
-    reminders, sending by itself, reusing bases when none are fresh) and menus for the delivery,
-    the channel, how often bases are swapped and the auto-send delay. Every change is saved at
-    once and the reply says what changed. Turning it on goes through the same checks as anywhere
-    (a channel first; one server per clan). In a server other than the one running the clan's
-    bases it offers nothing."""
+class SettingsView(PanelView):
+    """A clan's CWL base settings, for managers: the switches (``TOGGLES``) and menus for the
+    delivery, the channel, how often bases are swapped and the auto-send delay. Every change is
+    saved at once and the reply says what changed. Turning it on goes through the same checks as
+    anywhere (a channel first; one server per clan). In a server other than the one running the
+    clan's bases it offers nothing. ``panel``: the library panel it was opened from, which says whether
+    CWL bases are on, and in which channel."""
 
     def __init__(
         self,
@@ -890,15 +1234,16 @@ class SettingsView(EphemeralView):
         *,
         clan_name: str,
         color: discord.Color | None,
+        panel: LibraryPanel | None = None,
     ) -> None:
         super().__init__(timeout=900)
         self.bot, self.guild_id, self.clan_tag, self.settings = bot, guild_id, clan_tag, settings
-        self.clan_name, self.color = clan_name, color
+        self.clan_name, self.color, self.panel = clan_name, color, panel
         self.closed: dict[int, str] = {}  # the channel, when it takes no posts, and why
         self.toggles = {key: _Toggle(key) for key in TOGGLES}
         self.delivery_select = discord.ui.Select(placeholder="Delivery", row=1)
         self.channel_select = discord.ui.ChannelSelect(
-            placeholder="Channel for base messages and round panels",
+            placeholder="Channel for CWL bases",
             channel_types=[discord.ChannelType.text, discord.ChannelType.news],
             row=2,
         )
@@ -928,6 +1273,7 @@ class SettingsView(EphemeralView):
         *,
         clan_name: str | None = None,
         color: discord.Color | None = None,
+        panel: LibraryPanel | None = None,
     ) -> None:
         """Answer ``interaction`` privately with the clan's settings view (or, when another server
         runs the clan's bases, only that)."""
@@ -942,7 +1288,7 @@ class SettingsView(EphemeralView):
             clan_name = clan["name"] if clan and clan["name"] else clan_tag
         settings = await cwl_repo.get_settings(db, guild_id, clan_tag)
         color = color if color is not None else await guild_color(bot, guild_id)
-        view = cls(bot, guild_id, clan_tag, settings, clan_name=clan_name, color=color)
+        view = cls(bot, guild_id, clan_tag, settings, clan_name=clan_name, color=color, panel=panel)
         view.closed = await closed_channels(bot, filter(None, [settings.channel_id]))
         await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
         view.origin = interaction
@@ -1021,6 +1367,8 @@ class SettingsView(EphemeralView):
         )
         self.settings = await cwl_repo.get_settings(db, self.guild_id, self.clan_tag)  # with who saved it
         await self._answer(interaction, ok_embed(self._change_text(key, old, value)))
+        if self.panel is not None and key in ("enabled", "channel_id"):
+            await self.panel.refresh()
         await refresh_clan_panels(self.bot, self.guild_id, self.clan_tag)
 
     @staticmethod
@@ -1048,8 +1396,10 @@ class SettingsView(EphemeralView):
             await self._refuse_managed(interaction, refusal)
             return
         self.settings = await cwl_repo.get_settings(self.bot.db, self.guild_id, self.clan_tag)
-        head = fail_embed(refusal) if refusal else ok_embed(self._change_text("enabled", False, True))
+        head = fail_embed(refusal) if refusal else ok_embed(turned_on_text(self.settings))
         await self._answer(interaction, head)
+        if self.panel is not None:
+            await self.panel.refresh()
 
     async def pick_delivery(self, interaction: discord.Interaction) -> None:
         await require(interaction)
@@ -1080,7 +1430,7 @@ class SettingsView(EphemeralView):
 # ------------------------------------------------------------------ adding and editing a base
 
 
-class AddBaseFlow(EphemeralView):
+class AddBaseFlow(PanelView):
     """Adding a base, step one: its Town Hall (a form holds at most five fields), highest first.
     Picking one opens the form."""
 
@@ -1125,12 +1475,23 @@ class AddBaseFlow(EphemeralView):
                 pass
 
 
+@dataclass(frozen=True)
+class FilledIn:
+    """What somebody filled in the base form with."""
+
+    name: str
+    link: str
+    cc_troops: str
+    notes: str
+    picture: tuple[str, bytes] | None  # the screenshot, as ``read_image`` gives it
+
+
 class AddBaseModal(discord.ui.Modal):
     """The base form: screenshot, name, copy link, CC troops and notes. Adding needs the
     screenshot, and the new base is a CWL layout. Editing (``base`` given) starts filled in, keeps
     the screenshot when no new one is uploaded, and updates the card it was opened from. Optional
     fields left empty store nothing. The screenshot is checked like ``/bases add``'s (type and
-    size)."""
+    size). What's refused can be filled in again: ``again``, the answer that this form was opened from."""
 
     def __init__(
         self,
@@ -1139,15 +1500,21 @@ class AddBaseModal(discord.ui.Modal):
         base: Mapping[str, Any] | None = None,
         panel: LibraryPanel | None = None,
         card: BaseCardView | None = None,
+        again: FillInAgain | None = None,
     ) -> None:
         title = f"Edit {base['name']}" if base else f"Add a TH{town_hall} base"
         super().__init__(title=clip(title, 45), timeout=1800)
         self.town_hall, self.base, self.panel, self.card = town_hall, base, panel, card
+        self.again = again
+        self.picture = again.filled.picture if again else None
 
-        def now(key: str) -> str | None:  # the base's value, filled in when editing
+        def now(key: str) -> str | None:  # what was typed before, else the base's value when editing
+            if again:
+                return getattr(again.filled, key)
             return base[key] if base else None
 
-        self.upload = discord.ui.FileUpload(min_values=0 if base else 1, max_values=1, required=base is None)
+        needed = base is None and self.picture is None
+        self.upload = discord.ui.FileUpload(min_values=int(needed), max_values=1, required=needed)
         self.base_name = discord.ui.TextInput(max_length=NAME_MAX, default=now("name"))
         self.link = discord.ui.TextInput(
             required=False,
@@ -1164,7 +1531,9 @@ class AddBaseModal(discord.ui.Modal):
         self.notes = discord.ui.TextInput(
             style=discord.TextStyle.paragraph, required=False, max_length=NOTES_MAX, default=now("notes")
         )
-        shot = "Leave empty to keep the current one" if base else "PNG, JPEG, WebP or GIF, at most 10 MB"
+        shot = "PNG, JPEG, WebP or GIF, at most 10 MB"
+        if not needed:
+            shot = f"Leave empty to keep the {'one you chose' if self.picture else 'current one'}"
         for text, description, item in (
             ("Screenshot", shot, self.upload),
             ("Name", None, self.base_name),
@@ -1175,34 +1544,37 @@ class AddBaseModal(discord.ui.Modal):
             self.add_item(discord.ui.Label(text=text, description=description, component=item))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        from clashhero.cogs.bases import checked_link  # that module imports this one
+        from clashhero.cogs.bases import checked_link, read_image  # that module imports this one
 
         await require(interaction)
+        if self.base is not None and await base_repo.get_base(interaction.client.db, self.base["id"]) is None:
+            raise ResolveError(GONE)
+        if self.base is None and self.again is None:
+            await interaction.response.defer(ephemeral=True, thinking=True)  # the download may be slow
+        else:
+            await interaction.response.defer()  # updates the card or the answer it was opened from
+        if self.upload.values:  # read before anything is refused, to have it for the next try
+            self.picture = None
+            self.picture = await read_image(self.upload.values[0])
         name = self.base_name.value.strip()
         if not name:
             raise ResolveError("Give the base a name.")
-        link = checked_link(self.link.value)
-        upload = self.upload.values[0] if self.upload.values else None
         fields = {
             "name": name,
-            "link": link,
+            "link": checked_link(self.link.value),
             "cc_troops": self.cc_troops.value.strip() or None,
             "notes": self.notes.value.strip() or None,
         }
-        if self.base is None:
-            if upload is None:
-                raise ResolveError("Upload a screenshot of the base.")
-            await interaction.response.defer(ephemeral=True, thinking=True)  # the download may be slow
-            await self._add(interaction, upload, fields)
-        else:
-            await interaction.response.defer()  # updates the card the form was opened from
-            await self._edit(interaction, upload, fields)
+        await (self._add if self.base is None else self._edit)(interaction, fields)
+        if self.again is not None:
+            self.again.stop()
 
-    async def _add(self, interaction: discord.Interaction, upload: Any, fields: dict[str, Any]) -> None:
-        from clashhero.cogs.bases import read_image, save_image
+    async def _add(self, interaction: discord.Interaction, fields: dict[str, Any]) -> None:
+        from clashhero.cogs.bases import save_image
 
         db = interaction.client.db
-        picture = await read_image(upload)
+        if self.picture is None:
+            raise ResolveError("Upload a screenshot of the base.")
         name = fields.pop("name")
         try:
             base_id = await base_repo.add_base(
@@ -1216,54 +1588,83 @@ class AddBaseModal(discord.ui.Modal):
             )
         except sqlite3.IntegrityError as e:
             raise ResolveError(f"A base named **{_md(name)}** already exists.") from e
-        await save_image(db, base_id, *picture)
+        await save_image(db, base_id, *self.picture)
         card = await BaseCardView.open(interaction.client, base_id, panel=self.panel)
         ok = ok_embed(
             f"Added base **{_md(name)}** (TH{self.town_hall}). Edit or post it here, "
             "or later from **Browse**."
         )
-        sent = await interaction.followup.send(
-            embeds=[ok, card.card], **card.message_files(), view=card, ephemeral=True
-        )
-        await card.remember(interaction, sent)
+        await card.show(interaction, above=ok)
         if self.panel is not None:
             await self.panel.refresh()
 
-    async def _edit(self, interaction: discord.Interaction, upload: Any, fields: dict[str, Any]) -> None:
-        from clashhero.cogs.bases import read_image, refresh_post, save_image
+    async def _edit(self, interaction: discord.Interaction, fields: dict[str, Any]) -> None:
+        from clashhero.cogs.bases import refresh_post, save_image
 
         db = interaction.client.db
         base_id = self.base["id"]
-        if await base_repo.get_base(db, base_id) is None:
-            raise ResolveError(GONE)
-        picture = await read_image(upload) if upload is not None else None
         try:
             await base_repo.update_base(db, base_id, **fields)
         except sqlite3.IntegrityError as e:
             raise ResolveError(f"A base named **{_md(fields['name'])}** already exists.") from e
-        if picture:
-            await save_image(db, base_id, *picture)
+        if self.picture:
+            await save_image(db, base_id, *self.picture)
         await refresh_post(interaction.client, base_id)  # its last post shows the change too
         card = self.card
-        if card is None:
+        if card is None or card.is_finished():
             card = await BaseCardView.open(interaction.client, base_id, panel=self.panel)
         else:
             await card.reload(interaction.client)
-        await interaction.edit_original_response(
-            embeds=[card.card], attachments=card.attachments(), view=card
-        )
-        card.origin = interaction
+        await card.show(interaction)
         if self.panel is not None:
             await self.panel.refresh()
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
-        await send_error(interaction, error)
+        if not (isinstance(error, ResolveError) and interaction.response.is_done()):
+            await send_error(interaction, error)  # nothing they filled in: they may not, or it's gone
+            return
+        typed = (i.value for i in (self.base_name, self.link, self.cc_troops, self.notes))
+        view = FillInAgain(self, FilledIn(*typed, picture=self.picture))
+        refusal = [fail_embed(str(error))]
+        if self.card is not None:
+            refusal.append(self.card.card)
+            self.card.stop()  # or its timeout would grey out the refusal's buttons
+        await interaction.edit_original_response(embeds=refusal, view=view)
+        view.origin = interaction
+        if self.again is not None:
+            self.again.stop()
+
+
+class FillInAgain(PanelView):
+    """Below an answer that refuses a base form: **Fill in again** opens it with everything that was
+    filled in. That includes the screenshot itself, as Discord may not have the file any more. **Cancel**
+    goes back to the card of the base that was to be edited."""
+
+    def __init__(self, form: AddBaseModal, filled: FilledIn) -> None:
+        super().__init__(timeout=900)
+        self.form, self.filled = form, filled
+        if form.base is None:
+            self.remove_item(self.cancel)
+
+    @discord.ui.button(label="Fill in again", style=discord.ButtonStyle.primary)
+    async def fill_in(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await require(interaction)
+        f = self.form
+        modal = AddBaseModal(f.town_hall, base=f.base, panel=f.panel, card=f.card, again=self)
+        await interaction.response.send_modal(modal)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        card = await BaseCardView.open(interaction.client, self.form.base["id"], panel=self.form.panel)
+        self.stop()
+        await interaction.response.defer()  # the card comes with its screenshot
+        await card.show(interaction)
 
 
 # ------------------------------------------------------------------ browsing and posting bases
 
 
-class BaseBrowser(EphemeralView):
+class BaseBrowser(PanelView):
     """Pick a Town Hall, then one of its bases (fresh ones first). ``browse`` shows the base's card
     privately, with Edit, Delete and Post; ``post`` asks at once where to post it. The menus are
     put back after each pick, so the browser can be used again."""
@@ -1274,7 +1675,7 @@ class BaseBrowser(EphemeralView):
         self.town_hall: int | None = None
         self.th_select = discord.ui.Select(placeholder="Town Hall", options=self._th_options(), row=0)
         self.th_select.callback = self.pick_town_hall
-        self.base_select = discord.ui.Select(placeholder="Base", row=1)  # shown once a Town Hall is picked
+        self.base_select = BaseSelect(row=1)  # shown once a Town Hall is picked
         self.base_select.callback = self.pick_base
         self.add_item(self.th_select)
 
@@ -1318,27 +1719,32 @@ class BaseBrowser(EphemeralView):
 
     async def pick_town_hall(self, interaction: discord.Interaction) -> None:
         await require(interaction)
-        self.town_hall = th = int(self.th_select.values[0])
+        await self._offer(interaction, int(self.th_select.values[0]))
+
+    async def _offer(self, interaction: discord.Interaction, th: int, *, turn: bool = False) -> None:
+        """Offer the Town Hall's bases (``turn``: the next page of them)."""
+        self.town_hall = th
         await self.panel.reload()
         rows = self.panel.library.at(th)
         if not rows:
             raise ResolveError(f"There are no TH{th} bases any more.")
         self.th_select.options = self._th_options()
-        self.base_select.options = [
+        options = [
             discord.SelectOption(
                 label=clip(b["name"], 100), value=str(b["id"]), description=self._base_line(b)
             )
-            for b in rows[:MAX_OPTIONS]
+            for b in rows
         ]
-        self.base_select.placeholder = (
-            "Base" if len(rows) <= MAX_OPTIONS else f"Base: the first {MAX_OPTIONS} of {len(rows)}"
-        )
+        self.base_select.offer(options, turn=turn)
         if self.base_select not in self.children:
             self.add_item(self.base_select)
         await interaction.response.edit_message(embed=self.embed(), view=self)
 
     async def pick_base(self, interaction: discord.Interaction) -> None:
         await require(interaction)
+        if self.base_select.turned:
+            await self._offer(interaction, self.town_hall, turn=True)
+            return
         base_id = int(self.base_select.values[0])
         if self.mode == "post":
             base = await base_repo.get_base(interaction.client.db, base_id)
@@ -1357,7 +1763,7 @@ class BaseBrowser(EphemeralView):
         await card.remember(interaction, sent)
 
 
-class BaseCardView(EphemeralView):
+class BaseCardView(PanelView):
     """A base's card, privately, with its copy link, **Edit** (the base form, filled in),
     **Delete** (asks first) and **Post** (pick a channel)."""
 
@@ -1390,7 +1796,10 @@ class BaseCardView(EphemeralView):
         self.base = base
         self.image = await load_image(bot.db, base["id"])
         clan_tag = self.panel.clan_tag if self.panel is not None else None
-        uses = (await clan_use_counts(bot.db, base["guild_id"], clan_tag))[base["id"]] if clan_tag else None
+        uses = None
+        if clan_tag:
+            counts = await clan_use_counts(bot.db, base["guild_id"], clan_tag)
+            uses = self.panel.clan_name, counts[base["id"]]
         self.card = render_base_card(
             base, self.color, image_name=self.image[0] if self.image else None, clan_uses=uses
         )
@@ -1408,6 +1817,12 @@ class BaseCardView(EphemeralView):
 
         file = image_file(self.image)
         return [file] if file is not None else []
+
+    async def show(self, interaction: discord.Interaction, *, above: discord.Embed | None = None) -> None:
+        """Put the card (below ``above``) on the message that ``interaction`` deferred."""
+        embeds = [self.card] if above is None else [above, self.card]
+        await interaction.edit_original_response(embeds=embeds, attachments=self.attachments(), view=self)
+        self.origin = interaction
 
     def message_files(self) -> dict[str, Any]:
         """The screenshot for a new message (``file`` is left out when there's none)."""
@@ -1429,20 +1844,9 @@ class BaseCardView(EphemeralView):
 
     @discord.ui.button(label="Delete", style=discord.ButtonStyle.danger)
     async def delete(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        base = await self._current(interaction)
-        text = (
-            f"{ICONS['warning']} Delete **{_md(base['name'])}**? Its usage history goes with it, and "
-            "this can't be undone."
-        )
-        if holders := await cwl_repo.open_round_holders(interaction.client.db, base["id"]):
-            names = ", ".join(
-                f"**{_md(h['player_name'] or h['player_tag'])}** (round {h['round_no']})" for h in holders
-            )
-            has = "has" if len(holders) == 1 else "have"
-            text += f"\n{names} {has} it in an open CWL round and will lose it."
-        warning = discord.Embed(description=clip(text, 4096), color=FAILURE)
+        question = await delete_question(interaction.client.db, await self._current(interaction))
         confirm = ConfirmDelete(self)
-        await interaction.response.edit_message(embeds=[warning, self.card], view=confirm)
+        await interaction.response.edit_message(embeds=[question, self.card], view=confirm)
         confirm.origin = interaction
 
     @discord.ui.button(label="Post", style=discord.ButtonStyle.secondary)
@@ -1453,8 +1857,25 @@ class BaseCardView(EphemeralView):
         picker.origin = interaction
 
 
-class ConfirmDelete(EphemeralView):
-    """**Delete** again to delete the card's base, or **Cancel** to go back to the card."""
+async def delete_question(db, base: Mapping[str, Any]) -> discord.Embed:
+    """What is asked before a base is deleted: what goes with it and what stays, and who would lose it."""
+    text = (
+        f"{ICONS['warning']} Delete **{_md(base['name'])}**? Its usage history goes with it, and "
+        "this can't be undone."
+    )
+    if base["channel_id"] and base["message_id"]:
+        text += f" Its post in <#{base['channel_id']}> stays."
+    if holders := await cwl_repo.open_round_holders(db, base["id"]):
+        names = ", ".join(
+            f"**{plain_name(h['player_name'], h['player_tag'])}** (round {h['round_no']})" for h in holders
+        )
+        has = "has" if len(holders) == 1 else "have"
+        text += f"\n{names} {has} it in an open CWL round and will lose it."
+    return discord.Embed(description=clip(text, 4096), color=FAILURE)
+
+
+class ConfirmDelete(PanelView):
+    """Below ``delete_question``: **Delete** deletes the card's base, **Cancel** goes back to the card."""
 
     def __init__(self, card: BaseCardView) -> None:
         super().__init__(timeout=300)
@@ -1462,9 +1883,12 @@ class ConfirmDelete(EphemeralView):
 
     @discord.ui.button(label="Delete", style=discord.ButtonStyle.danger)
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        from clashhero.cogs._cwl_base_rounds import refresh_open_panels
+
         await require(interaction)
         db = interaction.client.db
         base = await base_repo.get_base(db, self.card.base["id"])
+        holders = await cwl_repo.open_round_holders(db, self.card.base["id"])
         if base is not None:
             await base_repo.delete_base(db, base["id"])
         text = f"Deleted base **{_md(self.card.base['name'])}** and its usage history."
@@ -1475,6 +1899,7 @@ class ConfirmDelete(EphemeralView):
         self.card.stop()
         if self.card.panel is not None:
             await self.card.panel.refresh()
+        await refresh_open_panels(interaction.client, {h["round_id"] for h in holders})
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -1483,7 +1908,11 @@ class ConfirmDelete(EphemeralView):
         self.card.origin = interaction
 
 
-class PostPicker(ChannelPicker):
+class PostNewBase(PanelView, PostButton):
+    """**Post** below the answer to ``/bases add``."""
+
+
+class PostPicker(PanelView, ChannelPicker):
     """Where to post a base (as ``/bases post``)."""
 
     def __init__(self, base: Mapping[str, Any], *, color: discord.Color | None) -> None:

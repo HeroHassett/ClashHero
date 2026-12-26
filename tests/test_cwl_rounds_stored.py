@@ -199,7 +199,7 @@ async def test_the_war_pages_show_round_one_on_its_preparation_day(world):
     """/summary wars, the live messages and /caller, like /war current and the post in the log."""
     await world.cycle(PREP + HOUR)
     wars = await Summary(world.bot)._page_wars(1, [CLAN], {CLAN: "Us"}, None)
-    assert "CWL round 1" in wars.description and "battle day starts" in wars.description
+    assert "CWL round 1" in wars.description and "Preparation · battle day" in wars.description
     for kind in ("war_embed", "cwl_embed"):
         board = await Live(world.bot).render(kind, CLAN)
         assert board.title == "CWL round 1 vs Clan O1" and "Preparation day" in board.description
@@ -209,7 +209,7 @@ async def test_the_war_pages_show_round_one_on_its_preparation_day(world):
 async def test_the_live_messages_are_redrawn_on_round_ones_preparation_day(world, monkeypatch):
     drawn = []
 
-    async def edit(bot, row, *, embeds, view=None):
+    async def edit(bot, row, *, embeds, **how):
         drawn.append((row["kind"], embeds[0].title))
 
     monkeypatch.setattr(live_mod, "update_live_message", edit)

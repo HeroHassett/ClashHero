@@ -9,6 +9,7 @@ from types import SimpleNamespace as NS
 import discord
 import pytest
 from PIL import Image
+from test_cards import open_png
 from test_reply_views import Message, press
 
 from clashhero.cogs import legends as cog
@@ -27,13 +28,6 @@ def png(color=(250, 200, 40)) -> bytes:
     return buf.getvalue()
 
 
-def open_png(data: bytes) -> Image.Image:
-    assert data.startswith(b"\x89PNG\r\n\x1a\n")
-    im = Image.open(io.BytesIO(data))
-    im.load()
-    return im
-
-
 def hit(trophies, opp="Opp", stars=2, pct=80):
     return B(trophies=trophies, opponent=opp, opponent_th=17, stars=stars, destruction=pct)
 
@@ -48,7 +42,6 @@ def render(attacks=(), defenses=(), cap=8, **kw):
 
 def test_render_is_a_png_of_the_expected_size():
     im = open_png(render([hit(40, stars=3, pct=100)] * 8, [hit(-40, stars=3, pct=100)] * 8))
-    assert im.format == "PNG"
     assert im.size == (cards.WIDTH, cards.legend_day_height(8))
 
 
@@ -255,12 +248,14 @@ class FakeFollowup:
 
 
 def _interaction(db):
+    response = FakeResponse()
     return NS(
         client=NS(db=db),
         guild_id=None,
         user=NS(id=1),
-        response=FakeResponse(),
+        response=response,
         followup=FakeFollowup(),
+        edit_original_response=response.edit_message,
     )
 
 
@@ -307,6 +302,15 @@ async def test_day_card_is_attached(day, spy):
     assert [(b.trophies, b.stars, b.estimated) for b in kw["attacks"]] == [(40, 3, False), (40, 3, True)]
     assert [(b.opponent, b.trophies) for b in kw["defenses"]] == [("Raider", -20)]
     assert kw["trophy_icon"] == png()
+
+
+async def test_the_day_card_has_the_tags_of_players_whose_name_shows_nothing(day):
+    async def picture(player, opponent):
+        await day.execute("UPDATE players SET name=? WHERE player_tag=?", (player, TAG))
+        await day.execute("UPDATE legend_events SET opponent_name=? WHERE opponent_tag='#OPP'", (opponent,))
+        return (await run_day(day))["file"].fp.read()
+
+    assert await picture("\u3164", "\u2800") == await picture(TAG, "#OPP")
 
 
 async def test_switching_accounts_edits_in_the_new_image(day, spy):
@@ -469,16 +473,6 @@ def test_the_band_texture_stays_faint():
     area = im.crop((x0, round(y0), 960, round(y0 + 56)))
     colours = [c for _, c in area.getcolors(maxcolors=100_000)]
     assert max(max(c) for c in colours) < 150  # no light streaks on the dark maroon
-
-
-def test_undrawable_symbols_keep_the_word_break():
-    fonts = cards._game_fonts(14)
-    if any(cards._has_glyph(f, "🔥") for f in fonts):
-        pytest.skip("this host has a font that draws the emoji")
-    assert cards._spaced("Go🔥Banana🔥(L)", 14) == "Go Banana (L)"
-    assert cards._spaced("🔥🔥", 14) == ""
-    cjk = any(cards._has_glyph(f, "戦") for f in fonts)  # without a CJK font, 戦 is a symbol too
-    assert cards._spaced("戦Iron  Kettle", 14) == ("戦Iron Kettle" if cjk else "Iron Kettle")
 
 
 async def test_past_day_shows_bod(db, monkeypatch):

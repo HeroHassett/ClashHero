@@ -34,8 +34,9 @@ src/clashhero/
   constants.py          Log types, live message kinds, role names
   events.py             Typed events dispatched by the collector (on_clash_* listeners)
   services/collector.py The only API poller: clans, players, wars, raids -> database + events
-  services/snapshots.py Pure snapshot, diff and legend-inference logic
+  services/snapshots.py Pure snapshot and diff logic
   services/battlelog.py Reading each player's battle log for ranked battles
+  services/legend_days.py A player's legend days: which day a battle is on, each day's start and end
   services/outbox.py    Sending to log channels and maintaining live messages
   db/schema*.sql        Core tables plus one file per feature (loaded automatically)
   db/database.py        Core queries

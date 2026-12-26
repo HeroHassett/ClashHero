@@ -20,11 +20,11 @@ import hashlib
 import json
 import logging
 from collections import ChainMap, Counter, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from datetime import time as dtime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -49,16 +49,15 @@ from clashhero.repos.war import (
 )
 from clashhero.services.battlelog import (
     BATTLE_LAG,
-    PENDING_TIMEOUT,
     Battle,
     Cursor,
-    battle_trophies,
     battles_since,
     fetch_battles,
     note_unknown_types,
-    rule_trophies,
+    starts_over,
     take_new,
 )
+from clashhero.services.legend_days import Fight, Read, follow
 from clashhero.services.pace import CycleStats, PaceMonitor
 from clashhero.services.scheduling import (
     CycleOutcome,
@@ -68,24 +67,14 @@ from clashhero.services.scheduling import (
     run_workers,
 )
 from clashhero.services.snapshots import (
-    MAX_PLAUSIBLE_DELTA,
-    MAX_TROPHIES_PER_BATTLE,
     ClanSnap,
     PlayerSnap,
     diff_clan,
     diff_settings,
     diff_units,
     has_activity,
-    infer_battles,
 )
-from clashhero.utils.ranked import (
-    LEGEND_RESET_TROPHIES,
-    auto_defense_trophies,
-    daily_attack_cap,
-    defenses_gain,
-    is_legend_one,
-    is_tracked_ranked,
-)
+from clashhero.utils.ranked import is_legend_one, is_tracked_ranked
 from clashhero.utils.seasons import (
     WEEK,
     Window,
@@ -111,9 +100,6 @@ DONATIONS_RESTARTED = timedelta(hours=12)
 # online, and what they gained in between still counts for the clan they left. Who is in the same clan
 # was in it all that time.
 CLAN_CHANGE_WINDOW = timedelta(minutes=10)
-# Auto defenses can reach the API's trophy count a while after the 05:00 UTC reset.
-LATE_AUTOFILL_WINDOW = timedelta(hours=2)
-RESET_TROPHIES = LEGEND_RESET_TROPHIES  # Legend I's season reset and weekly floor
 SEASON_FINISH_POLL_SECONDS = 30 * 60  # look for newly finished Legend I seasons
 # For this long after a season the game may still be building or correcting its final ranking: every
 # look reads it, and only a complete list that two looks in a row agree on is stored.
@@ -133,8 +119,16 @@ LEGEND_RANK_STOP_BEFORE_RESET = timedelta(seconds=30)  # never read post-reset t
 # read in full first.
 QUIET_BUDGET_SHARE = 0.75
 # A war still stored as running this long after its end time had its end missed (the clan searched
-# again within a poll, or the bot was down): it's finished from the API on the next war poll.
+# again within a poll, or the bot was down): it's finished from the API on the next war poll. Once the
+# game shows the next war, it's over without this minute.
 WAR_OVERDUE_AFTER = timedelta(minutes=1)
+# The game repeats an answer about a CWL war for up to ten minutes, so it can show a round's end, or the
+# next battle day, that late. What comes after waits this long and two looks more, to be told below it.
+CWL_ANSWER_REPEATS = timedelta(minutes=10)
+# How long a battle day's start is news (the logs say the same), and with it the attacks made since.
+BATTLE_DAY_NEWS = timedelta(minutes=30)
+# When a war was last read matters for the attacks found next, until nobody is told about them any more.
+WAR_SEEN_KEPT = timedelta(days=2)
 # The war log (cached by the API and by coc.py) can list a war a while after it ends: until then a
 # war missing from it is looked for again each cycle, and only then ended with no result.
 WAR_LOG_GRACE = timedelta(minutes=60)
@@ -172,24 +166,10 @@ class Crossing:
     """Which resets happened between a player's previous poll and this one."""
 
     day: bool = False  # a legend-day reset (05:00 UTC)
-    week: bool = False  # a weekly tournament reset (Monday 05:00 UTC; also every season end)
     prev_day: str | None = None  # the legend day that just ended (only for a single-day step)
 
 
 NO_CROSSING = Crossing()
-
-
-def reset_hides_change(
-    old: PlayerSnap | None, new: PlayerSnap, crossing: Crossing, since_reset: int = 0
-) -> bool:
-    """Whether Monday's reset changed the count by more than the day's auto defenses: below Legend I
-    (the weekly tournament restarts), and when it set a Legend I count to 5000 (the weekly floor, or
-    the season reset). A Legend I count the floor left alone moved only by the fill, as any day.
-    ``since_reset``: trophies from the battles fought since, already in the new count."""
-    if not crossing.week:
-        return False
-    legend = old is not None and is_legend_one(old.league) and is_legend_one(new.league)
-    return not legend or new.trophies - since_reset == RESET_TROPHIES
 
 
 def crossing_between(prev: datetime | None, now: datetime) -> Crossing:
@@ -199,7 +179,34 @@ def crossing_between(prev: datetime | None, now: datetime) -> Crossing:
     if prev_day == day:
         return NO_CROSSING
     adjacent = legend_day_id(now - timedelta(days=1)) == prev_day
-    return Crossing(True, ranked_week(prev).id != ranked_week(now).id, prev_day if adjacent else None)
+    return Crossing(True, prev_day if adjacent else None)
+
+
+def _battle_event(p: PlayerSnap, f: Fight) -> ev.LegendBattle:
+    """What to tell people about a battle of the player's that was just stored."""
+    if (b := f.battle) is None:  # guessed from the trophy change
+        at = datetime.fromisoformat(f.at)
+        return ev.LegendBattle(
+            p.tag, p.name, p.clan_tag, f.kind, f.trophies, f.after, at, legend_day_id(at), event_id=f.id
+        )
+    return ev.LegendBattle(
+        p.tag,
+        p.name,
+        p.clan_tag,
+        b.kind,
+        f.trophies,
+        f.after,
+        b.occurred_at,
+        b.legend_day,
+        event_id=f.id,
+        battle_type=b.battle_type,
+        opponent_tag=b.opponent_tag,
+        opponent_name=b.opponent_name,
+        opponent_th=b.opponent_th,
+        stars=b.stars,
+        destruction=b.destruction,
+        army_share_code=b.army_share_code,
+    )
 
 
 def _badge_url(side: Any) -> str | None:
@@ -255,6 +262,19 @@ def minutes_ago(read: datetime | None, now: datetime) -> bool:
     return read is not None and now - read <= CLAN_CHANGE_WINDOW
 
 
+def dated(
+    events: list[ev.ClashEvent],
+    read: datetime | None,
+    now: datetime,
+    usual: timedelta = CLAN_CHANGE_WINDOW,
+) -> list[ev.ClashEvent]:
+    """``events`` that a read at ``now`` found, each knowing the read before it (``read``) if that was longer
+    ago than ``usual``."""
+    if read is None or now - read <= usual:
+        return events
+    return [replace(e, since=read) if isinstance(e, ev.Change) else e for e in events]
+
+
 def finish_problem(
     players: Sequence[tuple[int, str, int]], last: Sequence[tuple[int, str, int]], age: timedelta
 ) -> str | None:
@@ -289,6 +309,10 @@ OUTAGE_CLEAR_SECONDS = 60
 FAILURES_LOGGED = 5  # failed requests a minute, and tracebacks a cycle, written to the log
 START_RETRY_SECONDS = 30  # between tries to load what was last seen, when the database can't be read
 RAIDS_BACK = 9  # raid weekends before the newest that are read again after an outage, as far as pages go
+# For a question that has to reach the game: coc.py repeats an answer for as long as the game said that it
+# stays good (ten minutes for a war), and the loops shouldn't find the one that's given now.
+ANEW = {"lookup_cache": False, "update_cache": False}
+ANSWER_SECONDS = 5  # a command waits this long for an answer it can do without: coc.py tries for minutes
 LEGEND_RANK_RETRY_SECONDS = 20  # the Legend I ranking keeps this long to read failed players again
 
 # The collector loop a read belongs to, for telling whether that loop's cycle got any answers.
@@ -304,7 +328,7 @@ class _Update:
 
 
 _UPDATE: ContextVar[_Update | None] = ContextVar("current_update", default=None)
-# The events of the player being stored right now, held back until that's committed.
+# The events of the player or the wars being stored right now, held back until that's committed.
 _HELD: ContextVar[list[ev.ClashEvent] | None] = ContextVar("held_events", default=None)
 
 
@@ -368,6 +392,9 @@ class Collector:
         self._saved: dict[str, bytes] = {}  # digest of each snapshot as last written
         self._member_league: dict[str, tuple[str | None, datetime]] = {}  # league in the latest clan read
         self._clan_seen: dict[str, datetime] = {}  # when each clan was last read
+        self._clan_seen_before: dict[str, datetime] = {}  # ... in the run before this one
+        self._war_seen: dict[int, datetime] = {}  # when each war (by its row) was last stored in this run
+        self._raids_seen: dict[str, datetime] = {}  # ... and each clan's raid log
         self._finish_seen: dict[str, bytes] = {}  # each new final ranking as the last look saw it
         self._finish_stored: dict[str, bytes] = {}  # ... and as stored
         self._active: set[str] = set()  # members a clan read saw playing, read in the next cycle
@@ -465,7 +492,7 @@ class Collector:
             self._clans[key[5:]] = ClanSnap.from_json(data)
             self._saved[key] = _digest(data)
         for key, seen in (await self.db.load_snapshot_times("clan:")).items():
-            self._clan_seen[key[5:]] = datetime.fromisoformat(seen)
+            self._clan_seen[key[5:]] = self._clan_seen_before[key[5:]] = datetime.fromisoformat(seen)
         for key, data in (await self.db.load_snapshots("player:")).items():
             self._players[key[7:]] = PlayerSnap.from_json(data)
             self._saved[key] = _digest(data)
@@ -639,6 +666,20 @@ class Collector:
     async def refresh_clan_now(self, clan_tag: str) -> None:
         """Poll one clan immediately (e.g. right after it's added)."""
         await self._poll_clan(clan_tag, _utcnow(), clock=_utcnow)
+
+    async def refresh_raids_now(self, clan_tags: Iterable[str]) -> bool:
+        """Read these clans' Raid Weekends immediately: a leader may just have started one. Whether the
+        game answered for all of them, and soon enough."""
+
+        async def read(clan_tag: str) -> bool:
+            _UPDATE.set(update := _Update())  # each of them is a task of its own
+            await self._poll_raid(clan_tag, **ANEW)
+            return not update.unanswered and update.error is None
+
+        try:
+            return all(await asyncio.wait_for(asyncio.gather(*map(read, clan_tags)), ANSWER_SECONDS))
+        except TimeoutError:
+            return False
 
     # ------------------------------------------------------------------ helpers
 
@@ -910,7 +951,7 @@ class Collector:
         settings = diff_settings(old.settings, new.settings)
         if settings:
             events.append(ev.ClanSettingsChanged(new.tag, new.name, tuple(settings)))
-        return events
+        return dated(events, last_read, now)
 
     async def _catch_up_donations(self, clan: ClanSnap, now: datetime) -> None:
         """Raise the members' stored donations of this season to the game's own counts, which start with
@@ -1081,10 +1122,8 @@ class Collector:
         new = PlayerSnap.from_coc(player)
         old, seen = self._players.get(tag), self._player_seen.get(tag)
         crossing = crossing_between(seen, now) if old is not None else NO_CROSSING
-        logged: tuple[list[Battle], set[str]] | None = (
-            None  # (ranked battles in log, keys new since last read)
-        )
-        first_look = False  # no earlier read of this player's battle log: everything is backfill
+        logged: list[Battle] | None = None  # the battle log, if it was read
+        first_look = False  # no earlier read this battle log goes on from: everything is backfill
         attacked: bool | None = None  # since the last read, by the battle log (None: it can't tell)
         if self._wants_battlelog(tag, old, new, now):
             battles = await self._fetch_battlelog(tag)
@@ -1094,11 +1133,11 @@ class Collector:
                 prev = self._battle_cursors.get(tag)
                 if old is not None and not is_tracked_ranked(old.league):
                     prev = None  # from an earlier stay up here: what they did below since is no news
-                first_look = prev is None or prev.timestamp is None
+                first_look = starts_over(battles, prev)
                 fresh, cursor = take_new(battles, prev)
-                self._battle_cursors[tag] = replace(cursor)  # a copy: storing the battles changes it
+                self._battle_cursors[tag] = cursor
                 note_unknown_types(fresh)
-                logged = ([b for b in battles if b.ranked], {b.key for b in fresh})
+                logged = battles
                 if first_look and seen is not None:
                     attacked = any(b.attack for b in battles_since(battles, seen))
                 else:
@@ -1109,32 +1148,33 @@ class Collector:
             attacked = await self._attack_behind_rise(old, new, now, seen)
         async with self._storing_player(tag, before) as events:
             await self._store_player(new, now)
-            if logged is not None:
-                late = await self._sync_battles(old, new, *logged, now, crossing, first_look=first_look)
-                attacked = attacked or late
+            played = False
             if old is not None:
-                await self._apply_player_diff(
+                played = await self._apply_player_diff(
                     old,
                     new,
                     now,
-                    battle_log_read=logged is not None,
                     attacked=attacked,
                     crossing=crossing,
                     seen=seen,
                 )
             else:
                 await self._ensure_name(new, now)
-            await self._update_legend_day(new, now)
+            fights = await self._update_legend_day(new, now, logged, first_look=first_look)
             if crossing.prev_day is not None:
                 await self._settle_rank(tag, crossing.prev_day)
+            if not played and any(f.battle and f.kind == "attack" for f in fights):
+                await self._record_activity(tag, new.clan_tag, now)  # the log lists it only after newer ones
             await self._save_snapshot(f"player:{tag}", new.to_json(), now)
             if tag in self._battle_cursors:
                 await self._save_snapshot(f"battles:{tag}", self._battle_cursors[tag].to_json(), now)
         self._players[tag] = new
         self._player_seen[tag] = now
         self._active.discard(tag)
-        for event in events:
+        for event in dated(events, seen, now):
             self.dispatch(event)
+        for fight in fights:
+            self.dispatch(_battle_event(new, fight))
 
     BATTLELOG_REFRESH = timedelta(minutes=10)
 
@@ -1143,7 +1183,8 @@ class Collector:
         (a 0-trophy defense doesn't move trophies)."""
         if not (is_tracked_ranked(new.league) or (old is not None and is_tracked_ranked(old.league))):
             return False
-        if tag not in self._battle_cursors or old is None or old.trophies != new.trophies:
+        cursor = self._battle_cursors.get(tag)
+        if cursor is None or cursor.blank or old is None or old.trophies != new.trophies:
             return True
         last = self._battlelog_fetched.get(tag)
         return last is None or now - last >= self.BATTLELOG_REFRESH
@@ -1239,13 +1280,13 @@ class Collector:
         new: PlayerSnap,
         now: datetime,
         *,
-        battle_log_read: bool = False,
         attacked: bool | None = None,
         crossing: Crossing = NO_CROSSING,
         seen: datetime | None = None,
-    ) -> None:
+    ) -> bool:
         """Events and stats from what changed between two snapshots of a player. ``attacked``: see
-        :func:`has_activity`. ``seen``: when ``old`` was taken (None: not known)."""
+        :func:`has_activity`. ``seen``: when ``old`` was taken (None: not known). Returns whether they
+        were online."""
         clan = new.clan_tag
         if old.clan_tag != new.clan_tag:
             self.dispatch(ev.PlayerClanChanged(new.tag, new.name, old.clan_tag, new.clan_tag, new.clan_name))
@@ -1262,14 +1303,15 @@ class Collector:
         if new.town_hall > old.town_hall:
             self.dispatch(ev.TownHallUpgraded(clan, new.tag, new.name, old.town_hall, new.town_hall))
         if old.league != new.league:
-            self.dispatch(ev.LeagueChanged(clan, new.tag, new.name, old.league, new.league, new.trophies))
+            self.dispatch(ev.LeagueChanged(clan, new.tag, new.name, old.league, new.league))
             if is_legend_one(new.league) and not is_legend_one(old.league):
-                await self.db.execute(
-                    "INSERT OR IGNORE INTO legend_promotions (player_tag, legend_day) VALUES (?, ?)",
-                    (new.tag, legend_day_id(now)),
-                )
-                # The day may have started from a stale lower-tier count: begin it in Legend I.
-                await self._restart_day(new.tag, legend_day_id(now), new.trophies)
+                week = ranked_week(now)
+                # Leagues change on Mondays. After weeks without a read nobody knows on which one.
+                if old.league and seen is not None and seen >= week.start - WEEK:
+                    await self.db.execute(
+                        "INSERT OR IGNORE INTO legend_promotions (player_tag, legend_day) VALUES (?, ?)",
+                        (new.tag, week.id),
+                    )
         if old.war_opted_in is not None and old.war_opted_in != new.war_opted_in:
             self.dispatch(ev.WarPreferenceChanged(clan, new.tag, new.name, bool(new.war_opted_in)))
 
@@ -1328,10 +1370,7 @@ class Collector:
         if played:
             await self._record_activity(new.tag, clan, now)
 
-        if not battle_log_read and not crossing.day:
-            # Battle log unavailable this poll: infer from the trophy change. Changes across a
-            # reset are autofill or reset adjustments, not battles, so they're skipped here.
-            await self._record_inferred(old, new, now)
+        return played
 
     async def _clan_of_gain(
         self, old: PlayerSnap, new: PlayerSnap, now: datetime, seen: datetime | None
@@ -1353,420 +1392,34 @@ class Collector:
                 return new.clan_tag, recent
         return old.clan_tag if recent else None, False
 
-    async def _record_inferred(self, old: PlayerSnap, new: PlayerSnap, now: datetime) -> None:
-        clan = new.clan_tag
-        day = legend_day_id(now)
-        battles = infer_battles(old, new)
-        if battles:  # a day with all its battles logged has no room for a guess
-            full = await self._full_kinds(new, day)
-            battles = [b for b in battles if b.kind not in full]
-        if battles:
-            season = game_season(now).id
-            running = old.trophies
-            for b in battles:
-                running += b.trophies
-                event_id = await self.db.execute(
-                    "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, "
-                    "trophies, trophies_after, occurred_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (new.tag, day, season, b.kind, b.trophies, running, _iso(now)),
-                )
-                self.dispatch(
-                    ev.LegendBattle(
-                        new.tag, new.name, clan, b.kind, b.trophies, running, now, day, event_id=event_id
-                    )
-                )
-
-    async def _sync_battles(
+    async def _update_legend_day(
         self,
-        old: PlayerSnap | None,
-        new: PlayerSnap,
-        ranked_log: list[Battle],
-        fresh_keys: set[str],
+        p: PlayerSnap,
         now: datetime,
-        crossing: Crossing = NO_CROSSING,
+        battles: list[Battle] | None = None,
         *,
         first_look: bool = False,
-    ) -> bool:
-        """Make legend_events match the player's battle log for the current season.
-
-        Records every ranked battle in the log that isn't stored yet (backfilling the last ~2 days
-        on first sight and filling gaps after downtime). Alerts go out only for battles new since
-        the previous read. Trophies come from the Legend I rule, or from the observed trophy
-        change for other tiers. Trophy changes no battle explains are, depending on timing:
-        carried until their battle shows up; the game's autofilled defenses (at a daily reset);
-        or a reset adjustment such as the weekly floor or season reset to 5000 (ignored). They're
-        settled once the battles are stored: after a gap in polling, one read can bring the end of
-        the day before the reset together with the start of the new one.
-
-        Battles can reach the log late, after newer ones (so they aren't "fresh"). Such a late battle
-        explains the trophy change carried for it, or replaces the guess recorded from that change;
-        either way it's counted once. On ``first_look`` everything is backfill instead. Returns whether
-        a late one is an attack.
-        """
-        cursor = self._battle_cursors[new.tag]
-        season_start = game_season(now).start
-        ranked = sorted((b for b in ranked_log if b.occurred_at >= season_start), key=lambda b: b.timestamp)
-        existing: dict[str, int] = {}
-        if ranked:
-            rows = await self.db.fetchall(
-                "SELECT battle_time, kind, opponent_tag, trophies FROM legend_events "
-                "WHERE player_tag = ? AND battle_time IS NOT NULL AND battle_time >= ?",
-                (new.tag, ranked[0].timestamp),
-            )
-            existing = {
-                f"{r['battle_time']}|{'A' if r['kind'] == 'attack' else 'D'}|{r['opponent_tag']}": r[
-                    "trophies"
-                ]
-                for r in rows
-            }
-        missing = [b for b in ranked if b.key not in existing]
-
-        day_start = legend_day_bounds(now)[0]
-        since_reset = sum(rule_trophies(b) or 0 for b in missing if b.occurred_at >= day_start)
-        hidden = reset_hides_change(old, new, crossing, since_reset)
-        delta = new.trophies - old.trophies if old is not None else 0
-        # Too big a change isn't battles; a read across the reset covers two days of them.
-        most = MAX_PLAUSIBLE_DELTA * (2 if crossing.day else 1)
-        plausible = old is not None and old.league == new.league and abs(delta) <= most
-        carried = cursor.pending_delta
-        total = 0 if hidden else carried + (delta if plausible else 0)
-        values = battle_trophies(missing, fresh_keys, total, defenses_gain=defenses_gain(new.league))
-        late_keys: set[str] = set()
-        if not first_look and old is not None:
-            # Only today's: a change carried over the reset was settled there (auto defenses).
-            late_keys = {b.key for b in missing if b.occurred_at >= day_start} - fresh_keys
-        counted = [
-            (b, v)
-            for b, v in zip(missing, values, strict=True)
-            if (b.key in fresh_keys or b.key in late_keys) and b.battle_type != "ranked"  # see below
-        ]
-        explained = sum(v for _, v in counted)
-        # Trophy-change guesses covering the same window are superseded by the real battles; their
-        # trophies were already taken out of the carried change, so they count back in here.
-        guesses = []
-        if missing:
-            guesses = await self.db.fetchall(
-                "SELECT id, trophies FROM legend_events WHERE player_tag = ? AND battle_time IS NULL "
-                "AND (battle_type IS NULL OR battle_type != 'autofill') AND occurred_at >= ?",
-                (new.tag, _iso(missing[0].occurred_at - timedelta(minutes=15))),
-            )
-        replaced = sum(g["trophies"] for g in guesses) if late_keys or fresh_keys else 0
-        residual = total - explained + replaced
-        if defenses_gain(new.league):
-            # Below Legend I attacks and defenses both gain trophies, so a rise without its battle
-            # doesn't say which of the two it was: only the battle log, scored by the
-            # stars/destruction rule, counts there. Nothing to carry or infer.
-            residual = 0
-
-        # The day before the reset ended where its battles left the last count seen, not at what the
-        # new count walks back to: its auto defenses and the weekly floor came in between.
-        day_end: int | None = None
-        if crossing.prev_day and old is not None and is_legend_one(old.league):
-            before_reset = sum(v for b, v in counted if b.occurred_at < day_start)
-            day_end = old.trophies - carried + before_reset - replaced
-        if missing:
-            trophies = {**existing, **{b.key: v for b, v in zip(missing, values, strict=True)}}
-            await self._store_battles(new, ranked, missing, trophies, guesses, fresh_keys, day_start, day_end)
-
-        if crossing.day and old is not None:
-            # A change that can't be read (see plausible) says nothing about auto defenses.
-            unexplained = residual if plausible else 0
-            await self._record_autofill(old, crossing.prev_day, unexplained, estimate=hidden)
-            cursor.pending_delta, cursor.pending_since = 0, None
-        elif old is not None and not plausible:
-            # The count can't be compared with the last one (a season reset the API shows late, a new
-            # league), so it says nothing about the battles.
-            await self._late_reset(old, new, now)
-            cursor.pending_delta, cursor.pending_since = 0, None
-        elif residual:
-            # Trophies moved but the battle isn't in the log yet: carry the change.
-            cursor.pending_delta = residual
-            cursor.pending_since = cursor.pending_since or _iso(now)
-            if abs(residual) > MAX_PLAUSIBLE_DELTA:
-                cursor.pending_delta, cursor.pending_since = 0, None
-            elif old is not None and now - datetime.fromisoformat(cursor.pending_since) >= PENDING_TIMEOUT:
-                # No matching battle ever appeared (e.g. a battle type this version doesn't know
-                # yet): record the change the old, inferred way.
-                cursor.pending_delta, cursor.pending_since = 0, None
-                if await self._late_reset(old, new, now):
-                    pass  # the weekly floor / season reset reached the API late: not a battle
-                elif not await self._record_late_autofill(new, residual, now):
-                    await self._record_inferred(replace(new, trophies=new.trophies - residual), new, now)
-        else:
-            cursor.pending_delta, cursor.pending_since = 0, None
-        return any(b.attack for b in missing if b.key in late_keys)
-
-    async def _store_battles(
-        self,
-        new: PlayerSnap,
-        ranked: Sequence[Battle],
-        missing: Sequence[Battle],
-        trophies: Mapping[str, int],
-        guesses: Iterable[Any],
-        fresh_keys: set[str],
-        day_start: datetime,
-        day_end: int | None,
-    ) -> None:
-        """Store the ``missing`` battles of the ``ranked`` log (oldest first) in place of the
-        ``guesses`` made for them, and alert for the fresh ones. The count after each is walked back
-        from the current one; ``day_end``, when known, is the count just before the reset at
-        ``day_start``."""
-        after: dict[str, int] = {}
-        running = new.trophies
-        for b in reversed(ranked):
-            if day_end is not None and b.occurred_at < day_start:
-                running, day_end = day_end, None
-            after[b.key] = running
-            if b.battle_type != "ranked":  # lower-tier battles all get the count of this read
-                running -= trophies.get(b.key, 0)
-
-        for g in guesses:
-            await self.db.execute("DELETE FROM legend_events WHERE id = ?", (g["id"],))
-        for b in missing:
-            t, at = trophies[b.key], b.occurred_at
-            day = legend_day_id(at)
-            event_id = await self.db.execute(
-                "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, "
-                "trophies_after, occurred_at, battle_type, opponent_tag, opponent_name, opponent_th, "
-                "stars, destruction, army_share_code, battle_time) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    new.tag,
-                    day,
-                    game_season(at).id,
-                    b.kind,
-                    t,
-                    after[b.key],
-                    _iso(at),
-                    b.battle_type,
-                    b.opponent_tag,
-                    b.opponent_name,
-                    b.opponent_th,
-                    b.stars,
-                    b.destruction,
-                    b.army_share_code,
-                    b.timestamp,
-                ),
-            )
-            if b.key in fresh_keys:
-                self.dispatch(
-                    ev.LegendBattle(
-                        new.tag,
-                        new.name,
-                        new.clan_tag,
-                        b.kind,
-                        t,
-                        after[b.key],
-                        at,
-                        day,
-                        event_id=event_id,
-                        battle_type=b.battle_type,
-                        opponent_tag=b.opponent_tag,
-                        opponent_name=b.opponent_name,
-                        opponent_th=b.opponent_th,
-                        stars=b.stars,
-                        destruction=b.destruction,
-                        army_share_code=b.army_share_code,
-                    )
-                )
-        for day in sorted({legend_day_id(b.occurred_at) for b in missing}):
-            for kind in await self._full_kinds(new, day):  # guesses left over once it's complete
-                await self.db.execute(
-                    "DELETE FROM legend_events WHERE player_tag = ? AND legend_day = ? AND kind = ? "
-                    "AND battle_type IS NULL",
-                    (new.tag, day, kind),
-                )
-            await self._rebuild_legend_day(new.tag, day)
-
-    async def _daily_cap(self, tag: str, league: str | None, day: str) -> int:
-        """Attacks (and defenses) ``day`` allows: 8 in Legend I, 7 on the day of the promotion there;
-        0 for the tiers below, which have no daily limit."""
-        first_day = await self.db.fetchval(
-            "SELECT 1 FROM legend_promotions WHERE player_tag = ? AND legend_day = ?", (tag, day)
-        )
-        return daily_attack_cap(league, first_day=bool(first_day)) or 0
-
-    async def _full_kinds(self, p: PlayerSnap, day: str) -> list[str]:
-        """Which of attacks and defenses the player's battle log already shows all of for ``day``."""
-        cap = await self._daily_cap(p.tag, p.league, day)
-        if not cap:
+    ) -> list[Fight]:
+        """Store the player's new battles (``battles``: their battle log, if it was read) and bring their
+        legend days up to date (services.legend_days). Returns the battles to tell people about."""
+        old = self._players.get(p.tag)
+        if not (is_tracked_ranked(p.league) or (old is not None and is_tracked_ranked(old.league))):
             return []
-        rows = await self.db.fetchall(
-            "SELECT kind FROM legend_events WHERE player_tag = ? AND legend_day = ? "
-            "AND battle_type = 'legend' GROUP BY kind HAVING COUNT(*) >= ?",
-            (p.tag, day, cap),
+        read = Read(
+            p.tag,
+            p.league,
+            p.trophies,
+            now,
+            battles,
+            first_look=first_look,
+            old_league=old.league if old is not None else None,
+            old_count=old.trophies if old is not None else None,
+            seen=self._player_seen.get(p.tag) if old is not None else None,
         )
-        return [r["kind"] for r in rows]
-
-    async def _record_late_autofill(self, p: PlayerSnap, residual: int, now: datetime) -> bool:
-        """A Legend I trophy drop with no battle behind it, first seen shortly after the daily reset:
-        the game's auto defenses for the day that just ended (the API can show them a while after
-        the reset, so they miss the reset check). Recorded on that day if it ended short of its
-        defenses. Returns whether it was recorded."""
-        if residual >= 0 or not is_legend_one(p.league):
-            return False
-        reset = legend_day_bounds(now)[0]
-        if now - reset > LATE_AUTOFILL_WINDOW:
-            return False
-        prev_day = legend_day_id(reset - timedelta(seconds=1))
-        if not await self._record_autofill(p, prev_day, residual):
-            return False
-        await self._restart_day(p.tag, legend_day_id(now), p.trophies)  # today began after the fill
-        return True
-
-    async def _late_reset(self, old: PlayerSnap, p: PlayerSnap, now: datetime) -> bool:
-        """Legend I's weekly floor and season reset set trophies to 5000 at Monday's 05:00 UTC reset.
-        When the API shows that change late, it isn't a battle: today simply began at 5000. The day
-        that just ended keeps its end from before the reset, after its auto defenses (the game fills
-        them first): the reset hides their cost, so it's the game's formula."""
-        if not is_legend_one(p.league):
-            return False
-        reset = legend_day_bounds(now)[0]
-        if now - reset > LATE_AUTOFILL_WINDOW or ranked_week(now).start != reset:
-            return False
-        day = legend_day_id(now)
-        net = await self.db.fetchval(
-            "SELECT COALESCE(SUM(trophies), 0) FROM legend_events WHERE player_tag = ? AND legend_day = ?",
-            (p.tag, day),
-            0,
+        self._battle_cursors[p.tag], news = await follow(
+            self.db, read, self._battle_cursors.get(p.tag) or Cursor()
         )
-        if p.trophies - net != RESET_TROPHIES:
-            return False
-        prev_day = legend_day_id(reset - timedelta(seconds=1))
-        await self._record_autofill(old, prev_day, 0, estimate=True)
-        await self._restart_day(p.tag, day, p.trophies)
-        return True
-
-    async def _restart_day(self, tag: str, day: str, trophies: int) -> None:
-        """Set a legend day's start (BOD) from the current trophies and the day's recorded battles."""
-        net = await self.db.fetchval(
-            "SELECT COALESCE(SUM(trophies), 0) FROM legend_events WHERE player_tag = ? AND legend_day = ?",
-            (tag, day),
-            0,
-        )
-        await self.db.execute(
-            "UPDATE legend_days SET start_trophies = ? WHERE player_tag = ? AND legend_day = ?",
-            (trophies - net, tag, day),
-        )
-
-    async def _record_autofill(
-        self, old: PlayerSnap, day: str | None, residual: int, *, estimate: bool = False
-    ) -> bool:
-        """Record the defenses the game auto-filled for ``day``, the legend day that just ended.
-
-        Legend I: missing = daily cap (8, or 7 on a promotion day) minus real defenses. Usually the
-        unexplained trophy drop (``residual``) is their exact total. With ``estimate`` (a weekly
-        floor or season reset to 5000, which hides it) each costs what the game charges: the
-        average of the day's and the previous day's defenses (utils.ranked.auto_defense_trophies).
-        Below Legend I nothing is recorded: ``residual`` is always 0 there (see _sync_battles).
-        """
-        if day is None or not is_tracked_ranked(old.league):
-            return False
-        tag = old.tag
-        rows = await self.db.fetchall(
-            "SELECT kind, battle_type FROM legend_events WHERE player_tag = ? AND legend_day = ?", (tag, day)
-        )
-        if any(r["battle_type"] == "autofill" for r in rows):
-            return False
-        real_defenses = sum(1 for r in rows if r["kind"] == "defense")
-        day_start, day_end = legend_day_bounds(datetime.fromisoformat(f"{day}T12:00:00+00:00"))
-        if is_legend_one(old.league):
-            count = await self._daily_cap(tag, old.league, day) - real_defenses
-            if count <= 0:
-                return False
-            if estimate:
-                if not rows:  # no battles that day: shielded or not tracked; nothing to estimate
-                    return False
-                prev_day = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
-                defenses = await self.db.fetchall(
-                    "SELECT trophies FROM legend_events WHERE player_tag = ? AND kind = 'defense' "
-                    "AND legend_day IN (?, ?) AND (battle_type IS NULL OR battle_type != 'autofill')",
-                    (tag, prev_day, day),
-                )
-                each = auto_defense_trophies([r["trophies"] for r in defenses])
-                if each is None:
-                    return False
-                total = each * count
-            else:
-                if residual >= 0:  # no unexplained loss: shielded day, or nothing was filled
-                    return False
-                if -residual > count * MAX_TROPHIES_PER_BATTLE:  # more than they can cost
-                    return False
-                total = residual
-        else:
-            if estimate or residual <= 0:
-                return False
-            avg = await self.db.fetchval(
-                "SELECT AVG(trophies) FROM legend_events WHERE player_tag = ? AND kind = 'defense' "
-                "AND occurred_at >= ? AND trophies > 0",
-                (tag, _iso(ranked_week(day_start).start)),
-            )
-            count = max(1, round(residual / avg)) if avg else 1
-            total = residual
-        base, rem = divmod(abs(total), count)
-        sign = 1 if total >= 0 else -1
-        end_row = await self.db.fetchone(
-            "SELECT trophies_after FROM legend_events WHERE player_tag = ? AND legend_day = ? "
-            "ORDER BY occurred_at DESC, id DESC LIMIT 1",
-            (tag, day),
-        )
-        running = end_row["trophies_after"] if end_row else old.trophies
-        at = day_end - timedelta(seconds=1)
-        for i in range(count):
-            value = sign * (base + (1 if i < rem else 0))
-            running += value
-            await self.db.execute(
-                "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, "
-                "trophies_after, occurred_at, battle_type) VALUES (?, ?, ?, 'defense', ?, ?, ?, 'autofill')",
-                (tag, day, game_season(day_start).id, value, running, _iso(at)),
-            )
-        await self._rebuild_legend_day(tag, day)
-        return True
-
-    async def _rebuild_legend_day(self, player_tag: str, day: str) -> None:
-        """Start/end trophies for a legend day from its recorded battles."""
-        rows = await self.db.fetchall(
-            "SELECT trophies, trophies_after, season_id FROM legend_events "
-            "WHERE player_tag = ? AND legend_day = ? ORDER BY occurred_at, id",
-            (player_tag, day),
-        )
-        if not rows:
-            return
-        start, end = rows[0]["trophies_after"] - rows[0]["trophies"], rows[-1]["trophies_after"]
-        await self.db.execute(
-            "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
-            "VALUES (?, ?, ?, ?, ?) ON CONFLICT (player_tag, legend_day) DO UPDATE SET "
-            "start_trophies = excluded.start_trophies, end_trophies = excluded.end_trophies",
-            (player_tag, day, rows[0]["season_id"], start, end),
-        )
-        await ranks.follow_day_end(self.db, player_tag, day, end)
-
-    async def _update_legend_day(self, p: PlayerSnap, now: datetime) -> None:
-        if not is_tracked_ranked(p.league):
-            return
-        day = legend_day_id(now)
-        net_today = await self.db.fetchval(
-            "SELECT COALESCE(SUM(trophies), 0) FROM legend_events WHERE player_tag = ? AND legend_day = ?",
-            (p.tag, day),
-            0,
-        )
-        # In Legend I, once every trophy change is matched to a battle, the day began at the
-        # current count minus today's battles. That beats the first battle's recorded count, which
-        # can be taken while the API's count still lags the battle log.
-        cursor = self._battle_cursors.get(p.tag)
-        settled = (
-            is_legend_one(p.league)
-            and cursor is not None
-            and cursor.timestamp is not None
-            and not cursor.pending_delta
-        )
-        await self.db.execute(
-            "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, "
-            "end_trophies) VALUES (?, ?, ?, ?, ?) ON CONFLICT (player_tag, legend_day) DO "
-            "UPDATE SET end_trophies = excluded.end_trophies, start_trophies = CASE WHEN ? "
-            "THEN excluded.start_trophies ELSE legend_days.start_trophies END",
-            (p.tag, day, game_season(now).id, p.trophies - net_today, p.trophies, settled),
-        )
+        return news
 
     # ------------------------------------------------------------------ wars
 
@@ -1790,6 +1443,7 @@ class Collector:
             lambda t: self._isolated(self._poll_cwl_preparation(t), "CWL round", t),
             workers=self._workers,
         )
+        self._war_seen = {k: at for k, at in self._war_seen.items() if now - at < WAR_SEEN_KEPT}
         self._cycle_done("wars", now)
         self._finish_cycle("wars", started, errors, self.bot.config.war_poll_seconds, reads=len(tags))
 
@@ -1906,15 +1560,47 @@ class Collector:
     async def _poll_war(self, clan_tag: str, now: datetime) -> None:
         errors = self.api_errors
         war = await self._guarded(self.coc.get_current_war(clan_tag))
-        current = None
-        if war is not None and getattr(war, "state", None) not in (None, "notInWar"):
-            group = None
-            if getattr(war, "is_cwl", False):
-                group = await self._cwl_group(clan_tag)
-            current = await self._store_war(clan_tag, war, now, group)
-        elif war is None and (self.api_errors != errors or self.in_maintenance):
+        if war is None and (self.api_errors != errors or self.in_maintenance):
             return  # no answer from the API: overdue wars wait for the next cycle too
-        await self._finish_overdue_wars(clan_tag, now, current)
+        if war is None or getattr(war, "state", None) in (None, "notInWar"):
+            await self._finish_overdue_wars(clan_tag, now)
+            return
+        # The war before comes first: its result is told before this one begins. Both are stored by then, so
+        # that whoever plays in this one too keeps the war role. One that can't be processed doesn't hold
+        # this one up for long.
+        with self._telling_at_the_end():
+            await self._isolated(self._finish_overdue_wars(clan_tag, now, war), "past war", clan_tag)
+            if await self._change_to_come(clan_tag, now, war):
+                return
+            group = await self._cwl_group(clan_tag) if getattr(war, "is_cwl", False) else None
+            await self._store_war(clan_tag, war, now, group)
+
+    @contextmanager
+    def _telling_at_the_end(self) -> Iterator[None]:
+        """What is dispatched in here goes out at its end, also when it fails halfway."""
+        events: list[ev.ClashEvent] = []
+        token = _HELD.set(events)
+        try:
+            yield
+        finally:
+            _HELD.reset(token)
+            for event in events:
+                self.dispatch(event)
+
+    async def _change_to_come(self, clan_tag: str, now: datetime, current: Any = None) -> bool:
+        """Whether one of the clan's wars (other than ``current``, the one the game shows now) must be over
+        by now, or its battle day on, while the game's answers don't say so yet. Then what comes after it
+        waits for the next look, but not for ever: the game may never say it."""
+        prep = _iso(_ts(current.preparation_start_time)) if current is not None else None
+        patience = CWL_ANSWER_REPEATS + 2 * timedelta(seconds=self.bot.config.war_poll_seconds)
+        since, until = _iso(now - patience), _iso(now + WAR_OVERDUE_AFTER)
+        row = await self.db.fetchone(
+            "SELECT 1 FROM wars WHERE clan_tag = ? AND preparation_start IS NOT ? "
+            "AND (state != 'warEnded' AND end_time BETWEEN ? AND ? "
+            "OR state = 'preparation' AND start_time BETWEEN ? AND ?)",
+            (clan_tag, prep, since, until, since, until),
+        )
+        return row is not None
 
     async def _store_war(
         self, clan_tag: str, war: Any, now: datetime, group: Any = None, *, quiet: bool = False
@@ -1927,41 +1613,78 @@ class Collector:
         async with self.db.batch():
             war_row, old_state, is_new = await self._upsert_war(clan_tag, war, prep, group)
             await self._store_war_members(war_row["id"], war, clan_tag)
-            # What was attacked before the first look at a CWL round's battle day isn't news. Round 1
-            # is stored by then, in preparation; the others aren't.
+            # What was attacked before the first look at a CWL round's battle day isn't news, unless the day
+            # has just begun. Round 1 is stored by then, in preparation; the others aren't.
+            began = _ts(war.start_time)
             first_look = is_new or (war.is_cwl and old_state == "preparation")
-            new_attacks = await self._store_war_attacks(war_row, war, now, silent=first_look)
+            silent = first_look and (began is None or now - began > BATTLE_DAY_NEWS)
+            new_attacks = await self._store_war_attacks(war_row, war, now, silent=silent)
             war_row = dict(await self.db.fetchone("SELECT * FROM wars WHERE id = ?", (war_row["id"],)))
             seen = []
             if len(new_attacks) > 1 and not quiet:
                 seen = await self.db.fetchall("SELECT * FROM war_attacks WHERE war_id = ?", (war_row["id"],))
+        last_seen = self._war_seen.get(war_row["id"], began if first_look else None)
+        self._war_seen[war_row["id"]] = now
         if quiet:
             return war_row["id"]
+        attacks: list[ev.ClashEvent] = []
         for i, (attack, att_name, def_name) in enumerate(new_attacks, 1):
             at_the_time = war_row  # the last one's score is the game's own
             if i < len(new_attacks):
                 at_the_time = war_row | score_after(seen, attack["attack_order"], war_row["team_size"])
-            self.dispatch(ev.WarAttackMade(clan_tag, at_the_time, attack, att_name, def_name))
-        if old_state != war_row["state"]:
-            self.dispatch(ev.WarStateChanged(clan_tag, war_row, old_state, war_row["state"]))
-        self.dispatch(ev.WarUpdated(clan_tag, war_row))
+            attacks.append(ev.WarAttackMade(clan_tag, at_the_time, attack, att_name, def_name))
+        every, state = self.bot.config.war_poll_seconds, war_row["state"]
+        news = self._dated_attacks(attacks, clan_tag, last_seen, now, every=every, began=began)
+        if old_state != state:  # a battle day is told before its attacks, a result after them
+            at = 0 if state == "inWar" else len(news)
+            news.insert(at, ev.WarStateChanged(clan_tag, war_row, old_state, state))
+        for event in [*news, ev.WarUpdated(clan_tag, war_row)]:
+            self.dispatch(event)
         return war_row["id"]
 
-    async def _finish_overdue_wars(self, clan_tag: str, now: datetime, current: int | None) -> None:
+    def _dated_attacks(
+        self,
+        attacks: list[ev.ClashEvent],
+        clan_tag: str,
+        seen: datetime | None,
+        now: datetime,
+        *,
+        every: int,
+        began: datetime | None,
+    ) -> list[ev.ClashEvent]:
+        """:func:`dated` for a clan's attacks in a war or a raid weekend. It's read ``every`` so many
+        seconds, and was last ``seen`` then (None: not in this run). The battle day or the weekend
+        ``began`` then: no attack is from before."""
+        cycle = timedelta(seconds=every)
+        if seen is None and (clan_seen := self._clan_seen_before.get(clan_tag)):
+            seen = clan_seen - cycle  # in the run before: at most that long before the clan's last read
+        if seen is not None and began is not None:
+            seen = max(seen, began)
+        return dated(attacks, seen, now, max(CLAN_CHANGE_WINDOW, 2 * cycle))
+
+    async def _finish_overdue_wars(self, clan_tag: str, now: datetime, current: Any = None) -> None:
         """Finish the clan's wars still stored as running well after their end time, other than
-        ``current`` (the war just polled). A CWL round is fetched again by its war tag: coc.py's
+        ``current`` (the war the game shows now). A CWL round is fetched again by its war tag: coc.py's
         current war moves on to the next round the moment one ends. Other wars, and rounds that
         can't be fetched, take their final score from the war log (read at most once a cycle),
         friendly wars excepted: they never reach it. A war that can't be settled now (an API error,
         or the war log doesn't list it yet) is tried again next cycle; only overdue wars cost these
         extra calls."""
+        prep, wait = None, WAR_OVERDUE_AFTER
+        if current is not None:
+            prep = _iso(_ts(current.preparation_start_time))
+            known = await self.db.fetchval(
+                "SELECT state FROM wars WHERE clan_tag = ? AND preparation_start = ?", (clan_tag, prep)
+            )
+            if known != str(getattr(current.state, "value", current.state)):
+                wait = timedelta(0)  # the game has just moved on to it: the one before is over
         rows = await self.db.fetchall(
             "SELECT * FROM wars WHERE clan_tag = ? AND state != 'warEnded' AND end_time <= ?",
-            (clan_tag, _iso(now - WAR_OVERDUE_AFTER)),
+            (clan_tag, _iso(now - wait)),
         )
         war_log = None  # read once, for every war that needs it
         for row in rows:
-            if row["id"] == current:
+            if row["preparation_start"] == prep:
                 continue
             if row["war_type"] == "cwl" and row["war_tag"]:
                 read = await self._reread_round(row, now)
@@ -2167,6 +1890,24 @@ class Collector:
         _, round_no = await self._running_group(clan_tag)
         return (await self._prepared_round(clan_tag, round_no))[0] if round_no else None
 
+    async def cwl_lineup_in_preparation(
+        self, clan_tag: str, war_tag: str
+    ) -> tuple[tuple[str, str, int], ...] | None:
+        """The clan's lineup in this CWL round as the game has it now, for one call: its leaders can
+        swap players until the battle day starts. None once it has, and without a good answer. Never from
+        coc.py's cache, which repeats an answer for up to ten minutes, nor kept there: the war poll would
+        find the round still in preparation after its battle day has started."""
+        if self.in_maintenance:
+            return None
+        war = await self._guarded(self.coc.get_league_war(war_tag, lookup_cache=False, update_cache=False))
+        if war is None or str(getattr(war.state, "value", war.state)) != "preparation":
+            return None
+        ours, _ = _sides(war, clan_tag)
+        if getattr(ours, "tag", None) != clan_tag:
+            return None
+        members = sorted(ours.members, key=lambda m: m.map_position)
+        return tuple((m.tag, m.name, m.town_hall) for m in members) or None
+
     async def _running_group(self, clan_tag: str) -> tuple[Any, int]:
         """(the clan's league group, its rounds with war tags); (None, 0) when there is no usable group."""
         group = await self._cwl_group(clan_tag)
@@ -2211,14 +1952,15 @@ class Collector:
             opponent_badge_url=getattr(badge, "url", None) or getattr(badge, "medium", None),
             opponent_lineup=tuple((m.tag, m.name, m.town_hall) for m in opponents),
             team_size=getattr(war, "team_size", None),
+            prepared_at=prep,
         )
         return event, True
 
     async def _poll_cwl_preparation(self, clan_tag: str) -> None:
-        """Dispatch each round's preparation once when it starts, and keep round 1 stored through its
-        preparation day. Looked up: clans with base layouts on, with a league recorded for this CWL
-        season, or not in a regular war (clans in CWL never are; round 1's preparation has no recorded
-        league yet). No league-group call for the rest."""
+        """Dispatch each round's preparation once when it starts, after the result and the battle day that
+        come at the same time, and keep round 1 stored through its preparation day. Looked up: clans with
+        base layouts on, with a league recorded for this CWL season, or not in a regular war (clans in CWL
+        never are; round 1's preparation has no recorded league yet). No league-group call for the rest."""
         regular_war = bool(
             await self.db.fetchone(
                 "SELECT 1 FROM wars WHERE clan_tag = ? AND war_type IN ('random', 'friendly') "
@@ -2231,6 +1973,8 @@ class Collector:
             and await season_league(self.db, clan_tag, cwl_season_id()) is None
             and clan_tag not in await cwl_bases.enabled_clan_tags(self.db)
         ):
+            return
+        if await self._change_to_come(clan_tag, _utcnow()):
             return
         group, round_no = await self._running_group(clan_tag)
         if not round_no:
@@ -2481,8 +2225,8 @@ class Collector:
         self._cycle_done("raids", datetime.now(UTC))
         self._finish_cycle("raids", started, errors, self.bot.config.raid_poll_seconds, reads=len(tags))
 
-    async def _poll_raid(self, clan_tag: str) -> None:
-        log_ = await self._guarded(self.coc.get_raid_log(clan_tag, limit=1))
+    async def _poll_raid(self, clan_tag: str, **asking: bool) -> None:
+        log_ = await self._guarded(self.coc.get_raid_log(clan_tag, limit=1, **asking))
         if not log_:
             return
         weekends, newest = [log_[0]], _ts(log_[0].start_time)
@@ -2498,16 +2242,20 @@ class Collector:
             log_ = await self._guarded(self.coc.get_raid_log(clan_tag, limit=min(weeks, RAIDS_BACK) + 1))
             if log_:
                 weekends = [w for w in log_ if _iso(_ts(w.start_time)) >= unfinished]
+        now = _utcnow()
         for weekend in weekends:
-            await self._store_raid(clan_tag, weekend)
-        if unfinished is not None and log_:  # one that isn't in the log any more ended as last seen
+            await self._store_raid(clan_tag, weekend, now)
+        if not log_:
+            return
+        if unfinished is not None:  # one that isn't in the log any more ended as last seen
             await self.db.execute(
                 "UPDATE raid_seasons SET state = 'ended' WHERE clan_tag = ? AND state = 'ongoing' "
                 "AND start_time < ?",
                 (clan_tag, _iso(newest)),
             )
+        self._raids_seen[clan_tag] = now
 
-    async def _store_raid(self, clan_tag: str, entry: Any) -> None:
+    async def _store_raid(self, clan_tag: str, entry: Any, now: datetime) -> None:
         start, end = _iso(_ts(entry.start_time)), _ts(entry.end_time)
         state = str(getattr(entry.state, "value", entry.state))
         async with self.db.batch():
@@ -2577,7 +2325,9 @@ class Collector:
                             end,
                         )
                     )
-        for e in events:
+        every, seen = self.bot.config.raid_poll_seconds, self._raids_seen.get(clan_tag)
+        began = _ts(entry.start_time)
+        for e in self._dated_attacks(events, clan_tag, seen, now, every=every, began=began):
             self.dispatch(e)
         if prev_state == "ongoing" and state != "ongoing":
             self.dispatch(ev.RaidWeekendEnded(clan_tag, start))

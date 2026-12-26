@@ -21,6 +21,7 @@ from clashhero.cogs._base import BaseCog, send_embeds
 from clashhero.cogs._info_embeds import fit, previous_names
 from clashhero.cogs._link_account import Asked, player_list
 from clashhero.cogs._log_embeds import _profile_line, player_ref, th_icon
+from clashhero.cogs._options import ACCOUNT_OPTION, CLAN_OPTION
 from clashhero.cogs.info import badge_of, clan_heading
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import is_member, send_server_log
@@ -32,6 +33,7 @@ from clashhero.utils.fmt import (
     guild_color,
     maintenance_notice,
     make_embed,
+    name_and_tag,
     player_link,
     role_name,
     ts,
@@ -125,9 +127,7 @@ def link_list_lines(members, links: Mapping[str, Any]) -> list[str]:
     linked, unlinked = [], []
     for m in members:
         who = " ".join(
-            x
-            for x in (th_icon(_field(m, "town_hall")), f"{escape_markdown(m['name'])} ({m['player_tag']})")
-            if x
+            x for x in (th_icon(_field(m, "town_hall")), name_and_tag(m["name"], m["player_tag"])) if x
         )
         link = links.get(m["player_tag"])
         if link:  # the arrow stays with the person when a phone wraps the row
@@ -252,7 +252,7 @@ def linked_post(
     if previous:
         lines.append(f"Moved from <@{previous}>")
     lines.append(_profile_line(player.town_hall, league_name(player), player.trophies))
-    return f"{escape_markdown(player.name)} ({player.tag})", lines
+    return name_and_tag(player.name, player.tag), lines
 
 
 class Accounts(BaseCog):
@@ -335,11 +335,13 @@ class Accounts(BaseCog):
 
     # ------------------------------------------------------------------ /link
 
-    @link.command(name="create", description="Link a Clash account (to you or, for managers, a user)")
+    @link.command(
+        name="create", description="Link a Clash account to yourself (Links Managers: or to someone else)"
+    )
     @app_commands.describe(
         player_tag=TAG_OPTION,
-        user="Link it to someone else (Links Managers)",
-        is_default="Make it the default account",
+        user="Who to link it to (Links Managers only; default: you)",
+        is_default="Make it the default account (default: no, except for the first one)",
     )
     @app_commands.autocomplete(player_tag=to_link_autocomplete)
     async def link_create(
@@ -484,7 +486,7 @@ class Accounts(BaseCog):
             await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @link.command(name="default", description="Choose which account is shown when you don't name one")
-    @app_commands.describe(player_tag="One of your linked accounts")
+    @app_commands.describe(player_tag=ACCOUNT_OPTION)
     @app_commands.autocomplete(player_tag=linked_autocomplete)
     async def link_default(self, interaction: discord.Interaction, player_tag: str) -> None:
         tag = await resolve_typed_player(interaction, player_tag, own_first=True)
@@ -498,7 +500,7 @@ class Accounts(BaseCog):
         )
 
     @link.command(name="list", description="Show which clan members are linked")
-    @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)")
+    @app_commands.describe(clan=CLAN_OPTION)
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def link_list(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan)
@@ -589,11 +591,10 @@ class Accounts(BaseCog):
                 raise
             failed = e
         info = whois_player(fetched) if fetched is not None else (dict(row) if row else None)
-        name = escape_markdown(info["name"]) if info and info["name"] else None
         embed = await make_embed(
             self.bot,
             interaction.guild_id,
-            title=f"{name} ({tag})" if name else tag,
+            title=name_and_tag(info["name"] if info else None, tag),
             url=player_link(tag),
         )
         if failed:

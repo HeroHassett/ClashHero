@@ -17,9 +17,12 @@ Naming (2-32 chars, lowercase letters, digits, underscores):
 - units: slug of the in-game name (``barbarian_king``, ``rage_spell``, ``l_a_s_s_i``)
 - town halls: ``th1`` ... ``th20``
 - drawn by the bot itself: coloured arrows (``ui_arrow_up``, ``ui_arrow_down``,
-  ``ui_arrow_up_blue``) and war stars (``ui_star_new``, ``ui_star_old``, ``ui_star_empty``),
-  uploaded at startup, and coloured numbers for the donation log
-  (``nd_119`` donated, ``nr_119`` received), uploaded the first time an amount comes up
+  ``ui_arrow_up_blue``), a dash for a drawn war (``ui_draw``), an empty one that keeps the place of
+  an icon (``ui_blank``) and war stars (``ui_star_new``, ``ui_star_old``, ``ui_star_none``),
+  uploaded at startup, and coloured numbers up to 999 for the donation log (``n2d_119`` donated,
+  ``n2r_119`` received), uploaded the first time an amount comes up. After a change of how they're
+  drawn they need a new prefix (what's uploaded already is never replaced), and the old one goes
+  into ``_OLD_NUMBER``
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ import io
 import logging
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -96,6 +99,15 @@ _NEW_NAMES = {f"lt_legend_{n}": f"lt_legend_league_{n}" for n in ("i", "ii", "ii
 _OLD_NAMES = {new: old for old, new in _NEW_NAMES.items()}
 
 
+def league_key(tier: str | None) -> str | None:
+    """Emoji name of a ranked league's badge: "Legend League I", or "Legend I" as it was, ->
+    ``lt_legend_league_i``."""
+    if not tier:
+        return None
+    key = f"lt_{slug(tier)}"[:32]
+    return _NEW_NAMES.get(key, key)
+
+
 class EmojiRegistry:
     """name -> rendered emoji (``<:name:id>``). Empty strings for anything not uploaded."""
 
@@ -116,6 +128,12 @@ class EmojiRegistry:
     def __contains__(self, name: str) -> bool:
         return name in self._by_name
 
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._by_name)
+
+    def remove(self, name: str) -> None:
+        self._by_name.pop(name, None)
+
     def get(self, name: str, fallback: str = "") -> str:
         """The emoji ``name``; for a renamed league the newest icon there is, asked for by either name."""
         name = _NEW_NAMES.get(name, name)
@@ -123,11 +141,12 @@ class EmojiRegistry:
 
     def emoji_id(self, name: str) -> int | None:
         """The Discord ID of the uploaded emoji ``name``, or None."""
-        m = re.fullmatch(r"<a?:\w+:(\d+)>", self._by_name.get(name, ""))
+        m = re.fullmatch(r"<a?:\w+:(\d+)>", self.get(name))
         return int(m.group(1)) if m else None
 
     def league(self, tier: str | None, fallback: str = "") -> str:
-        return self.get(f"lt_{slug(tier)}"[:32], fallback) if tier else fallback
+        key = league_key(tier)
+        return self.get(key, fallback) if key else fallback
 
     def label(self, name: str | None, fallback: str = "") -> str:
         return self.get(f"lbl_{slug(name)}"[:32], fallback) if name else fallback
@@ -236,24 +255,32 @@ async def sync_official(bot: ClashHeroBot) -> int:
 GAIN_GREEN = (87, 204, 130)
 LOSS_RED = (240, 98, 90)
 DONATED_BLUE = (88, 166, 255)
-# name -> (direction, colour): ▲ / ▼ in the log posts, coloured like gains and losses.
+DRAW_GREY = (168, 176, 190)
+# name -> (direction, colour): ▲ / ▼ in the log posts, coloured like gains and losses, a dash for a
+# draw (Discord's own ➖ can hardly be seen on its dark background), and nothing at all above a column
+# of these.
 ARROWS = {
     "ui_arrow_up": ("up", GAIN_GREEN),
     "ui_arrow_down": ("down", LOSS_RED),
     "ui_arrow_up_blue": ("up", DONATED_BLUE),
+    "ui_draw": ("flat", DRAW_GREY),
+    "ui_blank": ("none", DRAW_GREY),
 }
 # name -> (fill, outline): war stars, gold for a new star, silver for one an earlier attack
-# already took, and an empty slot for a star not won.
+# already took, and an empty slot for a star not won. That one is see-through: the one before,
+# ``ui_star_empty``, had a dark inside and looked like a solid black star in Discord's light theme.
 STARS = {
     "ui_star_new": ((255, 196, 54), (176, 104, 18)),
     "ui_star_old": ((168, 176, 190), (96, 102, 116)),
-    "ui_star_empty": ((58, 60, 70), (112, 116, 128)),
+    "ui_star_none": (None, (112, 116, 128)),
 }
 NUMBER_COLORS = {"d": DONATED_BLUE, "r": LOSS_RED}  # donated, received
-MAX_NUMBER = 9999
+MAX_NUMBER = 999  # four digits would have to be tiny to fit
 NUMBER_BUDGET = 1800  # number emojis stop once the app has this many, leaving room for the rest
 MAX_NEW_NUMBERS = 20  # uploads for one message; any more show as text that time
 _number_lock: asyncio.Lock | None = None
+_OLD_NUMBER = re.compile(r"n[dr]_\d+")  # drawn before the digits were squeezed: deleted at a start
+DELETE_PAUSE = 0.25  # seconds between two
 
 
 def _png(im) -> bytes:
@@ -263,8 +290,8 @@ def _png(im) -> bytes:
 
 
 def arrow_image(direction: str, color: tuple[int, int, int]) -> bytes:
-    """A small solid triangle pointing ``up`` or ``down``, drawn 4x and scaled down for smooth
-    edges; it sits about text-high in a message."""
+    """A small solid triangle pointing ``up`` or ``down``, a dash (``flat``) or nothing (``none``), drawn 4x
+    and scaled down for smooth edges; it sits about text-high in a message."""
     from PIL import Image, ImageDraw
 
     big = EMOJI_SIZE * 4
@@ -272,14 +299,18 @@ def arrow_image(direction: str, color: tuple[int, int, int]) -> bytes:
     top, bottom, left, right = big * 0.30, big * 0.72, big * 0.24, big * 0.76
     if direction == "up":
         points = [(big / 2, top), (right, bottom), (left, bottom)]
-    else:
+    elif direction == "down":
         points = [(left, top), (right, top), (big / 2, bottom)]
-    ImageDraw.Draw(im).polygon(points, fill=(*color, 255))
+    else:
+        top, bottom = big * 0.45, big * 0.57
+        points = [(left, top), (right, top), (right, bottom), (left, bottom)]
+    if direction != "none":
+        ImageDraw.Draw(im).polygon(points, fill=(*color, 255))
     return _png(im.resize((EMOJI_SIZE, EMOJI_SIZE), Image.Resampling.LANCZOS))
 
 
-def star_image(fill: tuple[int, int, int], outline: tuple[int, int, int]) -> bytes:
-    """A five-point star with a darker rim, drawn 4x and scaled down."""
+def star_image(fill: tuple[int, int, int] | None, outline: tuple[int, int, int]) -> bytes:
+    """A five-point star with a darker rim, or only the rim (no ``fill``), drawn 4x and scaled down."""
     import math
 
     from PIL import Image, ImageDraw
@@ -298,33 +329,32 @@ def star_image(fill: tuple[int, int, int], outline: tuple[int, int, int]) -> byt
 
     draw = ImageDraw.Draw(im)
     draw.polygon(points(big * 0.46), fill=(*outline, 255))
-    draw.polygon(points(big * 0.36), fill=(*fill, 255))
+    draw.polygon(points(big * 0.36), fill=(*fill, 255) if fill else (0, 0, 0, 0))
     return _png(im.resize((EMOJI_SIZE, EMOJI_SIZE), Image.Resampling.LANCZOS))
 
 
 def number_key(kind: str, n: int) -> str:
-    return f"n{kind}_{n}"
+    return f"n2{kind}_{n}"
 
 
 def number_image(n: int, color: tuple[int, int, int]) -> bytes:
-    """``n`` in bold coloured digits, as big as fits the emoji (long numbers come out smaller)."""
+    """``n`` in bold coloured digits, always equally high: three digits are squeezed to fit the emoji
+    (made smaller, they'd be hard to read)."""
     from PIL import Image, ImageDraw
 
     from clashhero.services.cards import _inter
 
     text = str(n)
-    size = 44  # 88 px digits: about text-high once Discord shrinks the emoji
-    font = _inter(size, 700)
+    font = _inter(44, 700)  # 88 px digits: about text-high once Discord shrinks the emoji
+    x0, y0, x1, y1 = font.getbbox(text, anchor="ls")
+    digits = Image.new("RGBA", (int(x1 - x0) + 1, EMOJI_SIZE), (*color, 0))
+    at = (-x0, (EMOJI_SIZE - (y1 - y0)) / 2 - y0)
+    ImageDraw.Draw(digits).text(at, text, font=font, fill=(*color, 255), anchor="ls")
     room = EMOJI_SIZE - 6
-    if font.getlength(text) > room:
-        size = max(8, int(size * room / font.getlength(text)))
-        font = _inter(size, 700)
-    im = Image.new("RGBA", (EMOJI_SIZE, EMOJI_SIZE), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(im)
-    x0, y0, x1, y1 = draw.textbbox((0, 0), text, font=font, anchor="ls")
-    x = (EMOJI_SIZE - (x1 - x0)) / 2 - x0
-    y = (EMOJI_SIZE - (y1 - y0)) / 2 - y0
-    draw.text((x, y), text, font=font, fill=(*color, 255), anchor="ls")
+    if digits.width > room:
+        digits = digits.resize((room, EMOJI_SIZE), Image.Resampling.LANCZOS)
+    im = Image.new("RGBA", (EMOJI_SIZE, EMOJI_SIZE), (*color, 0))
+    im.paste(digits, ((EMOJI_SIZE - digits.width) // 2, 0))
     return _png(im)
 
 
@@ -344,6 +374,29 @@ async def sync_drawn(client: discord.Client) -> int:
             EMOJIS.add(emoji)
             uploaded += 1
     return uploaded
+
+
+async def drop_old_numbers(client: discord.Client) -> int:
+    """Delete the number emojis drawn the old way: new posts don't use them, and they count toward the
+    emojis an app may have. Returns how many are gone."""
+    if not any(_OLD_NUMBER.fullmatch(name) for name in EMOJIS):
+        return 0
+    dropped = 0
+    for emoji in await client.fetch_application_emojis():
+        if not _OLD_NUMBER.fullmatch(emoji.name):
+            continue
+        try:
+            await emoji.delete()
+        except discord.NotFound:
+            pass  # gone already
+        except discord.HTTPException as e:
+            log.warning("Couldn't delete old number emojis (the next start tries again): %s", e)
+            break
+        EMOJIS.remove(emoji.name)
+        dropped += 1
+        await asyncio.sleep(DELETE_PAUSE)
+    log.info("Deleted %d old number emojis (%d emojis left)", dropped, len(EMOJIS))
+    return dropped
 
 
 async def number_emojis(client: discord.Client, kind: str, values: Iterable[int]) -> dict[int, str]:

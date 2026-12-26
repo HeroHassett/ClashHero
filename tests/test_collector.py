@@ -157,31 +157,36 @@ async def test_clan_poll_baseline_then_events(setup):
 
 async def test_player_poll_legend_battles(setup):
     bot, coc, col = setup
+    coc.http = FakeHttp()
     coc.player = player_obj()
     await col._poll_player("#A", NOW)
-    coc.player = player_obj(trophies=5035, attack_wins=11)
+    coc.http.items = [battle("20261107T120030.000Z", stars=2, pct=98)]
+    coc.player = player_obj(trophies=5032, attack_wins=11)
     await col._poll_player("#A", NOW + timedelta(minutes=1))
-    coc.player = player_obj(trophies=5010, attack_wins=11)
+    coc.http.items.insert(0, battle("20261107T120130.000Z", attack=False, opp="#D", stars=2, pct=77))
+    coc.player = player_obj(trophies=5007, attack_wins=11)
     await col._poll_player("#A", NOW + timedelta(minutes=2))
     battles = [e for n, e in bot.events if n == "clash_legend_battle"]
     assert [(b.kind, b.trophies, b.trophies_after) for b in battles] == [
-        ("attack", 35, 5035),
-        ("defense", -25, 5010),
+        ("attack", 32, 5032),
+        ("defense", -25, 5007),
     ]
     day = await bot.db.fetchone("SELECT * FROM legend_days WHERE player_tag = '#A'")
-    assert (day["start_trophies"], day["end_trophies"]) == (5000, 5010)
+    assert (day["start_trophies"], day["end_trophies"]) == (5000, 5007)
     assert (await bot.db.get_player_row("#A"))["last_seen"] is not None
 
 
 async def test_snapshots_survive_restart(setup):
     bot, coc, col = setup
+    coc.http = FakeHttp()
     coc.player = player_obj()
     await col._poll_player("#A", NOW)
     col2 = Collector(bot)
     for loop in col2._loops:
         loop.start = lambda *a, **k: None
     await col2.start()
-    coc.player = player_obj(trophies=5030, attack_wins=11)
+    coc.http.items = [battle("20261107T120030.000Z")]
+    coc.player = player_obj(trophies=5040, attack_wins=11)
     await col2._poll_player("#A", NOW + timedelta(minutes=1))
     assert any(n == "clash_legend_battle" for n, _ in bot.events)
 
@@ -651,6 +656,86 @@ async def test_fetch_ignores_empty_rounds_and_regular_wars(setup):
     assert prepared(bot) == []
 
 
+async def lineup_now(setup, answer):
+    """Round #W2's lineup when the game answers with this war, or fails with this error."""
+    _, coc, col = setup
+
+    async def get_league_war(war_tag, **_):
+        assert war_tag == "#W2"
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    coc.get_league_war = get_league_war
+    return await col.cwl_lineup_in_preparation("#C", "#W2")
+
+
+async def test_a_rounds_lineup_as_the_game_has_it_now(setup):
+    assert await lineup_now(setup, prep_war_obj()) == (("#P1", "Alpha", 16), ("#P2", "Ring", 15))
+
+
+def remembering(coc):
+    """``get_league_war`` as coc.py's client has it: it repeats an answer for as long as the game said
+    that it stays good (ten minutes for a war), unless it's told not to."""
+    memory = {}
+
+    async def get_league_war(war_tag, *, lookup_cache=True, update_cache=True):
+        if lookup_cache and war_tag in memory:
+            return memory[war_tag]
+        if update_cache:
+            memory[war_tag] = coc.prep_war
+        return coc.prep_war
+
+    coc.get_league_war = get_league_war
+
+
+async def test_a_lineup_is_never_one_the_game_gave_earlier(setup):
+    _, coc, col = setup
+    remembering(coc)
+    coc.prep_war = prep_war_obj()
+    await coc.get_league_war("#W2")  # the war check, a moment ago
+    coc.prep_war = prep_war_obj()
+    coc.prep_war.clan.members = [war_member("#P3", "Charlie", 1, th=16)]
+    assert await col.cwl_lineup_in_preparation("#C", "#W2") == (("#P3", "Charlie", 16),)
+
+
+async def test_a_look_at_the_lineup_doesnt_hide_the_start_of_the_battle_day(setup):
+    """Remembered, its answer would tell the war check that the round is still in preparation."""
+    _, coc, col = setup
+    remembering(coc)
+    coc.prep_war = prep_war_obj()
+    await col.cwl_lineup_in_preparation("#C", "#W2")
+    coc.prep_war = prep_war_obj(state="inWar")
+    assert (await coc.get_league_war("#W2")).state == "inWar"
+
+
+async def test_no_lineup_once_the_battle_day_is_on(setup):
+    assert await lineup_now(setup, prep_war_obj(state="inWar")) is None
+
+
+@pytest.mark.parametrize("error", [coc_lib.HTTPException(NS(status=500, reason="x"), {}), coc_lib.NotFound()])
+async def test_no_lineup_without_an_answer(setup, error):
+    assert await lineup_now(setup, error) is None
+
+
+async def test_no_lineup_from_a_war_of_other_clans_or_without_players(setup):
+    """Everybody in the round would count as taken out."""
+    war = prep_war_obj()
+    war.clan.tag = "#X"
+    assert await lineup_now(setup, war) is None
+    war = prep_war_obj()
+    war.clan.members = []
+    assert await lineup_now(setup, war) is None
+
+
+async def test_the_lineup_isnt_asked_for_while_the_api_is_down(setup):
+    _, coc, col = setup
+    col.note_maintenance(NOW)
+    asked = []
+    coc.get_league_war = asked.append
+    assert await col.cwl_lineup_in_preparation("#C", "#W2") is None and asked == []
+
+
 # ------------------------------------------------------------------ battle log, units, settings
 
 
@@ -723,9 +808,8 @@ async def test_trophies_before_battle_appears_are_carried(setup):
     coc.player = legend_player(4984)  # trophies dropped, battle log not updated yet
     await col._poll_player("#A", NOW + timedelta(minutes=1))
     assert not [e for n, e in bot.events if n == "clash_legend_battle"]
-    # A 0-star Legend I defense: no trophy rule, so the carried change is used.
     coc.http.items = [
-        battle("20261107T120000.000Z", attack=False, opp="#D", stars=0, pct=40)
+        battle("20261107T120000.000Z", attack=False, opp="#D", stars=2, pct=50)
     ] + coc.http.items
     await col._poll_player("#A", NOW + timedelta(minutes=12))  # periodic re-check finds it
     (e,) = [e for n, e in bot.events if n == "clash_legend_battle"]
@@ -1266,6 +1350,90 @@ async def test_a_trophy_rise_counts_after_a_restart_unless_the_reset_came_betwee
     col = await restarted(bot)
     await clan_with(col, coc, [up, m("#B", "Bob", trophies=5030)], RESET + timedelta(minutes=1))
     assert col._active == set()
+
+
+# ------------------------------------------------------------------ raids read on demand
+
+
+class RaidLogs:
+    """The game's raid logs, newest weekend first, as coc.py gives them out: it repeats an answer for as
+    long as the game said that it stays good, unless it's told not to."""
+
+    def __init__(self, coc, **logs):
+        self.logs = {f"#{tag}": log for tag, log in logs.items()}
+        self.memory, coc.get_raid_log = {}, self.answer
+
+    async def answer(self, tag, *, limit, lookup_cache=True, update_cache=True):
+        if lookup_cache and tag in self.memory:
+            return self.memory[tag]
+        if isinstance(self.logs[tag], Exception):
+            raise self.logs[tag]
+        found = self.logs[tag][:limit]
+        if update_cache:
+            self.memory[tag] = found
+        return found
+
+
+def raid_obj(attacks, start=NOW, state="ongoing"):
+    alice = NS(
+        tag="#A", name="Alice", attack_count=attacks, attack_limit=5, capital_resources_looted=900 * attacks
+    )
+    return NS(
+        start_time=NS(time=start),
+        end_time=NS(time=start + timedelta(days=3)),
+        state=state,
+        total_loot=900 * attacks,
+        attack_count=attacks,
+        destroyed_district_count=0,
+        members=[alice],
+    )
+
+
+async def raids_of(db):
+    return [tuple(r) for r in await db.fetchall("SELECT clan_tag, state, attack_count FROM raid_seasons")]
+
+
+async def test_a_raid_weekend_read_on_demand_is_as_the_game_has_it_now(setup):
+    """The bot's own read was a moment before the leader started it."""
+    bot, coc, col = setup
+    game = RaidLogs(coc, C=[])
+    await col._poll_raid("#C")
+    game.logs["#C"] = [raid_obj(1)]
+    assert await col.refresh_raids_now(["#C"]) and await raids_of(bot.db) == [("#C", "ongoing", 1)]
+
+
+async def test_a_raid_weekend_read_on_demand_isnt_repeated_to_the_next_cycle(setup):
+    bot, coc, col = setup
+    game = RaidLogs(coc, C=[raid_obj(1)])
+    await col.refresh_raids_now(["#C"])
+    game.logs["#C"] = [raid_obj(2)]
+    await col._poll_raid("#C")
+    assert await raids_of(bot.db) == [("#C", "ongoing", 2)]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [coc_lib.GatewayError(NS(status=504, reason="Gateway Timeout"), {}), KeyError("startTime")],
+    ids=["down", "unreadable"],
+)
+async def test_raids_read_on_demand_say_whether_the_game_answered_for_all_of_them(setup, failure):
+    bot, coc, col = setup
+    game = RaidLogs(coc, C=[raid_obj(1)], D=failure, E=[])
+    assert not await col.refresh_raids_now(["#C", "#D", "#E"])
+    assert await raids_of(bot.db) == [("#C", "ongoing", 1)]
+    game.logs["#D"] = []  # it was in none so far
+    assert await col.refresh_raids_now(["#C", "#D", "#E"])
+
+
+async def test_raids_read_on_demand_dont_wait_minutes_for_the_game(setup, monkeypatch):
+    bot, coc, col = setup
+
+    async def silent(tag, **_):
+        await asyncio.sleep(180)  # coc.py goes on trying for that long
+
+    coc.get_raid_log = silent
+    monkeypatch.setattr("clashhero.services.collector.ANSWER_SECONDS", 0.01)
+    assert not await asyncio.wait_for(col.refresh_raids_now(["#C"]), 2)
 
 
 # ------------------------------------------------------------------ last seen

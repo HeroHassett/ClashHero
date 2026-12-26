@@ -11,18 +11,24 @@ import coc as coc_lib
 import discord
 import pytest
 from coc.iterators import LeagueWarIterator
-from test_cwl import A, B, C, D, FakeCoc, add_cwl_season, coc_war, fake_interaction, run_stats, war
+from test_cwl import GROUP, A, B, C, D, FakeCoc, add_cwl_season, coc_war, fake_interaction, run_stats, war
 from test_war_buttons import NOT_LOADED, LeagueCoc, click, code_blocks
 
 import clashhero.cogs.cwl as cwl_mod
 from clashhero.cogs import _war_views as V
-from clashhero.cogs._base import error_message
-from clashhero.cogs._war_embeds import cwl_round_results, cwl_stat_page, standings_description
+from clashhero.cogs._base import error_message, refresh_button
+from clashhero.cogs._war_embeds import (
+    SMALL_PHONE_WIDTH,
+    cwl_round_results,
+    cwl_stat_page,
+    standings_description,
+)
 from clashhero.cogs.cwl import CWL, _season, season_title
 from clashhero.repos import war as war_repo
 from clashhero.repos.war import CWLMemberStats as M
 from clashhero.services import cards
 from clashhero.utils import seasons
+from clashhero.utils.fmt import display_width
 from clashhero.utils.resolve import ResolveError, resolve_clan_for
 from clashhero.utils.seasons import cwl_season_key
 
@@ -134,8 +140,8 @@ async def test_season_typed_as_a_month_name_works_in_the_command(db):
 def at(monkeypatch, *when):
     """Move the clock the CWL pages read."""
     now = datetime(*when, tzinfo=UTC)
-    monkeypatch.setattr(seasons, "utcnow", lambda: now)
-    monkeypatch.setattr(cwl_mod, "utcnow", lambda: now)
+    for module in (seasons, cwl_mod, V):
+        monkeypatch.setattr(module, "utcnow", lambda: now)
 
 
 async def add_round(db, season, state, round_no=1, *, of=7):
@@ -200,6 +206,7 @@ async def test_a_month_the_clan_skipped_isnt_called_yet_to_come(db, monkeypatch)
 
 
 NOTHING = "No CWL data recorded for this season."
+NOTHING_YET = "No round of December 2026 is recorded yet."  # while it can still be played
 
 
 async def added_on(db, day):
@@ -212,8 +219,8 @@ async def test_a_clan_without_any_cwl_still_gets_this_month(db, monkeypatch):
     await added_on(db, "2026-12-01")
     at(monkeypatch, 2026, 12, 2)
     assert await pages_without_a_season(db) == [
-        ("CWL stars · December 2026", NOTHING, "cs:r:stars:2PP:2612"),
-        ("CWL attacks · December 2026", NOTHING, "cs:r:attacks:2PP:2612"),
+        ("CWL stars · December 2026", NOTHING_YET, "cs:r:stars:2PP:2612"),
+        ("CWL attacks · December 2026", NOTHING_YET, "cs:r:attacks:2PP:2612"),
     ]
 
 
@@ -231,7 +238,8 @@ async def test_a_clan_added_after_cwl_says_so(db, monkeypatch):
     text = f"ClashHero started tracking this clan on <t:{noon}:D>, after this CWL."
     assert [line for _, line, _ in await pages_without_a_season(db)] == [text, text]
     at(monkeypatch, 2027, 1, 2)  # the page is about January now, which is only beginning
-    assert [line for _, line, _ in await pages_without_a_season(db)] == [NOTHING, NOTHING]
+    january = "No round of January 2027 is recorded yet."
+    assert [line for _, line, _ in await pages_without_a_season(db)] == [january, january]
 
 
 async def test_a_clan_added_again_after_cwl_was_known_during_it(db, monkeypatch):
@@ -256,7 +264,7 @@ async def test_a_picked_season_is_never_replaced(db, monkeypatch):
     await CWL.stars_.callback(cog, interaction, A, season="October 2026")
     empty, october = (m["embed"] for m in interaction.response.sent)
     assert empty.title == "CWL stars · December 2026"
-    assert empty.description == NOTHING
+    assert empty.description == NOTHING_YET
     assert october.title == "CWL stars · October 2026"
     assert "No round of" not in october.description
 
@@ -331,6 +339,31 @@ async def test_the_rounds_still_to_come_arent_missing(db, monkeypatch):
     assert "recorded" not in e.description
 
 
+@pytest.mark.parametrize(
+    ("day", "hour", "of", "line"),
+    [
+        (4, 6, 7, "Only rounds 1–2 of 3 recorded"),  # round 3 is on
+        (5, 6, 7, "Only rounds 1–2 of 4 recorded"),  # and over by now
+        (20, 0, 7, "Only rounds 1–2 of 7 recorded"),
+        (4, 6, 2, None),  # there's no round 3
+        (4, 6, None, None),  # the bot doesn't know whether there is
+    ],
+)
+async def test_a_round_the_bot_couldnt_read_is_missing(db, monkeypatch, day, hour, of, line):
+    """Round 2 ended on the 4th at midnight. All the bot has of the next one is its lineup, if anything."""
+    await db.add_guild_clan(1, A)
+    for n in (1, 2):
+        await add_round(db, "2026-12", "warEnded", n, of=of)
+    at(monkeypatch, 2026, 12, day, hour)
+    cog = CWL(fake_interaction(db).client)
+    pages = [await cog.render_season_page(1, A, "attacks", None)]
+    if of == 7:
+        await add_round(db, "2026-12", "preparation", 3)
+        pages.append(await cog.render_season_page(1, A, "attacks", None))
+    for e, _ in pages:
+        assert e.description.split("\n```")[0].split("\n")[1:] == ([f"⚠️ {line}"] if line else [])
+
+
 async def test_the_attacks_page_says_both_which_rounds_it_has_and_who_is_left(db, monkeypatch):
     await db.add_guild_clan(1, A)
     at(monkeypatch, 2026, 12, 4, 9)
@@ -358,7 +391,7 @@ async def test_history_names_the_recorded_rounds_of_each_season_and_clan(db, mon
     interaction = fake_interaction(db)
     await CWL.history.callback(CWL(interaction.client), interaction, "#2PQ")
     [msg] = interaction.response.sent
-    december, november = "\n".join(f.value for f in msg["embed"].fields).split("🏆 **Nov 2026**")
+    december, november = msg["embeds"][0].description.split("🏆 **Nov 2026**")
     assert "of 7 recorded" not in december
     assert november.split("\n")[-1] == "⚠️ Only rounds 4–7 of 7 recorded"
 
@@ -493,7 +526,7 @@ def names(description):
 def test_stars_page_keeps_the_season_table():
     description, footer = cwl_stat_page(ROWS, "stars")
     assert description.startswith("★ **15** stars · ★★★ **4** triples · **589%** destruction\n```")
-    assert table(description)[0] == "#  ★  DEST  HIT  TH  NAME"
+    assert table(description)[0] == "# ★ DEST HIT TH NAME"
     assert names(description) == ["Ann", "Bea", "Cy", "Di"]
     assert "HIT = attacks / rounds in the lineup" in footer
 
@@ -512,18 +545,21 @@ def test_triples_page_ranks_by_triples_then_rate():
 
 
 def test_destruction_page_ranks_by_average():
-    description, _ = cwl_stat_page(ROWS, "destruction")
+    description, footer = cwl_stat_page(ROWS, "destruction")
     assert description.startswith("⚔️ **6** attacks · **589%** destruction · **98.2%** on average\n")
-    assert table(description)[0].split() == ["#", "AVG", "DEST", "HIT", "TH", "NAME"]
-    assert [r.split()[1] for r in table(description)[1:]] == ["100.0%", "99.0%", "96.7%", "—"]
+    assert table(description)[0].split() == ["#", "AVG%", "DEST", "HIT", "TH", "NAME"]
+    assert [r.split()[1] for r in table(description)[1:]] == ["100", "99.0", "96.7", "—"]
     assert names(description) == ["Bea", "Cy", "Ann", "Di"]
+    assert footer.startswith("AVG% = average destruction per attack")
 
 
-def test_destruction_page_doesnt_round_an_average_up_to_100():
-    almost = M("#2A", "Ann", 17, rounds=7, attacks=7, stars=20, destruction=699.0, triples=6)
+@pytest.mark.parametrize(("attacks", "destruction"), [(7, 699.0), (25, 2499.0)])
+def test_destruction_page_doesnt_round_an_average_up_to_100(attacks, destruction):
+    """99.86 and 99.96."""
+    almost = M("#2A", "Ann", 17, rounds=25, attacks=attacks, stars=20, destruction=destruction, triples=6)
     description, _ = cwl_stat_page([almost], "destruction")
     assert "**99.9%** on average" in description
-    assert table(description)[1].split()[1] == "99.9%"
+    assert table(description)[1].split()[1] == "99.9"
 
 
 def test_defense_page_ranks_fewest_stars_against_first():
@@ -540,11 +576,47 @@ def test_defense_page_ranks_fewest_stars_against_first():
     assert footer == "DEF = times attacked · ★ = stars those attacks scored · AVG = stars per defense"
 
 
-def test_attacks_page_has_the_missed_column():
-    description, footer = cwl_stat_page(ROWS, "attacks")
-    assert description.startswith("⚔️ **6**/9 attacks used · ▼ **3** missed\n")
-    assert table(description)[0] == "#  ★  DEST  HIT  MISS  TH  NAME"
-    assert "MISS = rounds without an attack" in footer
+def test_attacks_page_has_who_missed_first():
+    """Most missed, then most stars. No numbers in front: 1 to 4 would read like the best four."""
+    rows = [*ROWS, M("#2E", "Eve", 15, rounds=3, attacks=1, stars=3, destruction=100.0, missed=2)]
+    description, footer = cwl_stat_page(rows, "attacks")
+    assert description.startswith("⚔️ **7**/12 attacks used · ▼ **5** missed\n```")
+    assert table(description) == [
+        "HIT  MISS  ★  TH  NAME",
+        "1/3     2  3  15  Eve",
+        "2/3     1  6  17  Bea",
+        "1/2     1  1  16  Cy",
+        "0/1     1  0  16  Di",
+        "3/3        8  17  Ann",
+    ]
+    assert footer == "HIT = attacks / rounds in the lineup · MISS = rounds without an attack"
+
+
+def test_attacks_page_without_a_missed_attack():
+    description, footer = cwl_stat_page(ROWS[:1], "attacks")
+    assert description.split("\n")[:3] == ["⚔️ **3**/3 attacks used", "▲ Nobody missed an attack.", "```"]
+    assert table(description) == ["HIT  ★  TH  NAME", "3/3  8  17  Ann"]
+    assert footer == "HIT = attacks / rounds in the lineup"
+    # A round whose attacks the bot didn't all see, and rounds it knows nothing about.
+    bo = M("#2F", "Bo", 17, rounds=3, attacks=2, stars=4, destruction=150.0)
+    assert "missed" not in cwl_stat_page([bo], "attacks")[0]
+    assert "missed" not in cwl_stat_page(ROWS[:1], "attacks", note="⚠️ Only rounds 1–3 of 7 recorded")[0]
+
+
+@pytest.mark.parametrize("missed", [0, 1])
+@pytest.mark.parametrize("stat", V.STAT_PAGES)
+def test_no_name_is_torn_off_its_numbers_on_a_phone(stat, missed):
+    """The longest names the game allows, thirty players, seven rounds."""
+    n = 7 - missed
+    rows = [
+        M(f"#{i}", f"{i:02}{'W' * 13}", 19, rounds=7, attacks=n, missed=missed, stars=n * 3,
+          destruction=n * 100 - 1, triples=n, defenses=12, stars_allowed=36)
+        for i in range(30)
+    ]  # fmt: skip
+    head, *lines = table(cwl_stat_page(rows, stat)[0])
+    assert max(map(display_width, [head, *lines])) <= SMALL_PHONE_WIDTH
+    shown = "WWWWWWWWWW…" if stat == "destruction" else "WWWWWWWWWWWWW"  # its numbers are the longest
+    assert [line.split()[-1] for line in lines] == [f"{i:02}{shown}" for i in range(30)]
 
 
 # ------------------------------------------------------------------ the menus and 🔄
@@ -557,11 +629,22 @@ def ids(view):
 CLANS = [(A, "Heroes"), ("#2YY", "Other")]
 
 
-def test_stat_view_has_refresh_the_stat_menu_and_the_clan_menu():
+def labels(view):
+    """What the buttons say; 🔄 has only its emoji."""
+    items = [c.item for c in view.children]
+    return [i.label or str(i.emoji) for i in items if isinstance(i, discord.ui.Button)]
+
+
+def test_stat_view_has_refresh_the_standings_the_stat_menu_and_the_clan_menu():
     view = V.cwl_stat_view("triples", A, "2026-11", V.clan_options(CLANS, A))
-    assert ids(view) == ["cs:r:triples:2PP:2611", "cs:stat:2PP:2611", "cs:clan:triples:2611"]
-    refresh, stats, clans = (c.item for c in view.children)
-    assert (refresh.label, str(refresh.emoji)) == (None, "🔄")
+    assert ids(view) == [
+        "cs:r:triples:2PP:2611",
+        "cs:r:stats:2PP:2611",
+        "cs:stat:2PP:2611",
+        "cs:clan:triples:2611",
+    ]
+    assert labels(view) == ["🔄", "Standings"]
+    _, _, stats, clans = (c.item for c in view.children)
     assert [(o.label, o.value, o.default) for o in stats.options] == [
         ("Stars", "stars", False),
         ("Triples", "triples", True),
@@ -574,7 +657,24 @@ def test_stat_view_has_refresh_the_stat_menu_and_the_clan_menu():
 
 def test_the_stat_menu_picks_a_page():
     view = V.cwl_stat_view("attacks", A, "2026-11", [])
-    assert view.children[1].item.placeholder == "Pick a stat"  # the attacks page isn't a ranking
+    assert view.children[-1].item.placeholder == "Pick a stat"  # the attacks page isn't a ranking
+
+
+def test_the_standings_lead_to_our_round_the_players_and_the_town_halls():
+    view = V.cwl_standings_view(A, "2026-11", V.clan_options(CLANS, A), 4)
+    assert ids(view) == [
+        "cs:r:stats:2PP:2611",
+        "cv:overview:2PP:2611:4",
+        "cs:r:stars:2PP:2611",
+        "cm:group:2PP:2611",
+        "cs:clan:stats:2611",
+    ]
+    assert labels(view) == ["🔄", "Round 4", "Players' stars", "Town Halls"]
+    foreign = V.cwl_standings_view("#2CC", "2026-11", V.clan_options(CLANS, "#2CC"), 4)
+    assert labels(foreign) == ["🔄", "Round 4", "Town Halls"]  # the bot has no numbers of its players
+    recorded = V.cwl_standings_view(A, "2026-11", V.clan_options(CLANS, A), 7, recorded=True)
+    assert labels(recorded) == ["Round 7", "Players' stars"]
+    assert labels(V.cwl_standings_view(A, "2026-11", [], None)) == ["🔄", "Town Halls"]  # no war loaded
 
 
 def test_the_shown_clan_stays_in_a_full_clan_menu():
@@ -587,10 +687,10 @@ def test_the_shown_clan_stays_in_a_full_clan_menu():
 
 def test_one_clan_servers_get_no_clan_menu():
     only = V.clan_options(CLANS[:1], A)
-    assert ids(V.cwl_stat_view("stars", A, "2026-11", only)) == ["cs:r:stars:2PP:2611", "cs:stat:2PP:2611"]
-    assert ids(V.cwl_standings_view(A, "2026-11", only)) == ["cs:r:stats:2PP:2611"]
+    for view in (V.cwl_stat_view("stars", A, "2026-11", only), V.cwl_standings_view(A, "2026-11", only)):
+        assert not any(i.startswith("cs:clan") for i in ids(view))
     other = V.clan_options(CLANS[:1], "#2YY")  # looking at a clan this server doesn't have
-    assert ids(V.cwl_standings_view("#2YY", None, other)) == ["cs:r:stats:2YY:0000", "cs:clan:stats:0000"]
+    assert ids(V.cwl_standings_view("#2YY", None, other))[-1] == "cs:clan:stats:0000"
 
 
 def test_season_ids_round_trip():
@@ -617,9 +717,21 @@ class Pages:
         self.shown.append((tag, stat, season))
         return discord.Embed(title=stat), discord.ui.View()
 
-    async def render_standings(self, guild_id, tag, *, season=None):
-        self.shown.append((tag, "stats", season))
+    async def render_standings(self, guild_id, tag, *, season=None, refresh=False):
+        self.shown.append((tag, "stats again" if refresh else "stats", season))
         return discord.Embed(title="stats"), discord.ui.View(), [discord.File(io.BytesIO(b"png"), "cwl.png")]
+
+    async def render_page(self, guild_id, tag, page, round_no=None, *, season=None):
+        self.shown.append((tag, page, season))
+        return discord.Embed(title=page), discord.ui.View()
+
+    async def render_members(self, guild_id, tag, *, season=None):
+        self.shown.append((tag, "group", season))
+        return discord.Embed(title="group"), discord.ui.View()
+
+    async def render_roster(self, guild_id, tag, roster_of, *, season=None):
+        self.shown.append((roster_of, "roster", season))
+        return discord.Embed(title="roster"), discord.ui.View()
 
 
 def errors_to(monkeypatch):
@@ -655,7 +767,7 @@ async def test_standings_refresh_replaces_the_card(db):
         interaction, None, re.fullmatch(V.SEASON_REFRESH_TEMPLATE, "cs:r:stats:2PP:2612")
     )
     await button.callback(interaction)
-    assert pages.shown == [(A, "stats", "2026-12")]
+    assert pages.shown == [(A, "stats again", "2026-12")]
     assert [f.filename for f in edited[0]["attachments"]] == ["cwl.png"]  # the old image goes
     other, _, sent = clicker(pages)
     other.user = NS(id=6)  # someone else: a private copy, with its own image
@@ -663,14 +775,98 @@ async def test_standings_refresh_replaces_the_card(db):
     assert sent[0]["ephemeral"] is True and [f.filename for f in sent[0]["files"]] == ["cwl.png"]
 
 
-async def test_a_refresh_without_a_card_removes_the_old_image():
+@pytest.mark.parametrize("files", [([],), ()], ids=["standings without a card", "another page"])
+async def test_a_page_without_a_picture_removes_the_old_one(files):
     interaction, edited, _, _ = click(5, runner=5)
 
     async def render():
-        return discord.Embed(title="stats"), discord.ui.View(), []
+        return discord.Embed(title="stars"), discord.ui.View(), *files
 
     await V.answer_click(interaction, render)
     assert edited[0]["attachments"] == []
+
+
+async def test_the_standings_button_isnt_a_refresh(db):
+    """After a restart too: it's known by its label, which Discord sends back with the click."""
+    pages = Pages(db)
+    interaction, edited, _ = clicker(pages)
+    match = re.fullmatch(V.SEASON_REFRESH_TEMPLATE, "cs:r:stats:2PP:2612")
+    for sent in (V.SeasonRefreshButton("stats", A, "2026-12", label="Standings").item, refresh_button("x")):
+        button = await V.SeasonRefreshButton.from_custom_id(interaction, sent, match)
+        assert button.item.label == sent.label
+        await button.callback(interaction)
+    assert pages.shown == [(A, "stats", "2026-12"), (A, "stats again", "2026-12")]
+
+
+def december_standings(now):
+    """A page of /cwl stats: ``now`` is what it says of how far the CWL is."""
+    description = f"**Crystal League I** · {now}\n🏆 **1st** of 8"
+    return discord.Embed(title="CWL standings · December 2026", description=description)
+
+
+IN_ROUND_6 = december_standings("Round **6**/7").set_image(url="https://cdn/cwl.png")
+FINAL = december_standings("**Final standings**").set_image(url="https://cdn/cwl.png")
+FINAL_TEXT = december_standings("**Final standings**")  # the picture couldn't be drawn
+TOWN_HALLS = discord.Embed(title="CWL group · December 2026")
+ROUND_7 = discord.Embed(title="CWL round 7 vs Opp · December 2026")
+OUR_ROUNDS = discord.Embed(title="CWL standings · December 2026", description="**Season over**")
+
+
+@pytest.mark.parametrize("open_page", [
+    V.CwlPageButton("overview", A, "2026-12", 7),
+    V.SeasonRefreshButton("stars", A, "2026-12", label="Players' stars"),
+    V.SeasonRefreshButton("stats", A, "2026-12", label="Standings"),
+    V.CwlGroupButton(A, "2026-12", label="Town Halls"),
+    V.CwlClanSelect("stats", "2026-12", V.clan_options(CLANS, A)),
+    V.CwlRosterSelect(A, "2026-12", V.clan_options(CLANS, A)),
+])  # fmt: skip
+@pytest.mark.parametrize(
+    ("when", "page", "stays"),
+    [
+        ((2026, 12, 8, 9), IN_ROUND_6, False),
+        ((2026, 12, 8, 9), TOWN_HALLS, False),
+        ((2026, 12, 10, 9), FINAL, True),  # soon after the last war
+        ((2026, 12, 10, 9), FINAL_TEXT, True),
+        ((2026, 12, 24, 9), IN_ROUND_6, True),  # nobody refreshed it since
+        ((2026, 12, 24, 9), TOWN_HALLS, True),
+        ((2027, 1, 5, 9), FINAL, True),
+        ((2027, 1, 5, 9), TOWN_HALLS, True),
+        ((2027, 1, 5, 9), ROUND_7, False),  # the bot has these recorded
+        ((2027, 1, 5, 9), OUR_ROUNDS, False),
+    ],
+)
+async def test_what_is_opened_from_a_finished_group_leaves_it_there(
+    db, monkeypatch, open_page, when, page, stays
+):
+    """The game may not give that group again: the page is a private copy then, for its owner too."""
+    await db.add_guild_clan(1, A)
+    await db.add_guild_clan(1, "#2YY")
+    at(monkeypatch, *when)
+    interaction, edited, sent = clicker(Pages(db), ["#2YY"])
+    interaction.message.embeds = [page]
+    await open_page.callback(interaction)
+    assert (len(edited), len(sent)) == ((0, 1) if stays else (1, 0))
+    interaction.message.flags.ephemeral = True  # a private copy is gone soon anyway
+    await open_page.callback(interaction)
+    assert len(edited) == (1 if stays else 2)
+
+
+@pytest.mark.parametrize(
+    ("page", "template", "custom_id", "refresh"),
+    [
+        (FINAL, V.SEASON_REFRESH_TEMPLATE, "cs:r:stats:2PP:2612", V.SeasonRefreshButton),
+        (TOWN_HALLS, V.MEMBERS_TEMPLATE, "cm:group:2PP:2612", V.CwlGroupButton),
+    ],
+)
+async def test_refresh_stays_on_a_finished_groups_page(db, monkeypatch, page, template, custom_id, refresh):
+    """As long as the game still gives the group. After a restart of the bot too."""
+    at(monkeypatch, 2027, 1, 1, 3)
+    interaction, edited, sent = clicker(Pages(db))
+    interaction.message.embeds = [page]
+    match = re.fullmatch(template, custom_id)
+    button = await refresh.from_custom_id(interaction, refresh_button(custom_id), match)
+    await button.callback(interaction)
+    assert (len(edited), sent) == (1, [])
 
 
 async def test_the_clan_menu_shows_the_same_page_for_another_clan(db):
@@ -736,8 +932,8 @@ async def test_stars_and_attacks_send_the_stat_view(db):
     await CWL.stars_.callback(cog, interaction, A, season="2026-11")
     await CWL.attacks.callback(cog, interaction, A, season="2026-11")
     stars, attacks = interaction.response.sent
-    assert ids(stars["view"]) == ["cs:r:stars:2PP:2611", "cs:stat:2PP:2611"]
-    assert ids(attacks["view"]) == ["cs:r:attacks:2PP:2611", "cs:stat:2PP:2611"]
+    assert ids(stars["view"]) == ["cs:r:stars:2PP:2611", "cs:r:stats:2PP:2611", "cs:stat:2PP:2611"]
+    assert ids(attacks["view"]) == ["cs:r:attacks:2PP:2611", "cs:r:stats:2PP:2611", "cs:stat:2PP:2611"]
     assert stars["embed"].timestamp is not None
     e, _ = await cog.render_season_page(1, A, "defense", "2026-11")
     assert e.title == "CWL defense · November 2026"
@@ -766,15 +962,15 @@ async def test_stats_lists_our_rounds_and_has_refresh(db, monkeypatch):
     e = msg["embed"]
     rounds = e.description.split("\n\n")[-1].split("\n")
     assert rounds == [
-        f"⚔️ **Clan {A} by round**",
+        f"⚔️ **Clan {A} by round** · 5 vs 5",
         f"▲ **Round 1** · Victory vs **Clan {B}**",
-        "★ **3**–1 · ⚔️ **5**–5 of 5 attacks · **90.00%**–40.00%",
+        "★ **3**–1 · ⚔️ **5**–5 · **90.00%**–40.00%",
         f"▼ **Round 2** · Defeat vs **Clan {C}**",
-        "★ **1**–3 · ⚔️ **5**–5 of 5 attacks · **30.00%**–100.00%",
-        f"▲ **Round 3** · Battle day · Winning vs **Clan {D}**",
-        "★ **3**–0 · ⚔️ **5**–5 of 5 attacks · **100.00%**–0.00%",
+        "★ **1**–3 · ⚔️ **5**–5 · **30.00%**–100.00%",
+        f"▲ **Round 3** · Winning vs **Clan {D}**",
+        "★ **3**–0 · ⚔️ **5**–5 · **100.00%**–0.00%",
     ]
-    assert ids(msg["view"]) == ["cs:r:stats:2PP:2611"]
+    assert ids(msg["view"]) == ["cs:r:stats:2PP:2611", "cv:overview:2PP:2611:3", "cm:group:2PP:2611"]
     assert e.timestamp is not None
 
 
@@ -830,7 +1026,7 @@ async def members_page(db, coc):
     return e.description.split("\n")
 
 
-BY_NAME = ["```", "CLAN", *(f"Clan {t}" for t in sorted((A, B, C, D))), "```"]
+BY_NAME = ["```", "CLAN", *(f"Clan {t}" for t in sorted(GROUP)), "```"]
 
 
 async def test_no_place_spot_or_medals_before_the_first_battle_day(db, monkeypatch):
@@ -841,7 +1037,7 @@ async def test_no_place_spot_or_medals_before_the_first_battle_day(db, monkeypat
         *BY_NAME,
         "▲ top 2 promoted · ▼ bottom 2 demoted",
         "",
-        f"⚔️ **Clan {A} by round**",
+        f"⚔️ **Clan {A} by round** · 5 vs 5",
         f"⏱️ **Round 1** · Preparation vs **Clan {B}**",
     ]
     assert picture["round_label"] == "1/7 in preparation" and picture["medals"] is None
@@ -855,20 +1051,21 @@ async def test_no_place_on_battle_day_until_somebody_has_a_star(db, monkeypatch)
         "**Crystal League I** · Round **1**/7",
         f"⏱️ Battle day ends {STAMP}. Nobody has a star yet.",
     ]
-    assert lines[2:9] == BY_NAME
+    assert lines[2:13] == BY_NAME
     assert picture["round_label"] == "1/7" and picture["medals"] is None
     assert {r.rank for r in picture["rows"]} == {None}
-    assert not any(" of 4" in line for line in await members_page(db, coc))
+    assert not any(" of 8" in line for line in await members_page(db, coc))
 
 
 @pytest.mark.parametrize("us", [(1, 40.0), (0, 12.0)])
 async def test_the_first_star_or_destruction_brings_the_places(db, monkeypatch, us):
     coc = in_round_one("inWar", us)
     lines, picture = await stats_page(db, monkeypatch, coc)
-    assert lines[1].startswith(f"**Clan {A}** · **1st** of 4 · ▲ promotion spot · ★ **{us[0]}** star")
+    assert lines[1] == "🏆 **1st** of 8 · ▲ promotion spot"
+    assert lines[2].startswith(f"★ **{us[0]}** star")
     assert any("medals for 1st" in line for line in lines)
-    assert [r.rank for r in picture["rows"]] == [1, 2, 3, 4] and picture["medals"]
-    assert (await members_page(db, coc))[0].startswith("🏆 **1st** of 4 · ▲ promotion spot")
+    assert [r.rank for r in picture["rows"]] == list(range(1, 9)) and picture["medals"]
+    assert (await members_page(db, coc))[0] == "🏆 **1st** of 8 · ▲ promotion spot"
 
 
 # ------------------------------------------------------------------ a war of the group doesn't load
@@ -927,9 +1124,9 @@ async def test_a_war_that_doesnt_load_takes_the_places_away(db, monkeypatch, err
     assert lines[1] == (
         "⚠️ The game didn't answer for 1 of 6 wars, so the places may be wrong. Try again in a minute."
     )
-    assert lines[3].split() == ["#", "★", "DEST", "W-L-T", "CLAN"]  # the table stays
+    assert lines[3].split() == ["#", "★", "DEST%", "W-L", "CLAN"]  # the table stays
     text = "\n".join(lines)
-    assert " of 4" not in text and "spot" not in text and "medals" not in text
+    assert " of 8" not in text and "spot" not in text and "medals" not in text
     assert text.endswith("**100.00%**–0.00%")  # and so do our rounds
     assert picture is None
     first, second, *_ = await members_page(db, PatchyCoc({"#W11": error}))
@@ -948,7 +1145,7 @@ async def test_no_places_arent_called_wrong_ones(db, monkeypatch):
         "**Crystal League I** · Round **1**/7",
         "⚠️ The game didn't answer for 1 of 2 wars, so there are no places to show. Try again in a minute.",
     ]
-    assert lines[2:9] == BY_NAME and picture is None
+    assert lines[2:13] == BY_NAME and picture is None
 
 
 @pytest.mark.parametrize("error", NOT_LOADED, ids=lambda e: type(e).__name__)
@@ -990,7 +1187,7 @@ async def test_rounds_that_arent_drawn_yet_dont_count(db, monkeypatch):
     coc.group.rounds = [["#0", "#0"]] * 7  # signed up, and round 1 isn't drawn either
     lines, _ = await stats_page(db, monkeypatch, coc)
     assert lines[:2] == [f"{ROUND_3.replace('3', '1')} in preparation", "⏱️ Everyone starts at 0 stars."]
-    assert lines[2:9] == BY_NAME
+    assert lines[2:13] == BY_NAME
 
 
 async def test_the_bots_copy_of_our_war_tells_the_round_thats_on(db, monkeypatch):
@@ -1007,12 +1204,12 @@ async def test_our_rounds_that_dont_load_are_the_bots_copy_or_named(db, monkeypa
     before, _ = await stats_page(db, monkeypatch, coc)
     await store_our_war(db, 2, "#W10", C, "warEnded", (1, 3))
     lines, picture = await stats_page(db, monkeypatch, coc)
-    assert lines[lines.index(f"⚔️ **Clan {A} by round**") + 1 :] == [
+    assert lines[lines.index(f"⚔️ **Clan {A} by round** · 5 vs 5") + 1 :] == [
         "⚠️ **Round 1** · Couldn't be loaded",
         f"▼ **Round 2** · Defeat vs **Clan {C}**",
-        "★ **1**–3 · ⚔️ **5**–5 of 5 attacks · **30.00%**–100.00%",
-        f"▲ **Round 3** · Battle day · Winning vs **Clan {D}**",
-        "★ **3**–0 · ⚔️ **5**–5 of 5 attacks · **100.00%**–0.00%",
+        "★ **1**–3 · ⚔️ **5**–5 · **30.00%**–100.00%",
+        f"▲ **Round 3** · Winning vs **Clan {D}**",
+        "★ **3**–0 · ⚔️ **5**–5 · **100.00%**–0.00%",
     ]
     assert picture is None and lines[: lines.index("```", 3)] == before[: before.index("```", 3)]
 
@@ -1046,6 +1243,27 @@ def test_standings_without_a_league_or_a_round_start_with_the_reason():
 
 def test_our_rounds_in_preparation():
     rows = [
-        [{"clan_tag": "#2EE", "opp_tag": A, "clan_name": "Enemy", "opp_name": "Us", "state": "preparation"}]
+        [{"clan_tag": "#2EE", "opp_tag": A, "clan_name": "Enemy", "state": "preparation", "team_size": 15}]
     ]
-    assert cwl_round_results(rows, A) == ["⏱️ **Round 1** · Preparation vs **Enemy**"]
+    assert cwl_round_results(rows, A, "Us") == [
+        "⚔️ **Us by round** · 15 vs 15",
+        "⏱️ **Round 1** · Preparation vs **Enemy**",
+    ]
+
+
+def test_rounds_of_different_sizes_keep_their_own():
+    rounds = [
+        [war(A, B, 3, 1, 90, 40)],
+        [war(A, C, 1, 3, 30, 100)],
+        [war(A, D, 0, 0, 0, 0, state="preparation")],
+    ]
+    rounds[1][0]["team_size"] = 15
+    assert cwl_round_results(rounds, A, "Us") == [
+        "⚔️ **Us by round**",
+        f"▲ **Round 1** · Victory vs **Clan {B}**",
+        "★ **3**–1 · ⚔️ **5**–5 of 5 · **90.00%**–40.00%",
+        f"▼ **Round 2** · Defeat vs **Clan {C}**",
+        "★ **1**–3 · ⚔️ **5**–5 of 15 · **30.00%**–100.00%",
+        f"⏱️ **Round 3** · Preparation vs **Clan {D}**",
+    ]
+    assert cwl_round_results([[], []], A, "Us") == []

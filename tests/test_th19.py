@@ -41,7 +41,6 @@ def test_renamed_legend_tiers(live, restore_tiers):
         assert ranked.daily_attack_cap(one) == 8 and ranked.daily_attack_cap(two) is None
         assert ranked.weekly_attack_cap(two) == 30 and ranked.weekly_attack_cap(three) == 24
         assert ranked.weekly_attack_cap(one) is None
-        assert not ranked.defenses_gain(one) and ranked.defenses_gain(two)
     assert ranked.LEGEND_ONE == "Legend League I"
 
 

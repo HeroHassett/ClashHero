@@ -15,6 +15,13 @@ from clashhero.utils.fmt import clip
 MAX_OPTIONS = 25  # Discord's limit for a select menu
 
 
+def shown_now(start: int, shown: int, total: int) -> str:
+    """What the option that turns a menu's page says: which of its ``total`` entries the page shows,
+    ``shown`` of them after the first ``start``."""
+    first, last = start + 1, start + shown
+    return f"Shown now: {last if first == last else f'{first} to {last}'} of {total}"
+
+
 def th_emoji(town_hall: int | None) -> discord.PartialEmoji | None:
     """The Town Hall's game icon as a select/button emoji, or None until it's uploaded."""
     raw = EMOJIS.town_hall(town_hall) if town_hall else ""

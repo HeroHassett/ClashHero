@@ -61,10 +61,11 @@ class Discord:
         self.leaders = {MANAGER}
         self.state.user = discord.ClientUser(state=self.state, data=person(APP))
         roles = [role(SERVER, "@everyone", WRITING, 0), role(LEADERS, "Leaders", EVERYTHING, 1)]
+        members = [member(APP, True), member(MANAGER, True), member(MEMBER, False)]
         self.state._add_guild_from_data(
             {"id": str(SERVER), "name": "Server", "owner_id": "1000", "roles": roles,
-             "channels": [channel(CHANNEL), channel(OTHER_CHANNEL)], "members": [member(APP, True)],
-             "member_count": 3, "emojis": [], "features": [], "large": False}
+             "channels": [channel(CHANNEL), channel(OTHER_CHANNEL)], "members": members,
+             "member_count": len(members), "emojis": [], "features": [], "large": False}
         )  # fmt: skip
         monkeypatch.setattr(AsyncWebhookAdapter, "request", self.reply)
         monkeypatch.setattr(HTTPClient, "request", self.post)
@@ -92,8 +93,17 @@ class Discord:
             return self.payload(self.new(payload, private=bool(payload.get("flags", 0) & PRIVATE)))
         # An edit, or the follow-up that takes the place of "thinking...": private or public as that was.
         assert not original.deleted
+        self.check(payload)
         original.data, original.thinking = {**original.data, **payload}, False
         return self.payload(original)
+
+    def check(self, data):
+        """Discord refuses a message in which two buttons or menus have the same id."""
+        items = [item for row in data.get("components") or () for item in row["components"]]
+        ids = [item["custom_id"] for item in items if "custom_id" in item]
+        if len(set(ids)) < len(ids):
+            refused = NS(status=400, reason="Bad Request")
+            raise discord.HTTPException(refused, f"Component custom id cannot be duplicated: {ids}")
 
     def answer(self, token, kind, data):
         assert token not in self.answered, "answered twice"
@@ -112,19 +122,22 @@ class Discord:
         return {"interaction": told, "resource": {"type": kind, "message": self.payload(message)}}
 
     def new(self, data, *, private, thinking=False, answer=True):
+        self.check(data)
         message = NS(id=next(self.ids), data=data, private=private, thinking=thinking, deleted=False)
-        message.answer = answer
+        message.answer, message.asked_by = answer, self.asking if answer else None
         self.messages[message.id] = message
         return message
 
     def payload(self, m):
         flags = (PRIVATE if m.private else 0) | (THINKING if m.thinking else 0)
+        told = {"id": "1", "type": COMMAND, "user": person(m.asked_by)} if m.asked_by else None
         return {
             "id": str(m.id), "channel_id": str(CHANNEL), "author": person(APP), "type": 0, "tts": False,
             "content": m.data.get("content") or "", "embeds": m.data.get("embeds") or [],
             "components": m.data.get("components") or [], "flags": flags, "pinned": False,
             "timestamp": "2026-12-05T09:00:00+00:00", "edited_timestamp": None, "mentions": [],
             "mention_roles": [], "mention_everyone": False, "attachments": [],
+            **({"interaction_metadata": told} if told else {}),
         }  # fmt: skip
 
     # what people send
@@ -141,7 +154,8 @@ class Discord:
         }  # fmt: skip
         if message is not None:
             event["message"] = self.payload(message)
-        self.clicked, before, running = message, set(self.messages), asyncio.all_tasks()
+        self.clicked, self.asking = message, user
+        before, running = set(self.messages), asyncio.all_tasks()
         self.state.parse_interaction_create(event)
         while busy := [t for t in asyncio.all_tasks() - running if "timeout" not in t.get_coro().__name__]:
             done, late = await asyncio.wait(busy, timeout=10)
@@ -198,7 +212,7 @@ class Game(LeagueCoc):
     async def get_war_log(self, tag, limit):
         return []
 
-    async def get_raid_log(self, tag, limit):
+    async def get_raid_log(self, tag, limit, **_):
         return []
 
 
@@ -370,11 +384,18 @@ async def test_nobody_is_asked_when_the_clan_is_clear(server):
     assert page.data["embeds"][0]["author"]["name"].startswith("Alpha")
 
 
-async def test_without_any_clan_there_is_nothing_to_offer(server):
+async def test_without_any_clan_every_command_says_what_to_do_first(server):
     for tag in (ALPHA, BETA):
         await server.bot.db.remove_guild_clan(SERVER, tag)
-    [page] = await server.use("clan members")
-    assert page.private and text(page).startswith(f"❌ {PICK_A_CLAN}")
+    said = {}
+    for command in with_a_clan(server.bot):
+        for page in await server.use(command.qualified_name, *filled_in(command)):
+            said[command.qualified_name] = (page.private, text(page))
+    assert not [name for name, (_, answer) in said.items() if PICK_A_CLAN in answer]
+    first = (True, "❌ No clans are linked to this server yet. A manager can link one with `/setup clan`.")
+    assert said["clan members"] == said["war current"] == said["live war"] == first
+    [page] = await server.use("summary donations")  # all clans
+    assert (page.private, text(page)) == first
 
 
 async def test_only_who_asked_may_pick(server):
@@ -409,7 +430,7 @@ async def test_a_question_discord_refuses_is_the_text_it_was(server, monkeypatch
 async def test_what_was_typed_beside_the_clan_stays(server):
     question = await ask(server, "clan members", {"name": "view", "type": 3, "value": "role"})
     [page] = await server.pick(question, BETA)
-    assert page.data["embeds"][0]["title"] == "Members (2) · Role"
+    assert page.data["embeds"][0]["title"] == "🏰 Members (2) · Role"
 
 
 async def test_the_clan_was_taken_off_the_server_meanwhile(server):

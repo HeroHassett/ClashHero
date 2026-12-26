@@ -218,7 +218,7 @@ def test_linked_post():
     )
     title, lines = linked_post(player, "<@7>")
     assert title == "Al\\_ex (#A)"
-    assert lines == ["🔗 Linked to <@7>", "TH **18** 🏆**5,200**"]
+    assert lines == ["🔗 Linked to <@7>", "TH **18** 🏆\u2060**5,200**"]
 
 
 def test_clan_linked_text_says_what_next():

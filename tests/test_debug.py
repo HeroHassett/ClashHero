@@ -182,6 +182,15 @@ async def test_nothing_is_missed_that_isnt_needed(db, bot):
     assert (await posts(bot))[0] == f"❌ <#{CLOSED}> · **Attach Files** missing · 1 base layout"
 
 
+async def test_the_attack_reminder_of_a_legend_alert_has_a_picture(db, bot):
+    """The alerts themselves arrive without that right."""
+    bot.channels[CLOSED].perms = without("attach_files")
+    await alert(db, CLOSED)
+    assert await posts(bot) == ["1 channel good ✅"]
+    await alert(db, CLOSED, reminder=True)
+    assert (await posts(bot))[0] == f"❌ <#{CLOSED}> · **Attach Files** missing · 1 legend reminder"
+
+
 async def test_all_channels_good(db, bot):
     await log(db, FINE)
     await log(db, ARCHIVED)  # an archived thread, which only Discord still knows
@@ -320,6 +329,35 @@ async def test_the_permission_to_give_roles_is_missed_once(db, bot):
     fields = await debug(bot, Server(manage_roles=False))
     assert "❌ **Manage Roles** (autoroles and roster roles)" in fields["Server-wide"]
     assert "Roles it gives" not in fields
+
+
+# ------------------------------------------------------------------ what it can't see in the game
+
+
+@pytest.mark.parametrize("public", [False, True, None], ids=["private", "public", "not read yet"])
+async def test_a_private_war_log_is_named(db, bot, public):
+    """War posts and Clan War reminders are set up, but nothing comes."""
+    for tag, name in ((CLAN, "Night *Owls*"), ("#2QQ", "Foxes")):
+        await db.add_guild_clan(1, tag)
+        await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, name))
+    if public is not None:
+        await db.save_snapshot(f"clan:{CLAN}", {"settings": {"public_war_log": public}}, "x")
+    said = [
+        "⚠️ **Night \\*Owls\\*** has a private war log, so I can't see its wars and nothing is posted for it. "
+        "Its leader can make it public in the clan's settings in the game."
+    ]
+    assert (await debug(bot)).get("Clan Wars") == (said if public is False else None)
+
+
+async def test_one_line_names_every_private_war_log(db, bot):
+    for n in range(10, 50):
+        await db.add_guild_clan(1, f"#C{n}")
+        await db.execute(
+            "INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (f"#C{n}", f"Clan {n}")
+        )
+        await db.save_snapshot(f"clan:#C{n}", {"settings": {"public_war_log": False}}, "x")
+    [line] = (await debug(bot))["Clan Wars"]
+    assert line.startswith("⚠️ **Clan 10**, ") and " and 28 more have private war logs, so " in line
 
 
 # ------------------------------------------------------------------ who sees it

@@ -9,7 +9,7 @@ import pytest
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
-from clashhero.repos.legends import Hit
+from clashhero.repos.legends import DayStats, Hit
 from clashhero.services import cards
 from clashhero.services import icons as unit_icons
 from clashhero.services.emojis import EMOJIS
@@ -76,9 +76,16 @@ def test_today_embed_layout():
     assert "⚔️ **Attacks 4/8** · ▲ **+137**" in e.description  # the totals with coloured arrows
     assert "🛡️ **Defenses 2/8** · ▼ **-65**" in e.description
     assert attacks[2] == "+29  ···   —    inferred from trophies"
-    assert defenses[1] == "-25  ···   —    auto-filled (no defense received)"
+    assert defenses[1] == "-25  ···   —    Auto Defense"  # as in the game
     assert e.footer.text == "Nov 07 · Net +72 · some battles inferred from trophy changes"
     assert e.timestamp == datetime(2026, 11, 7, 18, tzinfo=UTC)
+
+
+def test_a_day_whose_end_nobody_knows():
+    """It said the day ended where it began."""
+    assert code_blocks(today_embed(end=None).description)[0][3] == "TROPHIES   4945 → —"
+    e = E.day_embed(name="STUTS", tag=TAG, day=DAY, stats=DayStats(TAG, [40], [-20]), start=4945, end=None)
+    assert "**4,945** → **—** · ▲ **+20**" in e.description
 
 
 def test_battle_lines_stay_aligned_with_cjk_names():
@@ -102,6 +109,8 @@ def test_empty_day():
     e = today_embed(attacks=[], defenses=[], trophies=None, town_hall=None)
     blocks = code_blocks(e.description)
     assert blocks[1] == ["No attacks yet"] and blocks[2] == ["No defenses yet"]
+    blocks = code_blocks(today_embed(attacks=[], defenses=[], over=True).description)
+    assert blocks[1] == ["No attacks"] and blocks[2] == ["No defenses"]
     assert e.footer.text == "Nov 07 · Net 0"
 
 
@@ -176,6 +185,17 @@ def test_the_current_view_is_highlighted(current, monkeypatch):
 def test_a_past_days_button_names_the_day(monkeypatch):
     monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 12, 9, 18, tzinfo=UTC))
     assert _buttons(cog.legend_view_row("season", TAG, DAY))[0].label == "Nov 07"
+
+
+async def test_only_the_season_history_leads_to_another_season(day):
+    await day.execute("INSERT INTO legend_days VALUES (?, '2026-10-20', '2026-10-05', 5200, 5200)", (TAG,))
+    interaction = FakeInteraction(day)
+    await cog.LegendViewButton("season", TAG, DAY, levels=True).callback(interaction)
+    last = _buttons(interaction.edits[0]["view"])[-1]
+    assert (last.label, last.emoji, last.disabled) == ("Last season", None, False)  # as under /clan donations
+    assert last.custom_id == f"lg:v:season:{TAG[1:]}:2026-11-01:dl"  # with the details and levels on
+    for view in ("day", "def", "att"):
+        assert len(_buttons((await press(day, view))["view"])) == 4
 
 
 def test_button_emojis(monkeypatch):
@@ -293,7 +313,7 @@ async def test_refresh_shows_the_day(day):
 async def test_historical_data(day):
     edit = await press(day, "season")
     e = edit["embed"]
-    assert e.title == f"Amy ({TAG})" and "Legend Season Logs (2 Nov – 30 Nov 2026)" in e.description
+    assert e.title == f"Amy ({TAG})" and "Legend Season Logs (2\xa0Nov – 30\xa0Nov\xa02026)" in e.description
     assert "DATE" in e.description and "11/07" in e.description and "+60²" in e.description  # the table
     assert [f.filename for f in edit["attachments"]] == ["legend-season.png"]
     assert _current(edit) == ["Season history"]
@@ -309,10 +329,10 @@ async def test_armies(day, view, head):
 
 
 async def test_a_past_day(day):
-    await day.execute("INSERT INTO legend_days VALUES (?, '2026-11-05', ?, 5200, 5200)", (TAG, SEASON))
-    edit = await press(day, "day", day="2026-11-05")
-    assert edit["embed"].author.name == "LEGEND I · NOV 05"
-    assert edit["embed"].footer.text.startswith("Nov 05 · Net 0")
+    await day.execute("INSERT INTO legend_days VALUES (?, '2026-11-06', ?, 5200, 5200)", (TAG, SEASON))
+    edit = await press(day, "day", day="2026-11-06")
+    assert edit["embed"].author.name == "LEGEND I · NOV 06"
+    assert edit["embed"].footer.text.startswith("Nov 06 · Net 0")
 
 
 async def test_weekly_tiers_list_the_week(day):
@@ -320,8 +340,10 @@ async def test_weekly_tiers_list_the_week(day):
     await _insert(day, "attack", 31, 2, day="2026-11-03")
     edit = await press(day, "day")
     e = edit["embed"]
-    assert e.author.name == "LEGEND II · WEEK NOV 2 – NOV 9"
-    assert "**Attacks 3/30** · ▲ **+91**" in e.description and e.footer.text.startswith("Nov 2 – Nov 9 · Net")
+    assert e.author.name == "LEGEND II · WEEK NOV\xa02 – NOV\xa09"
+    assert "**Attacks 3/30** · ▲ **+91**" in e.description and e.footer.text.startswith(
+        "Nov\xa02 – Nov\xa09 · Net"
+    )
 
 
 async def test_failures_answer_with_an_error(day, monkeypatch):
@@ -362,7 +384,7 @@ async def test_day_command_has_the_day_card_row(day):
     [msg] = interaction.followup.sent
     assert set(msg) == {"file", "view"} and msg["file"].filename == "legend-day.png"
     ids = [c.custom_id for c in msg["view"].children]
-    assert ids[0].startswith(f"lg:dc:{TAG[1:]}:") and ids[1] == f"lg:logs:{TAG[1:]}"
+    assert ids[0].startswith(f"lg:dc:{TAG[1:]}:") and ids[1] == f"lg:logs:{TAG[1:]}:{DAY}"
 
 
 async def test_the_buttons_are_registered():
@@ -378,5 +400,5 @@ async def test_the_buttons_are_registered():
     await legends.cog_load()
     assert cog.LegendViewButton in registered
     day_buttons = (cog.LegendDayButton, cog.OpponentDayButton, cog.DayCardToggle, cog.LegendLogsButton)
-    assert set(day_buttons) <= set(registered)
+    assert {*day_buttons, cog.LegendWeekButton} <= set(registered)
     assert cog.MuteAttacksButton in registered  # still on older alerts

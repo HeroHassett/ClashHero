@@ -2,23 +2,26 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from typing import Any
+
 import discord
 from discord import app_commands
 
 from clashhero.cogs._base import BaseCog
+from clashhero.cogs._capital_views import CAPITAL_ITEMS, LATEST, Shown, menu_ids, page_view
 from clashhero.cogs._live_embeds import (
     MAX_GAMES_CAP,
     clan_row_header,
     fit_names,
-    games_cap,
-    games_since_line,
-    games_summary_lines,
-    games_table,
-    games_window_line,
+    games_text,
+    games_unseen,
     icon_text,
-    no_games_points,
 )
 from clashhero.cogs._log_embeds import arrow, month_label
+from clashhero.cogs._options import CLAN_OPTION, games_cap_option
+from clashhero.cogs._war_embeds import listed, same_names
+from clashhero.cogs._war_views import Page
 from clashhero.repos import capital as cap_repo
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import make_embed
@@ -31,17 +34,7 @@ from clashhero.utils.seasons import (
     next_clan_games,
     utcnow,
 )
-
-
-def games_embed_text(summary: cap_repo.GamesSummary, when: str = "", limit: int = 50) -> str:
-    """The clan's points and tier, when the games start or end and since when they're counted
-    (``when``), then the leaderboard."""
-    lines = games_summary_lines(summary.total)
-    if summary.cap != cap_repo.GAMES_PLAYER_CAP:  # an event with a raised cap
-        lines[0] += f" · cap **{summary.cap:,}** per player"
-    head = "\n".join([*lines, *([when] if when else [])])
-    rows = summary.rows[:limit]
-    return f"{head}\n\n{games_table(rows, 4090 - len(head))}"
+from clashhero.utils.style import SEP
 
 
 def picked_games(month: str | None) -> Window:
@@ -75,12 +68,24 @@ async def month_autocomplete(
     return found[:25]
 
 
+def no_points(games: Window) -> str:
+    """The heading of who isn't on the leaderboard."""
+    return "No points yet" if utcnow() < games.end else "No points recorded"
+
+
 class ClanGames(BaseCog):
+    async def cog_load(self) -> None:
+        self.bot.add_dynamic_items(*CAPITAL_ITEMS)
+
+    async def cog_unload(self) -> None:
+        self.bot.remove_dynamic_items(*CAPITAL_ITEMS)
+
     @app_commands.command(name="clangames", description="Clan Games points leaderboard")
     @app_commands.describe(
+        clan=CLAN_OPTION,
         month="Month like December 2026 (default: the latest Clan Games)",
-        cap=f"Per-player points cap when an event raises it (default {cap_repo.GAMES_PLAYER_CAP})",
-        show_missing="List members who haven't scored yet",
+        cap=games_cap_option(),
+        show_missing="List members who haven't scored yet (default: no)",
     )
     @app_commands.autocomplete(clan=clan_autocomplete, month=month_autocomplete)
     @app_commands.guild_only()
@@ -92,53 +97,60 @@ class ClanGames(BaseCog):
         cap: app_commands.Range[int, 1000, MAX_GAMES_CAP] | None = None,
         show_missing: bool = False,
     ) -> None:
-        tag = await resolve_clan(interaction, clan)
-        games, now = picked_games(month), utcnow()
+        tag, games = await resolve_clan(interaction, clan), picked_games(month)
+        shown = Shown("games", tag, games.id if month else LATEST, cap or 0, show_missing)
+        embed, view = await self.render_games(interaction.guild_id, shown)
+        await interaction.response.send_message(embed=embed, view=view)
+
+    async def render_games(self, guild_id: int | None, shown: Shown) -> Page:
+        """A clan's Clan Games of a month, with the buttons and menus."""
+        tag, latest = shown.tag, latest_clan_games()
+        games = latest if shown.when == LATEST else clan_games_by_id(shown.when)
         rows = await cap_repo.clan_games_rows(self.db, tag, games.id)
-        summary = cap_repo.summarize_games(rows, games_cap(cap))
-        clan_row = await self.db.get_clan_row(tag)
-        when = games_window_line(games, now) if games.start >= latest_clan_games(now).start else ""
-        since = games_since_line(games, await cap_repo.games_counted_since(self.db, tag, games.id))
-        lines = [line for line in (when, since) if line]
-        no_points = now >= games.end and not rows
-        if no_points:
-            text = "\n".join([no_games_points(games), *lines])
-        else:
-            text = games_embed_text(summary, "\n".join(lines))
+        since = await cap_repo.games_counted_since(self.db, tag, games.id)
         e = await make_embed(
             self.bot,
-            interaction.guild_id,
-            title=icon_text(EMOJIS.get("ui_clan_games"), f"Clan Games {month_label(games.id)}"),
-            description=text,
+            guild_id,
+            title=icon_text(EMOJIS.get("ui_clan_games"), f"Clan Games{SEP}{month_label(games.id)}"),
+            description=games_text(rows, games, cap=shown.cap or None, since=since),
+            timestamp=discord.utils.utcnow(),
         )
-        clan_row_header(e, clan_row, tag)
-        if now < games.start:
-            e.set_footer(text="Clan Games haven't started yet.")
-        if show_missing and not no_points:  # without any points it would list everybody
-            missing = await cap_repo.clan_games_missing(self.db, tag, games.id)
-            names = [discord.utils.escape_markdown(m["name"] or m["player_tag"]) for m in missing]
-            heading = f"No points yet ({len(missing)})"
-            if now >= games.end:  # over: who is listed may only have joined since
-                heading = f"No points recorded ({len(missing)} of today's members)"
-            e.add_field(
-                name=icon_text(arrow("down") if missing else "", heading),
-                value=fit_names(names) if names else f"{arrow('up')} Everyone has scored",
-                inline=False,
-            )
-            others = await cap_repo.clan_games_elsewhere(self.db, tag, games.id)
-            for heading, known in (("Points for another clan", True), ("Points, clan not known", False)):
-                names = [
-                    f"{discord.utils.escape_markdown(m['name'] or m['player_tag'])} ({m['points']:,})"
-                    for m in others
-                    if bool(m["clan_tag"]) == known
-                ]
-                if names:
-                    e.add_field(
-                        name=icon_text(EMOJIS.get("ui_clan_games"), f"{heading} ({len(names)})"),
-                        value=fit_names(names),
-                        inline=False,
-                    )
-        await interaction.response.send_message(embed=e)
+        clan_row_header(e, await self.db.get_clan_row(tag), tag)
+        now = utcnow()
+        # Before the games, after ones the bot didn't see, and without any points it would list everybody.
+        listable = games.start <= now and (rows or now < games.end) and not games_unseen(games, since)
+        if shown.missing and listable:
+            await self._add_missing(e, tag, games, rows)
+        label = "Hide who has no points" if shown.missing else no_points(games)
+        other = (label, shown._replace(missing=not shown.missing)) if listable else None
+        months = {*await cap_repo.clan_games_months(self.db, [tag]), latest.id, games.id}
+        options = [
+            discord.SelectOption(label=month_label(month), value=month, default=month == games.id)
+            for month in menu_ids(months, games.id)
+        ]
+        return e, await page_view(self.db, guild_id, shown, other=other, menu="month", options=options)
+
+    async def _add_missing(
+        self, e: discord.Embed, tag: str, games: Window, rows: Sequence[Mapping[str, Any]]
+    ) -> None:
+        """Who of the clan isn't on the leaderboard: without any points, and with points it doesn't get."""
+        missing = await cap_repo.clan_games_missing(self.db, tag, games.id)
+        others = await cap_repo.clan_games_elsewhere(self.db, tag, games.id)
+        same = same_names([*rows, *missing, *others])
+        absent = fit_names([listed(m, same) for m in missing]) if missing else ""
+        e.add_field(
+            name=icon_text(arrow("down") if missing else "", f"{no_points(games)} ({len(missing)})"),
+            value=absent or f"{arrow('up')} Everyone has scored",
+            inline=False,
+        )
+        for heading, known in (("Points for another clan", True), ("Points, clan not known", False)):
+            names = [f"{listed(m, same)} ({m['points']:,})" for m in others if bool(m["clan_tag"]) == known]
+            if names:
+                e.add_field(
+                    name=icon_text(EMOJIS.get("ui_clan_games"), f"{heading} ({len(names)})"),
+                    value=fit_names(names),
+                    inline=False,
+                )
 
 
 async def setup(bot) -> None:

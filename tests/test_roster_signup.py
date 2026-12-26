@@ -998,7 +998,7 @@ async def test_the_log_of_a_leaders_move(db, two_accounts, logged):
     second = str(await make(db, "Second *CWL*"))
     await repo.update_roster(db, two_accounts, name="January *CWL*")
     assert await move("#2PP", second) == ["▲ **Ber\\_ta** moved to **Confirmed** from **January \\*CWL\\***"]
-    assert logged[-1].color == JOINS and logged[-1].title == "Second *CWL*"
+    assert logged[-1].color == JOINS and logged[-1].title == r"Second \*CWL\*"
     assert await move("#2QQ", second, OUT) == [
         "**Zoe** moved to **Not participating** from **January \\*CWL\\***"
     ]

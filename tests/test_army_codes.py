@@ -35,7 +35,11 @@ def test_troops_spells_and_clan_castle():
         ("Minion", 2),
     ]
     assert [(u.name, u.count) for u in a.spells][:2] == [("Ice Block Spell", 3), ("Revive Spell", 2)]
-    assert [u.name for u in a.cc_troops] == ["Sky Wagon", "Inferno Dragon", "Ice Hound"]
+    assert [u.name for u in a.cc_troops] == [
+        "Inferno Dragon",
+        "Ice Hound",
+        "Sky Wagon",
+    ]  # the siege machine last
     assert [u.name for u in a.cc_spells] == ["Rage Spell", "Overgrowth Spell"]
 
 
@@ -124,6 +128,13 @@ def test_siege_machines_take_no_army_space():
     assert housing_space("troop", 75) == housing_space("troop", 51) == 0
 
 
+def test_siege_machines_come_after_the_other_troops():
+    """The game's codes have them anywhere; everybody writes down the troops first."""
+    a = parse_army("u1x75-7x147-1x999-1x188-3x123i1x62-2x26-1x208")
+    assert [u.name for u in a.troops] == ["Super Yeti", None, "Druid", "Siege Barracks", "Sky Wagon"]
+    assert [u.name for u in a.cc_troops] == ["Super Barbarian", "Frost Yeti", "Stone Slammer"]
+
+
 def test_full_link_and_bad_input():
     link = "https://link.clashofclans.com/en?action=CopyArmy&army=u10x0-2x3s1x9-3x2"
     a = parse_army(link)
@@ -137,7 +148,7 @@ def test_unknown_ids_are_kept_and_logged_once(caplog):
     with caplog.at_level(logging.WARNING, logger="clashhero.services.army"):
         a = parse_army("u3x999-1x0")
         parse_army("u1x999")
-    assert (a.troops[0].name, a.troops[0].label, a.troops[0].count) == (None, "?", 3)
+    assert (a.troops[0].name, a.troops[0].label, a.troops[0].count) == (None, "New troop", 3)
     assert sum("troop id 999" in r.getMessage() for r in caplog.records) == 1
 
 

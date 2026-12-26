@@ -1,16 +1,21 @@
 """Battle-log details (opponent, stars, destruction, army) in legend alerts, cards and summaries."""
 
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
 import coc
 import discord
+import pytest
+import test_armies_card
+import test_legend_day_card
+from test_event_to_post import Channel, bot
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
 from clashhero.events import LegendBattle
 from clashhero.repos import legends as repo
-from clashhero.services.battlelog import army_link
+from clashhero.services.battlelog import army_link, parse_battles
 from clashhero.utils.fmt import player_link
 from clashhero.utils.style import FAILURE
 
@@ -126,6 +131,62 @@ def test_alert_embed_inferred_battle_has_no_battle_details():
     assert (e.footer.text, e.footer.icon_url) == ("Meadow", "b")
 
 
+# ------------------------------------------------------------------ battles without an opponent
+
+
+def without_opponent(kind="defense", **names):
+    """A battle as the game's log has about one in a thousand (no tag, no name, Town Hall 0), as stored."""
+    at = {"battleTimestamp": "20261107T100000.000Z", "battleType": "legend", "attack": kind == "attack"}
+    [battle] = parse_battles([{**at, "opponentTownHallLevel": 0, "stars": 0, "destructionPercentage": 0}])
+    opponent = {f: getattr(battle, f) for f in ("opponent_tag", "opponent_name", "opponent_th")} | names
+    return battle, row(kind, 0, battle_type="legend", stars=0, destruction=0, **opponent)
+
+
+def alert_for(battle):
+    known = ("kind", "trophies", "opponent_tag", "opponent_name", "opponent_th", "stars", "destruction")
+    stats = repo.aggregate_day([battle])["#A"]
+    details = {f: battle[f] for f in known}
+    return E.alert_embed(name="Amy", tag="#A", trophies_after=5000, stats=stats, **details)
+
+
+@pytest.mark.parametrize("kind", ["attack", "defense"])
+def test_an_alert_says_that_the_game_names_no_opponent(kind):
+    """It said "by ?" with a link to no player and the picture of a Town Hall 1."""
+    _, battle = without_opponent(kind)
+    assert alert_for(battle).description.split("\n")[1:] == ["☆☆☆ **0%** · opponent unknown"]
+
+
+def test_lists_of_battles_say_that_an_opponent_is_unknown():
+    battle, stored = without_opponent()
+    for day in (repo.aggregate_day([stored])["#A"], repo.live_day_stats("#A", [battle], DAY)):  # not followed
+        [hit] = day.hits("defense")
+        assert E.hit_line(hit) == "`  -0` ☆☆☆ 0% · opponent unknown"
+        assert E.battle_lines([hit]) == [" -0  ☆☆☆    0%  opponent unknown"]
+
+
+@pytest.mark.parametrize("render", [test_armies_card.render, test_legend_day_card.render])
+def test_cards_say_that_an_opponent_is_unknown(render):
+    _, stored = without_opponent()
+    [battle] = cog.army_battles(repo.aggregate_day([stored])["#A"].hits("defense"))
+    assert render([battle]) == render([replace(battle, opponent="Opponent unknown", opponent_th=None)])
+
+
+def test_an_army_of_somebody_the_game_doesnt_name():
+    _, battle = without_opponent()
+    e = E.army_embed(battle={**battle, "player_name": "Amy"}, fields=[])
+    assert (e.title, e.url) == ("Army", None)
+    assert e.description.split("\n")[1] == "☆☆☆ **0%** · opponent unknown"
+
+
+def test_an_opponent_whose_name_is_missing_is_shown_by_their_tag():
+    _, battle = without_opponent(opponent_tag="#OPP", opponent_th=17)
+    line = alert_for(battle).description.split("\n")[1]
+    assert line.startswith("☆☆☆ **0%** by [\\#OPP](") and line.endswith(") TH17")
+    [hit] = repo.aggregate_day([battle])["#A"].hits("defense")
+    assert E.hit_line(hit) == "`  -0` ☆☆☆ 0% by \\#OPP TH17"
+    assert E.army_embed(battle={**battle, "player_name": "Amy"}, fields=[]).title == "\\#OPP's army"
+
+
 OPP = "#8QQLLGGR0"
 PLAYER = "#80PPLLQQ2"
 
@@ -175,9 +236,10 @@ async def test_listener_sends_details_and_buttons(db, monkeypatch):
     sid = await repo.add_subscription(
         db, guild_id=1, user_id=10, player_tag="#A", channel_id=55, created_by=10
     )
+    await db.set_clan_log(1, "#C", "legend_battles", 66)
     sent = []
 
-    async def fake_clan_log(bot, clan_tag, log_type, embed, *, content=None, view=None):
+    async def fake_clan_log(bot, clan_tag, log_type, embed, *, view=None, **kw):
         sent.append(("clan", embed, view))
 
     async def fake_send(bot, channel_id, *, content=None, embed=None, view=None, **kw):
@@ -205,6 +267,45 @@ async def test_listener_sends_details_and_buttons(db, monkeypatch):
     assert [b[0] for b in _buttons(clan_view)] == row
     assert [b[0] for b in _buttons(sub_view)] == row
     assert sid  # the subscription's alert has the same row as the clan log's
+
+
+ENDED = datetime(2026, 11, 7, 9, tzinfo=UTC)
+
+
+async def told(db, monkeypatch, at, ended=ENDED, kind="defense"):
+    """The posts about a battle of November 7 that ``ended`` then and that the bot tells of ``at`` that
+    time: from /track and from the clan log, each with a role to ping."""
+    track, clan_log = Channel(55), Channel(66)
+    await repo.add_subscription(
+        db, guild_id=1, user_id=10, player_tag="#A", channel_id=55, ping_role_id=7, created_by=10
+    )
+    await db.set_clan_log(1, "#C", "legend_battles", 66, 8)
+    monkeypatch.setattr(cog, "_now", lambda: at)
+    await cog.Legends(bot(db, track, clan_log)).on_clash_legend_battle(_event(kind=kind, occurred_at=ended))
+    return track.posts + clan_log.posts
+
+
+@pytest.mark.parametrize("kind", ["attack", "defense"])
+async def test_a_battle_of_hours_ago_pings_nobody_and_says_how_old_it_is(db, monkeypatch, kind):
+    """After an outage they come by the dozen, and nobody can do anything about them any more."""
+    posts = await told(db, monkeypatch, ENDED + timedelta(hours=3), kind=kind)
+    assert [p["content"] for p in posts] == [None, None]
+    said = [p["embed"].description.split("\n")[1:] for p in posts]
+    assert said == [[f"Ended <t:{int(ENDED.timestamp())}:R>"]] * 2
+
+
+async def test_a_battle_of_ten_minutes_ago_pings_as_ever(db, monkeypatch):
+    """One worth no trophies is only found that late."""
+    posts = await told(db, monkeypatch, ENDED + timedelta(minutes=10))
+    assert [p["content"] for p in posts] == ["<@&7>", "<@&8>"]
+    assert not any("Ended" in p["embed"].description for p in posts)
+
+
+@pytest.mark.parametrize(("minute", "net"), [(-1, "Net today"), (2, "Net that day")])
+async def test_an_alert_told_after_the_reset_is_about_that_day(db, monkeypatch, minute, net):
+    reset = datetime(2026, 11, 8, 5, tzinfo=UTC)
+    posts = await told(db, monkeypatch, reset + timedelta(minutes=minute), reset - timedelta(minutes=3))
+    assert [p["embed"].fields[2].name for p in posts] == [net] * 2
 
 
 # ------------------------------------------------------------------ View army lookup
@@ -255,6 +356,24 @@ async def test_view_army_button(db):
     assert "Barbarian" in msg.embed.fields[0].value
     (link,) = msg.view.children
     assert link.url == army_link(ARMY) and link.style is discord.ButtonStyle.link
+
+
+async def test_view_army_shows_the_heroes_over_the_whole_width(db):
+    """As /army link does: beside other fields a hero's equipment went to the next line."""
+    battle = logged("attack", 40, 3, 100)
+    battle["army_share_code"] = "h0p8e14_8i1x188-2x26u1x75-1x58s5x98"
+    eid = await insert(db, battle)
+    inter = _interaction(db)
+    await cog.ViewArmyButton(eid).callback(inter)
+    fields = inter.response.sent[0].embed.fields
+    assert [(f.name.split(" (")[0], f.inline) for f in fields] == [
+        ("Heroes", False),
+        ("Troops", True),
+        ("Spells", True),
+        ("Clan Castle", True),
+    ]
+    assert fields[1].value.endswith("Siege Barracks") and fields[2].value == "`  5x` Revive"
+    assert fields[3].value.endswith("Sky Wagon")
 
 
 async def test_view_army_button_without_army(db):
@@ -336,7 +455,7 @@ def test_day_embed_with_game_icons_stays_within_discord_limits(monkeypatch):
     the newest battles that fit and says how many earlier ones are left out."""
     from clashhero.services.emojis import EMOJIS
 
-    names = ["ui_star_new", "ui_star_empty", "ui_star_old", "th17", "res_trophy", "ui_sword", "ui_shield"]
+    names = ["ui_star_new", "ui_star_none", "ui_star_old", "th17", "res_trophy", "ui_sword", "ui_shield"]
     names += ["ui_arrow_up", "ui_arrow_down"]
     monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:{1234567890123456789}>" for n in names})
     rows = [logged("attack", 10, 2, 90, opp=f"Opponent{i:02d}") for i in range(40)]
@@ -406,7 +525,7 @@ async def test_season_summary_from_db_mixes_rows(db):
     assert round(s.triple_rate, 3) == round(2 / 3, 3)
 
 
-async def test_board_and_clan_views_with_battles(db):
+async def test_board_with_battles(db):
     await insert_player(db, "#A", "Amy", 5070)
     await insert_player(db, "#B", "Bob", 5100)
     await insert(db, logged("attack", 40, 3, 100, at="2026-11-07T08:00:00+00:00", opp="Zed"))
@@ -419,28 +538,12 @@ async def test_board_and_clan_views_with_battles(db):
             (tag, DAY, SEASON, start, end),
         )
     entries = await repo.board_entries(db, ["#A", "#B"], DAY)
-    lines = E.board_lines(entries)
-    assert [r[-2:] for r in lines] == [["—", "Bob"], [1, "Amy"]]  # Bob: no battle-log data; Amy tripled once
+    assert [r[-2:] for r in E.board_lines(entries)] == [["1/0", "Bob"], ["1/1", "Amy"]]
 
     e = E.board_embed(title="t", entries=entries, latest=8)
-    assert "3★" in e.description.split("\n")[1]
     latest = next(f.value for f in e.fields if f.name == "Latest battles").split("\n")
     assert len(latest) == 3
     assert "⚔️ **Bob**" in latest[0] and latest[0].endswith("` +25`")  # newest first, trophies only
     assert "🛡️ **Amy**" in latest[1] and "★☆☆ 55% by Raider TH17" in latest[1]
     assert "★★★ 100% vs Zed TH17" in latest[2]
     assert not [f for f in E.board_embed(title="t", entries=entries).fields if f.name == "Latest battles"]
-
-    rows = await repo.clan_day_rows(db, "#C", DAY)
-    assert {r["player_tag"]: r["triples"] for r in rows} == {"#A": 1, "#B": None}
-    clan = E.clan_day_embed(clan_name="Clan", clan_tag="#C", day=DAY, rows=rows)
-    assert "3★" in clan.description
-
-
-async def test_board_without_battle_log_keeps_columns(db):
-    await insert_player(db, "#A", "Amy", 5040)
-    await insert(db, row("attack", 40))
-    entries = await repo.board_entries(db, ["#A"], DAY)
-    assert len(E.board_lines(entries)[0]) == 7
-    e = E.board_embed(title="t", entries=entries)
-    assert "3★" not in e.description

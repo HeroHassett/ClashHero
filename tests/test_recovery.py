@@ -19,7 +19,6 @@ from test_collector import (
     clan_obj,
     legend_player,
     m,
-    player_obj,
     ranked_battle,
     ranked_player,
     read_player,
@@ -180,15 +179,19 @@ def alerts(bot):
 async def test_nothing_is_posted_before_its_stored(setup, monkeypatch):  # noqa: F811
     """Or it's posted again with every read until it can be stored, and once more after a restart."""
     bot, api, col = setup
-    await read_player(col, api, NOW, player_obj())
+    api.http = FakeHttp()
+    api.http.items = [battle("20261107T110000.000Z", opp="#OLD")]
+    await read_player(col, api, NOW, legend_player(5000))
+    api.http.items = [battle("20261107T120030.000Z", opp="#NEW"), *api.http.items]
     full_disk(bot.db, monkeypatch, 3)
     for minute in range(1, 6):
-        api.player = player_obj(name="Alicia", trophies=5040, attack_wins=11)
+        api.player = legend_player(5040)
+        api.player.name = "Alicia"
         await col._isolated(col._poll_player("#A", NOW + minute * MINUTE), "player", "#A")
         names = [n for n, _ in bot.events]
         assert sorted(names) == ([] if minute <= 3 else ["clash_legend_battle", "clash_name_change"])
     assert alerts(bot) == [("attack", 40, 5040)]
-    assert await bot.db.fetchval("SELECT COUNT(*) FROM legend_events") == 1
+    assert await bot.db.fetchval("SELECT COUNT(*) FROM legend_events WHERE opponent_tag = '#NEW'") == 1
 
 
 async def test_a_failed_save_doesnt_make_up_battles(setup, monkeypatch):  # noqa: F811
@@ -226,23 +229,20 @@ async def test_a_failed_save_doesnt_lose_an_attack_the_log_shows_late(setup, mon
 # ------------------------------------------------------------------ several battles in one read
 
 
-@pytest.mark.parametrize("with_log", [True, False])
-async def test_an_alert_counts_only_the_battles_before_it(setup, monkeypatch, with_log):  # noqa: F811
+async def test_an_alert_counts_only_the_battles_before_it(setup, monkeypatch):  # noqa: F811
     """An attack and a defense in the same minute, or after an hour away: the day in each alert has to
     fit the total it shows."""
     bot, api, col = setup
-    if with_log:
-        api.http = FakeHttp()
-        api.http.items = [battle("20261106T110000.000Z", opp="#OLD")]
+    api.http = FakeHttp()
+    api.http.items = [battle("20261106T110000.000Z", opp="#OLD")]
     await read_player(col, api, NOW, legend_player(5000))
-    if with_log:
-        api.http.items = [
-            battle("20261107T120045.000Z", attack=False, opp="#D", stars=1, pct=60),
-            battle("20261107T120010.000Z", opp="#E"),
-            battle("20261107T120010.000Z", opp="#F"),
-            *api.http.items,
-        ]
-    after = legend_player(5069 if with_log else 5075)
+    api.http.items = [
+        battle("20261107T120045.000Z", attack=False, opp="#D", stars=1, pct=60),
+        battle("20261107T120010.000Z", opp="#E"),
+        battle("20261107T120010.000Z", opp="#F"),
+        *api.http.items,
+    ]
+    after = legend_player(5069)
     after.attack_wins += 2
     await read_player(col, api, NOW + MINUTE, after)
     posted = []
@@ -258,11 +258,13 @@ async def test_an_alert_counts_only_the_battles_before_it(setup, monkeypatch, wi
     await legends_cog.repo.add_subscription(
         bot.db, guild_id=1, user_id=10, player_tag="#A", channel_id=0, created_by=10
     )
+    await bot.db.set_clan_log(1, "#C", "legend_battles", 66)
+    monkeypatch.setattr(legends_cog, "_now", lambda: NOW + MINUTE)
     cog = legends_cog.Legends(NS(db=bot.db))
     for name, event in bot.events:
         if name == "clash_legend_battle":
             await cog.on_clash_legend_battle(event)
-    assert len(posted) == 2 * (3 if with_log else 2)
+    assert len(posted) == 2 * 3
     for embed, (_, _, total) in zip(posted, [a for a in alerts(bot) for _ in "ab"], strict=True):
         net = next(f.value for f in embed.fields if f.name == "Net today")
         assert f"**{total:,}**" in embed.description and f"+{total - 5000}" in net

@@ -6,6 +6,7 @@ they can be unit tested without a database.
 
 from __future__ import annotations
 
+import zlib
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -112,6 +113,7 @@ class WarSummary:
     triples: int | None  # None when our attack record is incomplete
     opp_triples: int | None  # None when theirs is incomplete
     top: tuple[TopAttacker, ...]  # up to 3; empty when ours is incomplete
+    level: int = 0  # how many others did exactly as well, when all three in top did
 
 
 def attacks_per(war: Mapping[str, Any]) -> int:
@@ -155,6 +157,7 @@ def summarize_war(
     used = len(mine) if complete else clan_attacks
 
     top: tuple[TopAttacker, ...] = ()
+    level = 0
     if complete:
         info = {m["player_tag"]: m for m in ours}
         by_tag: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
@@ -176,8 +179,14 @@ def summarize_war(
                     triples=_triples(hits),
                 )
             )
-        rows.sort(key=lambda t: (-t.new_stars, -t.stars, -t.destruction, t.map_position or 99, t.name))
+
+        def result(t: TopAttacker) -> tuple[float, ...]:
+            return -t.new_stars, -t.stars, -t.destruction
+
+        rows.sort(key=lambda t: (*result(t), t.map_position or 99, t.name))
         top = tuple(rows[:3])
+        if len(rows) > 3 and result(rows[0]) == result(rows[2]):
+            level = sum(result(t) == result(rows[0]) for t in rows[3:])
 
     return WarSummary(
         used=used,
@@ -188,6 +197,7 @@ def summarize_war(
         triples=_triples(mine) if complete else None,
         opp_triples=_triples(opp) if opp_used == len(opp) else None,
         top=top,
+        level=level,
     )
 
 
@@ -275,7 +285,7 @@ def cwl_standings(wars: Iterable[dict]) -> list[Standing]:
     """Group standings from CWL wars. Each war dict: clan_tag, clan_name, clan_stars,
     clan_destruction, clan_attacks, opp_tag, opp_name, opp_stars, opp_destruction, opp_attacks,
     team_size, state. Winners of *ended* wars get +10 stars. Ordered by total stars then
-    destruction, as in game."""
+    destruction, as in game; level clans by name, whichever war comes first."""
     table: dict[str, Standing] = {}
 
     def get(tag: str, name: str) -> Standing:
@@ -307,7 +317,9 @@ def cwl_standings(wars: Iterable[dict]) -> list[Standing]:
             else:
                 a.ties += 1
                 b.ties += 1
-    return sorted(table.values(), key=lambda s: (-s.total_stars, -s.destruction))
+    return sorted(
+        table.values(), key=lambda s: (-s.total_stars, -s.destruction, (s.name or "").casefold(), s.tag)
+    )
 
 
 def th_spread(town_halls: Iterable[int]) -> dict[int, int]:
@@ -367,6 +379,18 @@ def type_clause(war_type: str | None) -> tuple[str, list]:
     if war_type == COMPETITIVE:
         return " AND w.war_type IN ('random', 'cwl')", []
     return " AND w.war_type = ?", [war_type]
+
+
+async def private_war_logs(db: Database, clan_tags: Iterable[str]) -> set[str]:
+    """Those of these clans whose war log is private: the game doesn't show their wars. A clan whose
+    settings weren't read yet isn't among them."""
+    keys = [f"clan:{tag}" for tag in clan_tags]
+    rows = await db.fetchall(
+        f"SELECT key FROM snapshot_cache WHERE key IN ({', '.join('?' * len(keys))}) "
+        "AND json_extract(data, '$.settings.public_war_log') = 0",
+        keys,
+    )
+    return {r["key"].removeprefix("clan:") for r in rows}
 
 
 async def current_war(db: Database, clan_tag: str) -> dict | None:
@@ -437,6 +461,21 @@ def cwl_is_over(rounds: Sequence[Mapping[str, Any]], now: datetime) -> bool:
     return datetime.fromisoformat(newest["end_time"]) + left * CWL_ROUND_EVERY <= now
 
 
+def cwl_rounds_begun(rounds: Sequence[Mapping[str, Any]], now: datetime) -> int:
+    """How many rounds of a CWL must have reached their battle day by now, going by the newest of the
+    clan's stored ``rounds`` of it that has: the next one's begins as that one's ends. It counts an
+    hour later, as the bot needs some minutes to see it."""
+    fought = [r for r in rounds if r["state"] != "preparation"]
+    newest = max(fought, key=lambda r: r["cwl_round"] or 0, default=None)
+    if newest is None:
+        return 0
+    begun = newest["cwl_round"] or 0
+    if newest["end_time"]:
+        since = now - datetime.fromisoformat(newest["end_time"])
+        begun += max(0, (since + timedelta(days=1)) // CWL_ROUND_EVERY)
+    return min(begun, cwl_round_count(rounds))
+
+
 def recorded_rounds(
     rounds: Sequence[Mapping[str, Any]], *, over: bool, total: int | None = None
 ) -> tuple[list[int], list[int]]:
@@ -482,6 +521,14 @@ async def mark_round_post(
     return added > 0
 
 
+async def mark_lineup_told(
+    db: Database, clan_tag: str, season: str, round_no: int, tags: Iterable[str], *, since: datetime
+) -> bool:
+    """Record that a post showed this lineup of a CWL round; True only the first time."""
+    lineup = zlib.crc32(" ".join(sorted(tags)).encode())
+    return await mark_round_post(db, clan_tag, season, round_no, f"lineup {lineup:08x}", since=since)
+
+
 async def round_lineup(
     db: Database, clan_tag: str, season: str, round_no: int, *, since: datetime
 ) -> list[tuple[str, str, int | None]] | None:
@@ -507,6 +554,14 @@ def recent_war(war: Mapping[str, Any], now: datetime | None = None) -> bool:
     clan's current war while the API is down."""
     end = _stored_time(war.get("end_time"))
     return end is None or end > (now or datetime.now(UTC)) - STORED_WAR_RECENT
+
+
+def by_the_clock(war: Mapping[str, Any]) -> dict[str, Any]:
+    """A stored war, as over once its end has passed, also while the bot hasn't noted that yet: after an end
+    it didn't see, it waits up to an hour for the war log. Until then it counts as :func:`end_unseen`."""
+    end = _stored_time(war.get("end_time"))
+    over = end is not None and end <= datetime.now(UTC)
+    return {**war, "state": "warEnded"} if over else dict(war)
 
 
 def _stored_time(raw: str | None) -> datetime | None:
@@ -576,6 +631,7 @@ async def stored_war_object(db: Database, war: Mapping[str, Any]) -> SimpleNames
         is_cwl=war.get("war_type") == "cwl",
         type=war.get("war_type"),
         war_tag=war.get("war_tag"),
+        cwl_round=war.get("cwl_round"),
         preparation_start_time=_stored_time(war.get("preparation_start")),
         start_time=_stored_time(war.get("start_time")),
         end_time=_stored_time(war.get("end_time")),
@@ -593,6 +649,21 @@ async def stored_war(db: Database, war_id: int) -> dict | None:
     row = await db.fetchone(
         f"SELECT w.*, CASE WHEN {ALL_ATTACKS_SEEN} THEN 1 ELSE 0 END AS all_seen FROM wars w WHERE w.id = ?",
         (war_id,),
+    )
+    return dict(row) if row else None
+
+
+def stored_war_start(war: Mapping[str, Any]) -> int | None:
+    """When a stored war's preparation day began, in seconds: what tells a clan's wars apart."""
+    start = _stored_time(war.get("preparation_start"))
+    return int(start.timestamp()) if start else None
+
+
+async def war_begun_at(db: Database, clan_tag: str, start: int) -> dict | None:
+    """The clan's stored war with this start (:func:`stored_war_start`)."""
+    row = await db.fetchone(
+        "SELECT * FROM wars WHERE clan_tag = ? AND preparation_start = ?",
+        (clan_tag, datetime.fromtimestamp(start, UTC).isoformat()),
     )
     return dict(row) if row else None
 
@@ -723,7 +794,7 @@ async def _attack_rows(
 ) -> list[dict]:
     sql = (
         "SELECT a.*, w.clan_tag, w.war_type, w.cwl_season, w.cwl_round, w.preparation_start, "
-        "w.opponent_name FROM war_attacks a JOIN wars w ON w.id = a.war_id "
+        "w.start_time, w.opponent_name FROM war_attacks a JOIN wars w ON w.id = a.war_id "
         "WHERE a.is_opponent = ?"
     )
     params: list[Any] = [int(opponent)]
@@ -913,7 +984,7 @@ async def defense_leaderboard(
     by_player: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
         by_player[r["defender_tag"]].append(r)
-    out = [(t, summarize_defenses(rs)) for t, rs in by_player.items()]
+    out = [(t, summarize_defenses(rs)) for t, rs in sorted(by_player.items())]
     return sorted(out, key=lambda x: (-x[1].hold_rate, -x[1].defenses))
 
 
@@ -922,7 +993,9 @@ class PlayerWarHistory:
     wars: int
     offense: AttackSummary
     defense: DefenseSummary
-    recent: list[dict]
+    recent: list[dict]  # the attacks of the latest wars, newest first
+    # When the first war on record began (its preparation): one of the kind that's counted, else any.
+    first: datetime | None = None
 
 
 async def player_war_history(
@@ -954,11 +1027,21 @@ async def player_war_history(
         params.append(until.isoformat())
     clause, extra = type_clause(war_type)
     wars = await db.fetchval(sql + clause, params + extra, 0) if player_tags else 0
+    earliest = (
+        "SELECT MIN(w.preparation_start) FROM war_members m JOIN wars w ON w.id = m.war_id "
+        f"WHERE {WAR_FOUGHT} AND m.is_opponent = 0 AND m.player_tag IN ({','.join('?' * len(player_tags))})"
+    )
+    first = await db.fetchval(earliest + clause, [*player_tags, *extra])
+    if not first:
+        first = await db.fetchval(earliest, list(player_tags))
+    # Whole wars: with only one of its two attacks, the other would look like a missed one.
+    latest = {a["war_id"] for a in attacks[-recent_limit:]}
     return PlayerWarHistory(
         wars=wars,
         offense=summarize_attacks(attacks, sum(missed.values())),
         defense=summarize_defenses(defenses),
-        recent=list(reversed(attacks))[:recent_limit],
+        recent=[a for a in reversed(attacks) if a["war_id"] in latest],
+        first=_stored_time(first),
     )
 
 
@@ -1148,14 +1231,14 @@ async def set_caller(
 ) -> bool:
     """Store a claim, in the place of the one it ``replaces`` (from ``get_callers``; None: the base
     was free). False when the base has another claim by now, which stays."""
-    old_user, old_by = (replaces["user_id"], replaces["assigned_by"]) if replaces else (None, None)
+    old = [replaces[key] if replaces else None for key in ("player_tag", "user_id", "assigned_by")]
     stored = await db.execute_rowcount(
         "INSERT INTO war_calls (guild_id, war_id, position, player_tag, user_id, note, assigned_by) "
         "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (guild_id, war_id, position) DO UPDATE SET "
         "player_tag = excluded.player_tag, user_id = excluded.user_id, note = excluded.note, "
         "assigned_by = excluded.assigned_by, assigned_at = datetime('now') "
-        "WHERE war_calls.user_id IS ? AND war_calls.assigned_by = ?",
-        (guild_id, war_id, position, player_tag, user_id, note, assigned_by, old_user, old_by),
+        "WHERE war_calls.player_tag IS ? AND war_calls.user_id IS ? AND war_calls.assigned_by = ?",
+        (guild_id, war_id, position, player_tag, user_id, note, assigned_by, *old),
     )
     return stored > 0
 
@@ -1177,3 +1260,40 @@ async def get_callers(db: Database, guild_id: int, war_id: int) -> list[dict]:
         "SELECT * FROM war_calls WHERE guild_id = ? AND war_id = ? ORDER BY position", (guild_id, war_id)
     )
     return [dict(r) for r in rows]
+
+
+async def attacked_bases(db: Database, war_id: int) -> dict[str, list[int]]:
+    """By player tag, the positions of the bases each one attacked in a war, one for every attack."""
+    rows = await db.fetchall(
+        "SELECT a.attacker_tag, d.map_position FROM war_attacks a LEFT JOIN war_members d "
+        "ON d.war_id = a.war_id AND d.player_tag = a.defender_tag WHERE a.war_id = ?",
+        (war_id,),
+    )
+    bases: dict[str, list[int]] = defaultdict(list)
+    for r in rows:
+        bases[r["attacker_tag"]].append(r["map_position"])
+    return bases
+
+
+async def can_attack(db: Database, clan_tags: Sequence[str]) -> list[dict]:
+    """Who has an attack left in these clans' current wars, on battle day or in preparation: tag, name
+    and Town Hall, from the top of the map."""
+    rows = await db.fetchall(
+        "SELECT m.player_tag, m.name, m.town_hall FROM wars w "
+        "JOIN war_members m ON m.war_id = w.id AND m.is_opponent = 0 "
+        f"WHERE w.clan_tag IN ({','.join('?' * len(clan_tags))}) AND w.state IN ('preparation', 'inWar') "
+        "AND NOT EXISTS (SELECT 1 FROM wars later WHERE later.clan_tag = w.clan_tag "
+        "AND later.preparation_start > w.preparation_start) "
+        "AND (SELECT COUNT(*) FROM war_attacks a WHERE a.war_id = w.id AND a.attacker_tag = m.player_tag) "
+        f"< {ATTACKS_PER_SQL} ORDER BY m.map_position",
+        list(clan_tags),
+    )
+    return [dict(r) for r in rows]
+
+
+def claim_over(claim: Mapping[str, Any], attacked: Mapping[str, Sequence[int]], per: int) -> bool:
+    """Whether a claim no longer holds its base: its account ``attacked`` it (nobody can attack the same
+    base twice in a war), or has none of its ``per`` attacks left. A claim without an account stays: the
+    bot can't tell whose attacks to look at."""
+    made = attacked.get(claim["player_tag"], ())
+    return claim["position"] in made or len(made) >= per

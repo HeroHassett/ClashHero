@@ -38,6 +38,7 @@ from clashhero.repos.rosters import (
     check_eligibility,
     is_not_participating,
 )
+from clashhero.repos.stats import join_dates
 from clashhero.repos.war import ALL_ATTACKS_SEEN
 from clashhero.utils.ranked import is_legend_one, tier_key
 
@@ -125,7 +126,7 @@ class Candidate:
     league: str | None = None
     hero_pct: float | None = None  # hero levels / max at their TH (None: not read yet)
     rushed_pct: float | None = None
-    joined_at: str | None = None  # latest join to the roster's clan
+    joined_at: str | None = None  # since when they've been in the roster's clan
     legend_finish: int | None = None  # trophies at the last finished Legend I season
 
     @classmethod
@@ -576,18 +577,9 @@ async def legend_finishes(db: Database, tags: Iterable[str]) -> dict[str, int]:
 
 
 async def clan_joins(db: Database, clan_tag: str, tags: Iterable[str]) -> dict[str, str]:
-    """tag -> when they last joined ``clan_tag`` (ISO), for players with a recorded join."""
-    tags = sorted(set(tags))
-    out: dict[str, str] = {}
-    for chunk in _chunks(tags):
-        rows = await db.fetchall(
-            "SELECT player_tag, MAX(occurred_at) AS joined FROM clan_membership_events "
-            f"WHERE clan_tag = ? AND kind = 'join' AND player_tag IN ({', '.join('?' * len(chunk))}) "
-            "GROUP BY player_tag",
-            (clan_tag, *chunk),
-        )
-        out.update({r["player_tag"]: r["joined"] for r in rows})
-    return out
+    """tag -> since when they've been in ``clan_tag`` (ISO), for players of whom it's known."""
+    since = await join_dates(db, clan_tag)
+    return {tag: since[tag] for tag in tags if tag in since}
 
 
 async def history_counts(

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
 from clashhero.db.database import Database, Row
 from clashhero.utils.ranked import is_legend_tier, tier_key, trophy_order
@@ -23,6 +24,7 @@ CLAN_ROLE_KEYS = ("leader", "coLeader", "admin", "member", "everyone")
 FAMILY_KEYS = ("family", "exclusive", "guest", "verified", "linked", "leaders")
 NICK_ROLE_LABELS = {"leader": "Lead", "coLeader": "Co-Lead", "admin": "Eld", "member": "Mem"}
 NICK_MAX = 32
+IDS_AT_ONCE = 10_000  # in one question to the database, which takes about 32,000
 
 _SETTING_COLUMNS = frozenset(
     {
@@ -66,12 +68,18 @@ async def get_mappings(db: Database, guild_id: int) -> list[Row]:
     )
 
 
-async def delete_kind(db: Database, guild_id: int, kind: str, scope: str | None = None) -> int:
+async def delete_kind(
+    db: Database, guild_id: int, kind: str, scope: str | None = None, role_id: int | None = None
+) -> int:
+    """Take off all autoroles of a kind, or only one clan's (``scope``) or the ones that give a role."""
     sql = "DELETE FROM autoroles WHERE guild_id = ? AND kind = ?"
     params: list = [guild_id, kind]
     if scope is not None:
         sql += " AND scope = ?"
         params.append(scope)
+    if role_id is not None:
+        sql += " AND role_id = ?"
+        params.append(role_id)
     return await db.execute_rowcount(sql, params)
 
 
@@ -82,6 +90,42 @@ async def guilds_with_war_role(db: Database, clan_tag: str) -> list[Row]:
         "WHERE a.kind = 'war' AND a.scope = ?",
         (clan_tag,),
     )
+
+
+async def war_role_clans(db: Database, guild_id: int, role_id: int) -> list[str]:
+    """The clans of the server whose war lineup gets this role."""
+    rows = await db.fetchall(
+        "SELECT a.scope FROM autoroles a JOIN guild_clans c ON c.guild_id = a.guild_id "
+        "AND c.clan_tag = a.scope WHERE a.kind = 'war' AND a.guild_id = ? AND a.role_id = ?",
+        (guild_id, role_id),
+    )
+    return [r["scope"] for r in rows]
+
+
+async def latest_war(db: Database, clan_tag: str) -> Row | None:
+    """The war that decides who has the clan's war role."""
+    return await db.fetchone(
+        "SELECT * FROM wars WHERE clan_tag = ? ORDER BY preparation_start DESC LIMIT 1", (clan_tag,)
+    )
+
+
+async def running_war(db: Database, clan_tag: str, now: datetime) -> Row | None:
+    """The clan's latest war while it's in preparation or battle. One whose end the bot missed is still
+    stored as running; its end time tells that it's over."""
+    war = await latest_war(db, clan_tag)
+    if war is None or war["state"] not in ("preparation", "inWar") or not war["end_time"]:
+        return None
+    return war if datetime.fromisoformat(war["end_time"]) > now else None
+
+
+async def lineup_users(db: Database, war_id: int) -> set[int]:
+    """The Discord users with an account in the clan's own lineup."""
+    rows = await db.fetchall(
+        "SELECT DISTINCT l.discord_user_id FROM war_members m JOIN player_links l "
+        "ON l.player_tag = m.player_tag WHERE m.war_id = ? AND m.is_opponent = 0",
+        (war_id,),
+    )
+    return {r["discord_user_id"] for r in rows}
 
 
 async def get_settings(db: Database, guild_id: int) -> Row:
@@ -121,13 +165,21 @@ async def cancel_removals(db: Database, guild_id: int, user_id: int, role_ids: I
         )
 
 
-async def due_removals(db: Database, guild_id: int, user_id: int, now_iso: str) -> set[int]:
-    rows = await db.fetchall(
-        "SELECT role_id FROM autorole_pending_removals WHERE guild_id = ? AND user_id = ? "
-        "AND remove_after <= ?",
-        (guild_id, user_id, now_iso),
+async def restart_removals(db: Database, guild_id: int, role_ids: Iterable[int]) -> None:
+    """Whoever waits to lose one of these roles waits the whole delay again, from the next update on."""
+    await db.executemany(
+        "DELETE FROM autorole_pending_removals WHERE guild_id = ? AND role_id = ?",
+        [(guild_id, rid) for rid in role_ids],
     )
-    return {r["role_id"] for r in rows}
+
+
+async def pending_removals(db: Database, guild_id: int, user_id: int) -> dict[int, datetime]:
+    """The roles that wait to be taken from somebody -> when their time is over."""
+    rows = await db.fetchall(
+        "SELECT role_id, remove_after FROM autorole_pending_removals WHERE guild_id = ? AND user_id = ?",
+        (guild_id, user_id),
+    )
+    return {r["role_id"]: datetime.fromisoformat(r["remove_after"]) for r in rows}
 
 
 async def clear_removal(db: Database, guild_id: int, user_id: int, role_id: int) -> None:
@@ -174,27 +226,24 @@ async def linked_users(db: Database, player_tag: str) -> list[int]:
     return [r["discord_user_id"] for r in rows]
 
 
-async def users_with_links(db: Database) -> set[int]:
-    """Every Discord user with a linked account."""
-    rows = await db.fetchall("SELECT DISTINCT discord_user_id FROM player_links")
-    return {r["discord_user_id"] for r in rows}
-
-
 async def accounts_by_user(db: Database, user_ids: Iterable[int] | None = None) -> dict[int, list[Account]]:
+    """The linked accounts of these Discord users (default: of everybody), each one's default first."""
     sql = (
         "SELECT l.player_tag, l.discord_user_id, l.verified, l.is_default, p.name, p.clan_tag, "
         "p.clan_role, p.town_hall, p.builder_hall, p.trophies, p.league, p.builder_league "
-        "FROM player_links l LEFT JOIN players p ON p.player_tag = l.player_tag"
+        "FROM player_links l LEFT JOIN players p ON p.player_tag = l.player_tag{} "
+        "ORDER BY l.is_default DESC, l.linked_at"
     )
-    params: list = []
-    if user_ids is not None:
-        ids = list(user_ids)
-        if not ids:
-            return {}
-        sql += f" WHERE l.discord_user_id IN ({','.join('?' * len(ids))})"
-        params = ids
+    if user_ids is None:
+        rows = await db.fetchall(sql.format(""))
+    else:
+        ids, rows = list(user_ids), []
+        for i in range(0, len(ids), IDS_AT_ONCE):
+            chunk = ids[i : i + IDS_AT_ONCE]
+            where = f" WHERE l.discord_user_id IN ({','.join('?' * len(chunk))})"
+            rows += await db.fetchall(sql.format(where), chunk)
     out: dict[int, list[Account]] = {}
-    for r in await db.fetchall(sql + " ORDER BY l.is_default DESC, l.linked_at", params):
+    for r in rows:
         out.setdefault(r["discord_user_id"], []).append(Account.from_row(r))
     return out
 
@@ -223,7 +272,7 @@ def managed_roles(mappings: Sequence[Mapping]) -> set[int]:
 
 def desired_roles(
     accounts: Sequence[Account],
-    family_clans: set[str],
+    family_clans: Collection[str],
     mappings: Sequence[Mapping],
     *,
     only_verified_clan_roles: bool = False,
@@ -281,7 +330,7 @@ def role_diff(current: set[int], desired: set[int], managed: set[int]) -> tuple[
 
 
 def pick_account(
-    accounts: Sequence[Account], family_clans: set[str], preference: str = "default"
+    accounts: Sequence[Account], family_clans: Collection[str], preference: str = "default"
 ) -> tuple[Account | None, bool]:
     """Account used for the nickname, and whether it's a family account."""
     if not accounts:
@@ -314,19 +363,90 @@ _VARS = {
     "DISCORD_NAME": "discord",
 }
 CLAN_VARS = {"ROLE", "CLAN_ROLE", "ALIAS", "CLAN", "CLAN_NAME"}
+_VAR = re.compile(r"\{([^{}]*)\}")
+LEAVE_OUT = ("clan", "role", "th", "alias")  # in this order when a nickname is too long; the names stay
+
+# A format is made of pieces with a bar between them; a bracket holds pieces of its own. A bar is one of
+# these signs, or any other sign that stands on its own.
+_BARS = "|·•/~,:;–—-"
+_BRACKETS = dict(["()", "[]", "{}", "<>", "«»", "「」", "『』", "【】", "《》", "（）"])
+_GAP = "\0"  # a variable without a value, while the format is tidied; \1 to \6 are the ones with one
+_MARKS = "\0-\6"
+
+
+def _variables(fmt: str) -> set[str]:
+    return {v.strip().upper() for v in _VAR.findall(fmt)}
+
+
+def uses_alias(fmt: str | None) -> bool:
+    return "ALIAS" in _variables(fmt or "")
 
 
 def validate_format(fmt: str, *, family: bool) -> str | None:
     """Error message for an invalid nickname format, or None."""
-    used = set(re.findall(r"\{([A-Z_]+)\}", fmt))
-    unknown = used - set(_VARS)
-    if unknown:
-        return f"Unknown variable(s): {', '.join('{' + u + '}' for u in sorted(unknown))}"
+    if unknown := {f"{{{v}}}" for v in _VAR.findall(fmt) if v.strip().upper() not in _VARS}:
+        return f"Unknown variable(s): {', '.join(sorted(unknown))}"
+    rest = _VAR.sub("", fmt)
+    if rest.count("{") != rest.count("}"):
+        return "A variable needs both brackets, for example {NAME}."
+    used = _variables(fmt)
     if not used & {"NAME", "PLAYER_NAME", "DISCORD", "DISCORD_NAME"}:
         return "The format must include {NAME} or {DISCORD}."
     if not family and used & CLAN_VARS:
         return "Non-family formats can't use clan variables ({ROLE}, {ALIAS}, {CLAN})."
     return None
+
+
+def _without_gaps(text: str) -> str:
+    """The format without its gaps, so that ``Alice [] TH18`` or ``Alice | | TH18`` can't come out. The
+    words that belong to a gap go with it (``TH{TH}``), and a piece or bracket that held nothing else goes
+    with the bar in front of it."""
+    if _GAP not in text:
+        return text
+    pairs = {o: c for o, c in _BRACKETS.items() if o in text and c in text}
+    brackets = "".join(re.escape(o + c) for o, c in pairs.items())
+    bars = rf"[{_BARS}]+|(?<!\S)(?:[^\w\s{_MARKS}{brackets}]|_)+(?!\S)"
+    parts = re.split(rf"(\s*(?:{bars})\s*{f'|[{brackets}]' if pairs else ''})", text)
+    return _tidied(iter(parts), pairs, "")
+
+
+def _tidied(parts: Iterator[str], pairs: dict[str, str], closing: str) -> str:
+    """The pieces up to the ``closing`` bracket, "" when all of them were gaps."""
+    out = bar = piece = ""
+    gap = False
+    while True:
+        words, sign = next(parts, ""), next(parts, "")  # the bar or bracket stands behind the words
+        if _GAP in words:
+            gap = True
+            others = re.search(r"[\1-\6]", words)
+            words = re.sub(rf"[^{_MARKS}]*{_GAP}[^\s{_MARKS}]*", "", words) if others else " "
+        piece += words
+        if sign in pairs:
+            inside = _tidied(parts, pairs, pairs[sign])
+            piece += f"{sign}{inside}{pairs[sign]}" if inside else " "
+            gap = gap or not inside
+            continue
+        if piece.strip() or not gap:
+            out += bar + piece.strip()
+            bar = sign
+        elif bar == f" {sign.rstrip()}":  # Alice |{ALIAS}|
+            bar = " "
+        else:
+            bar = sign if out else ""
+        if sign in ("", closing):
+            return out
+        piece, gap = "", False
+
+
+def _filled(fmt: str, values: dict[str, str]) -> str:
+    marks = {key: chr(n) for n, key in enumerate(values, 1)}  # so that only the format is tidied, no name
+
+    def mark(m: re.Match[str]) -> str:
+        key = _VARS.get(m[1].strip().upper())
+        return marks[key] if key and values[key] else _GAP
+
+    text = _without_gaps(_VAR.sub(mark, fmt)).translate({ord(m): values[key] for key, m in marks.items()})
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def format_nickname(
@@ -339,14 +459,21 @@ def format_nickname(
     clan: str | None = None,
     discord: str = "",
 ) -> str:
+    """The nickname a format gives. What has no value leaves nothing behind, and in a nickname that is too
+    long whole parts are left out before anything is cut."""
     values = {
         "name": name,
-        "th": str(th),
+        "th": str(th or ""),  # 0: the bot doesn't know it yet
         "role": NICK_ROLE_LABELS.get(role or "", role or ""),
         "alias": alias or "",
         "clan": clan or "",
         "discord": discord,
     }
-    out = re.sub(r"\{([A-Z_]+)\}", lambda m: values.get(_VARS.get(m.group(1), ""), m.group(0)), fmt)
-    out = re.sub(r"\s+", " ", out).strip(" |-")
+    out = _filled(fmt, values)
+    for key in LEAVE_OUT:
+        if len(out) > NICK_MAX:
+            values[key] = ""
+            out = _filled(fmt, values)
+    if 0 < (over := len(out) - NICK_MAX) < len(discord):
+        out = _filled(fmt, values | {"discord": discord[:-over]})
     return out[:NICK_MAX].strip()

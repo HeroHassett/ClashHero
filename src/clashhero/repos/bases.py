@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
+from math import inf
 from typing import Any
 
 from clashhero.db.database import Database, Row
@@ -15,6 +16,11 @@ _EDITABLE = frozenset(
 )
 
 
+def name_order(name: str) -> list[str | int]:
+    """Sorts base names as people count: "14 | box" comes after "2 | ring". Capitals don't matter."""
+    return [int(x) if n % 2 else x for n, x in enumerate(re.split(r"(\d+)", name.lower()))]
+
+
 def filter_bases(rows: Iterable[Mapping[str, Any]], current: str, limit: int = 25) -> list[Mapping[str, Any]]:
     """Autocomplete filter: case-insensitive substring on name, then 'TH<n>' prefix match."""
     cur = current.strip().lower()
@@ -23,7 +29,7 @@ def filter_bases(rows: Iterable[Mapping[str, Any]], current: str, limit: int = 2
         hay = f"{r['name']} th{r['town_hall']} {r['type']}".lower()
         if not cur or cur in hay:
             out.append(r)
-    out.sort(key=lambda r: (not r["name"].lower().startswith(cur), -r["town_hall"], r["name"].lower()))
+    out.sort(key=lambda r: (not r["name"].lower().startswith(cur), -r["town_hall"], name_order(r["name"])))
     return out[:limit]
 
 
@@ -86,7 +92,15 @@ async def update_base(db: Database, base_id: int, **fields: Any) -> None:
 
 
 async def delete_base(db: Database, base_id: int) -> None:
-    await db.execute("DELETE FROM war_bases WHERE id = ?", (base_id,))
+    """Delete a base. Whoever keeps it in a CWL round has none then, which isn't the same as one that
+    isn't known."""
+    async with db.batch():
+        await db.execute(
+            "UPDATE cwl_base_assignments SET reused = 0, "
+            "reason = CASE status WHEN 'kept' THEN 'deleted' ELSE reason END WHERE base_id = ?",
+            (base_id,),
+        )
+        await db.execute("DELETE FROM war_bases WHERE id = ?", (base_id,))
 
 
 async def list_bases_with_usage(
@@ -120,7 +134,8 @@ async def list_bases_with_usage(
     sql += " GROUP BY b.id"
     if unused_only:
         sql += " HAVING uses = 0"
-    return await db.fetchall(sql + " ORDER BY b.town_hall DESC, uses, b.name", params)
+    rows = await db.fetchall(sql, params)
+    return sorted(rows, key=lambda b: (-b["town_hall"], b["uses"], name_order(b["name"])))
 
 
 async def record_usage(
@@ -218,9 +233,8 @@ async def usage_report(db: Database, guild_id: int, season_id: str, clan_tag: st
     if clan_tag is not None:
         sql += " AND u.clan_tag = ?"
         params.append(clan_tag)
-    return await db.fetchall(
-        sql + " ORDER BY u.war_round IS NULL, u.war_round, b.town_hall DESC, b.name", params
-    )
+    rows = await db.fetchall(sql, params)
+    return sorted(rows, key=lambda u: (u["war_round"] or inf, -u["town_hall"], name_order(u["base_name"])))
 
 
 async def newest_used_season(db: Database, guild_id: int, clan_tag: str | None = None) -> str | None:

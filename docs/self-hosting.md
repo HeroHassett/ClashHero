@@ -25,8 +25,9 @@ You'll need:
    Channels, Send Messages, Embed Links, Attach Files (image cards), Read Message History and Add
    Reactions (base voting), Use External Emojis (other servers' emojis in reminder and roster
    messages), Manage Roles (autoroles and roster roles), Manage Nicknames, and Mention Everyone.
-   Mention Everyone is optional: it lets reminders ping roles that aren't mentionable. The bot never
-   pings @everyone or @here. `/debug` shows which of these the bot is missing in a channel.
+   Mention Everyone is optional: it lets reminders, logs and Legend alerts ping roles that aren't
+   mentionable. The bot never pings @everyone or @here. `/debug` shows which of these the bot is
+   missing in a channel.
 
 ## 2. Get Clash of Clans API access
 
@@ -281,9 +282,11 @@ without Docker. Undo the change before you update ClashHero, with `git checkout`
 | New in the game, and what people see until it's changed | Where to change it |
 | --- | --- |
 | **Town Hall:** it's missing in the menu for a new base, and the one after it can't be picked anywhere | `NEWEST_TOWN_HALL` in `constants.py` |
-| **Troop, squad, spell, hero, pet or equipment:** armies show a question mark; the log names the ID to add | `NEWER_IDS` in `services/army.py`, and its housing space in `NEWER_HOUSING`; a squad in `SQUADS` |
+| **Troop, squad, spell, hero, pet or equipment:** armies say "New troop", "New spell" and so on; the log names the ID to add | `NEWER_IDS` in `services/army.py`, and its housing space in `NEWER_HOUSING`; a squad in `SQUADS` |
 | **Siege machine:** the same, and it's listed under Troops | As above, and `NEWER_SIEGES` in `services/units.py` |
 | **Higher levels:** `/player upgrades` calls a unit maxed too early | coc.py; until it has them, `NEWER_LEVELS` in `services/units.py` (`NEWER_UNITS` for units it doesn't have) |
+| **Hero equipment:** `/player units` and `/player upgrades` show its limit with a `~` when it isn't of a known kind | Common and Epic pieces get the limits and ore costs of the ones coc.py has; Epic pieces from late 2026 on cost less, so their Glowy Ore shows about 5 % and their Starry Ore about 12 % too high until coc.py has them. Another kind, such as Legendary: `NEWER_EQUIPMENT` in `services/units.py` |
+| **Upgrade times and costs:** `/player upgrades` shows the ones of the month it names | They come with a newer coc.py. Then add its version and the month its data is from to `COSTS_FROM` in `services/units.py`; until then the page names no month |
 | **Ranked leagues, their battles per day or week, trophies at the season reset:** wrong or missing numbers on legend pages, in to-do lists and in reminders | `utils/ranked.py`; the 8 battles a day of Legend League I also in `repos/legends.py`, `cogs/legends.py` and `services/snapshots.py` |
 | **Trophies per battle:** wrong trophies on legend pages | The rules in `services/battlelog.py`. Also empty `db/fixes.sql`, which gives stored battles the old trophies again at every start. The most a battle brings, 40, is also in `repos/legends.py`, `services/cards.py`, `services/snapshots.py` and `utils/ranked.py` |
 | **Kind of battle:** if it brings trophies, legend pages show it 30 minutes late, without stars or opponent | `RANKED_TYPES` in `services/battlelog.py`; if it brings none, `KNOWN_TYPES` |
@@ -291,6 +294,7 @@ without Docker. Undo the change before you update ClashHero, with `git checkout`
 | **Dates of seasons and events:** they begin and end at the wrong time | `SEASON_ANCHOR` in `.env` for seasons, `utils/seasons.py` for the rest, and the days of CWL for push events in `repos/push_events.py` |
 | **Clan Games points:** wrong totals, rewards and check marks | `GAMES_PLAYER_CAP`, `GAMES_GOAL` and `GAMES_TIERS` in `repos/capital.py` |
 | **Raid attacks:** reminders and to-do lists give the old number | `RAID_BASE_ATTACKS` in `repos/reminders.py` and `repos/todo.py` |
+| **Town Hall needed for raids and Clan Games:** reminders and to-do lists name accounts that can't take part yet, or miss some that can | `RAIDS_AND_GAMES_MIN_TH` in `repos/capital.py` |
 | **Pictures:** names or signs instead of game icons | Run `scripts/game_icons.py` again, see [Game icons](#game-icons) |
 
 ## Privacy and policies

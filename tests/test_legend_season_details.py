@@ -2,13 +2,13 @@
 season card, and the view buttons keeping it."""
 
 import dataclasses
-import io
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
 import discord
 import pytest
-from PIL import Image
+from test_armies_card import count_sizes
+from test_cards import hard_to_read, open_png
 
 from clashhero.cogs import legends as cog
 from clashhero.repos.legends import DayStats, Hit, SeasonDay, SeasonSummary
@@ -30,10 +30,6 @@ OTHER = "h1p11e32_15u4x7-3x28s3x35"  # one more troop count off, other pet and g
 
 def armies(*codes):
     return [parse_army(c) for c in codes]
-
-
-def open_png(data: bytes) -> Image.Image:
-    return Image.open(io.BytesIO(data))
 
 
 # ------------------------------------------------------------------ usage
@@ -129,6 +125,11 @@ def test_the_detailed_card_is_taller():
     assert plain_im.crop(top).tobytes() == im.convert("RGB").crop(top).tobytes()
 
 
+def test_the_counts_on_these_smaller_icons_are_smaller(monkeypatch):
+    """Smaller than on the armies card, which shares their drawing."""
+    assert count_sizes(monkeypatch, lambda: cards.render_legend_season(card(True))) == {13}
+
+
 def test_details_without_armies():
     empty = card(cards.SeasonDetails())
     im = open_png(cards.render_legend_season(empty))
@@ -176,11 +177,25 @@ def test_unit_names_under_the_tiles():
     totem, freeze = parse_army("s3x35-1x1").spells
     assert cards._army_unit_name(totem) == totem.name.removesuffix(" Spell") != totem.name
     fonts = cards._text_fonts(10, 500)
-    room = cards._px(cards.ARMY_CELL_W - 2)
+    room = cards._px(cards.ARMY_NAME_WIDTHS[0])
     text = lambda lines: [" ".join(s for s, _ in runs) for runs in lines]  # noqa: E731
     assert text(cards._name_lines("Druid", fonts, room)) == ["Druid"]
     assert text(cards._name_lines("Super Wall Breaker", fonts, room)) == ["Super Wall", "Breaker"]
     assert text(cards._name_lines("Headhunter", fonts, room)) == ["Headhunter"]  # the longest word
+
+
+def test_a_unit_the_bot_doesnt_know_yet_is_called_new():
+    """Its tile is a "?", so the name under it says at least what kind of unit it is."""
+    army = parse_army("h99p98e96u5x999s1x998")
+    [hero] = army.heroes
+    units = [hero.hero, hero.pet, *hero.equipment, *army.troops, *army.spells]
+    assert [cards._army_unit_name(u) for u in units] == [
+        "New hero",
+        "New pet",
+        "New equipment",
+        "New troop",
+        "New spell",
+    ]
 
 
 def test_the_army_row_grows_with_its_rows():
@@ -376,9 +391,18 @@ class _Bot:
         self.db = db
 
 
-def test_the_gear_label_has_no_attack_count(monkeypatch):
-    """The heroes panel's corner label says what the gear is; each hero's share already says how
-    often it was brought."""
+@pytest.mark.parametrize(
+    ("over", "levels", "label"),
+    [
+        (False, None, "most-used gear"),
+        (False, {"Archer Queen": 100}, "most-used gear"),
+        (True, None, "most-used gear"),
+        (True, {"Archer Queen": 100}, "most-used gear · current levels"),  # not those of that season
+    ],
+)
+def test_the_gear_label(monkeypatch, over, levels, label):
+    """The heroes panel's corner label says what the gear is, without an attack count: each hero's share
+    already says how often it was brought."""
     labels = []
     real = cards._panel_rate
 
@@ -387,8 +411,9 @@ def test_the_gear_label_has_no_attack_count(monkeypatch):
         real(draw, top, value, label)
 
     monkeypatch.setattr(cards, "_panel_rate", spy)
-    cards.render_legend_season(card(True))
-    assert labels == ["most-used gear"]
+    shown = card(dataclasses.replace(card(True).details, levels=levels))
+    cards.render_legend_season(dataclasses.replace(shown, today=None) if over else shown)
+    assert labels == [label]
 
 
 FOUR_HEROES = "h0p9e32_63-1p11e16_48-2p8e4_19-7p4e59_56u5x7"
@@ -399,13 +424,21 @@ def _drawn_texts(monkeypatch, details) -> list[str]:
     texts = []
     real = cards._draw_runs
 
-    def spy(draw, x, y, runs, fill):
+    def spy(draw, x, y, runs, fill, **kw):
         texts.append("".join(text for text, _ in runs))
-        return real(draw, x, y, runs, fill)
+        return real(draw, x, y, runs, fill, **kw)
 
     monkeypatch.setattr(cards, "_draw_runs", spy)
     cards.render_legend_season(card(details))
     return texts
+
+
+def test_the_small_text_can_be_read(monkeypatch):
+    bare_king = MAIN.replace("0e3_9", "0")
+    full = card(cog.season_details(season(day(DAY, [40], codes=[bare_king]))))
+    days = tuple(dataclasses.replace(p, end=5000 + 10 * i) for i, p in enumerate(full.days))
+    full = dataclasses.replace(full, days=days)
+    assert hard_to_read(monkeypatch, lambda: cards.render_legend_season(full)) == ""
 
 
 def test_the_heroes_panel_takes_two_heroes_a_row():
@@ -416,6 +449,32 @@ def test_the_heroes_panel_takes_two_heroes_a_row():
     one_row, two_rows = height("0"), height("0-1-2")
     assert height("0-1") == one_row and height("0-1-2-7") == two_rows
     assert two_rows - one_row == cards.HERO_CELL_H + cards.HERO_GAP
+
+
+TWO_ARMIES = ["h0p9e32_63-1p11e16_48-2p8e4_19-7p4e59_56u5x7", "h0p9e32_63-1p11e16_48-4p1e40_41-6p2e43_44u5x7"]
+
+
+def test_all_six_heroes_of_two_armies_are_on_the_card(monkeypatch):
+    """The third to the sixth hero were each in half of the attacks."""
+    details = cog.season_details(season(day(DAY, [40, 32], codes=TWO_ARMIES)))
+    four = dataclasses.replace(details, heroes=details.heroes[:4])
+    row = cards.HERO_CELL_H + cards.HERO_GAP
+    assert cards._heroes_height(details) == cards._heroes_height(four) + row  # a third row of two
+    drawn = " ".join(_drawn_texts(monkeypatch, details))
+    assert len(details.heroes) == 6
+    for hero in details.heroes:
+        for unit in (hero.hero, *hero.equipment, hero.pet):
+            assert unit.name in drawn and unit.name in details.icon_names(), unit.name
+
+
+@pytest.mark.parametrize(("attacks", "shown"), [(10, 5), (11, 4), (32, 4)])
+def test_a_fifth_hero_is_on_the_card_from_a_tenth_of_the_attacks_on(monkeypatch, attacks, shown):
+    """The four most used always are: here the fourth was in all attacks but one, the fifth in that one."""
+    codes = ["h0-1-2-7u5x7"] * (attacks - 1) + ["h0-1-2-4u5x7"]
+    details = cog.season_details(season(day(DAY, [40] * attacks, codes=codes)))
+    drawn = _drawn_texts(monkeypatch, details)
+    assert [h.hero.name in drawn for h in details.heroes] == [n < shown for n in range(5)]
+    assert [h.hero.name in details.icon_names() for h in details.heroes] == [n < shown for n in range(5)]
 
 
 def test_every_hero_names_its_gear_and_pet(monkeypatch):
@@ -439,6 +498,17 @@ def test_gear_and_pet_names_fit_their_slot_whole():
     for name in names:
         lines = cards._name_lines(name, fonts, cards._px(cards.GEAR_SLOT))
         assert " ".join("".join(t for t, _ in runs) for runs in lines) == name
+
+
+def test_troop_and_spell_names_fit_under_their_tiles_whole():
+    """Every troop, siege machine and spell the bot knows: four squads ended in "…"."""
+    ids = "-".join(f"1x{i}" for i in range(200))
+    army = parse_army(f"u{ids}s{ids}")
+    units = [u for u in (*army.troops, *army.spells) if u.name]
+    assert len(units) > 100
+    for unit in units:
+        lines = cards._tile_name_lines(unit, 10, cards.ARMY_NAME_WIDTHS)
+        assert " ".join("".join(t for t, _ in runs) for runs in lines) == cards._army_unit_name(unit)
 
 
 def test_a_hero_without_gear_says_so(monkeypatch):

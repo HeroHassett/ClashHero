@@ -28,7 +28,9 @@ from clashhero.cogs._base import (
     keep_running,
     send_embeds,
 )
+from clashhero.cogs._options import ACCOUNT_OPTION, CHANNEL_OPTION, NEEDED_CLAN_OPTION
 from clashhero.cogs._roster_views import md_name
+from clashhero.cogs._war_embeds import bold_count
 from clashhero.cogs.export import user_namer
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.db.database import Database
@@ -55,6 +57,8 @@ log = logging.getLogger(__name__)
 LOOP_MINUTES = 5
 DEFAULT_SUGGEST_SIZE = 15
 MAX_MIN_HEROES = 1000  # a maxed account has 510 hero levels (Dec 2026), and updates add more
+ROSTER_OPTION = "Which roster"
+TAGS_OPTION = "Player tags, separated by spaces (not needed with a user)"
 SERVER_COLOR = "the server's color"  # what a roster without a color of its own has
 
 CATEGORY_CHOICES = [
@@ -410,18 +414,25 @@ class Rosters(BaseCog):
 
     # ------------------------------------------------------------------ lifecycle
 
-    @roster.command(name="create", description="Create a roster")
+    @roster.command(name="create", description="Create a roster: a signup list for CWL, a war or an event")
     @app_commands.describe(
-        clan="Clan tag or alias",
-        max_members="Most signups allowed (default 65)",
-        min_heroes="Minimum combined hero levels",
-        roster_role="Role given to people who sign up",
-        start_time="'YYYY-MM-DD HH:MM' UTC or unix time",
-        end_time="Signup deadline: 'YYYY-MM-DD HH:MM' UTC or unix time (signups close then)",
-        allow_multi_signup="Allow being on more than one roster of this category",
-        allow_group_selection="Let players pick a group (managers-only groups excepted)",
-        import_members="Sign up the clan's current eligible members",
-        color="Hex color, e.g. #ff8800",
+        clan=NEEDED_CLAN_OPTION,
+        name="Name of the roster",
+        category="What the roster is for (default: CWL)",
+        max_members="Most signups allowed (default: 65)",
+        min_th="Lowest Town Hall that can sign up (default: any)",
+        max_th="Highest Town Hall that can sign up (default: any)",
+        min_heroes="Lowest combined hero levels (default: any)",
+        max_accounts_per_user="How many accounts one person may sign up (default: any number)",
+        allow_unlinked="Allow accounts not linked to a Discord user (default: no)",
+        allow_multi_signup="Allow being on more than one roster of this category (default: no)",
+        allow_group_selection="Let players pick a group (default: yes)",
+        roster_role="Role given to people who sign up (default: none)",
+        sort_by="Order of the players (default: Town Hall + heroes)",
+        start_time="When the roster starts, in UTC, e.g. 2027-01-03 18:00 (default: no start time)",
+        end_time="When signups close, in UTC, e.g. 2027-01-02 18:00 (default: when you close the roster)",
+        color="Hex color like #FF8800 (default: the server's color)",
+        import_members="Sign up the clan's current eligible members (default: no)",
         preset="How /roster suggest ranks players (default: by category; fine-tune with /roster scoring)",
     )
     @app_commands.rename(preset="scoring")
@@ -513,19 +524,33 @@ class Rosters(BaseCog):
             lines.append(views.with_skipped(text, "Not added:", res.errors))
         await _answer_new(interaction, rid, ok_embed("\n".join(lines)))
 
-    @roster.command(name="edit", description="Change a roster's settings")
+    @roster.command(
+        name="edit", description="Change a roster's settings (what you leave empty stays as it is)"
+    )
     @app_commands.choices(category=CATEGORY_CHOICES, sort_by=SORT_CHOICES)
     @app_commands.autocomplete(roster=roster_autocomplete, clan=clan_autocomplete)
     @app_commands.describe(
-        remove_role="Stop giving a roster role",
-        start_time="'YYYY-MM-DD HH:MM' UTC, unix time, or 'none' to clear",
-        end_time="Signup deadline: 'YYYY-MM-DD HH:MM' UTC, unix time, or 'none' to clear",
-        color="Hex color like #ff8800, or 'none' for the server's color",
-        min_th="0 clears it",
-        max_th="0 clears it",
-        min_heroes="0 clears it",
-        max_accounts_per_user="0 clears it",
-        preset="Use a scoring preset for /roster suggest (fine-tune with /roster scoring)",
+        roster=ROSTER_OPTION,
+        name="New name (default: no change)",
+        clan="Clan tag or alias (default: no change)",
+        category="What the roster is for (default: no change)",
+        max_members="Most signups allowed (default: no change)",
+        min_th="Lowest Town Hall that can sign up (0 = any; default: no change)",
+        max_th="Highest Town Hall that can sign up (0 = any; default: no change)",
+        min_heroes="Lowest combined hero levels (0 = any; default: no change)",
+        max_accounts_per_user="How many accounts one person may sign up (0 = any number; default: no change)",
+        allow_unlinked="Allow accounts not linked to a Discord user (default: no change)",
+        allow_multi_signup="Allow being on more than one roster of this category (default: no change)",
+        allow_group_selection="Let players pick a group (default: no change)",
+        roster_role="Role given to people who sign up (default: no change)",
+        remove_role="Stop giving a role to people who sign up (default: no)",
+        sort_by="Order of the players (default: no change)",
+        start_time=(
+            "When the roster starts, in UTC, e.g. 2027-01-03 18:00; 'none' clears it (default: no change)"
+        ),
+        end_time="When signups close, in UTC, e.g. 2027-01-02 18:00; 'none' clears it (default: no change)",
+        color="Hex color like #FF8800, or 'none' for the server's color (default: no change)",
+        preset="How /roster suggest ranks players; fine-tune with /roster scoring (default: no change)",
     )
     @app_commands.rename(preset="scoring")
     @app_commands.choices(preset=SCORING_CHOICES)
@@ -625,6 +650,10 @@ class Rosters(BaseCog):
     @roster.command(name="clone", description="Copy a roster's settings and groups (not members)")
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
+    @app_commands.describe(
+        roster=ROSTER_OPTION,
+        new_name="Name of the copy",
+    )
     async def clone(
         self, interaction: discord.Interaction, roster: str, new_name: app_commands.Range[str, 1, 60]
     ) -> None:
@@ -655,6 +684,7 @@ class Rosters(BaseCog):
     @roster.command(name="delete", description="Delete a roster and its signups (asks first)")
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
+    @app_commands.describe(roster=ROSTER_OPTION)
     async def delete(self, interaction: discord.Interaction, roster: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
         count = await repo.member_count(self.db, row["id"])
@@ -675,9 +705,15 @@ class Rosters(BaseCog):
 
     # ------------------------------------------------------------------ viewing / posting
 
-    @roster.command(name="post", description="Post a roster with Signup / Opt-out buttons (kept up to date)")
+    @roster.command(
+        name="post", description="Post a roster with Sign up and Opt out buttons (kept up to date)"
+    )
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
+    @app_commands.describe(
+        roster=ROSTER_OPTION,
+        channel=CHANNEL_OPTION,
+    )
     async def post(
         self, interaction: discord.Interaction, roster: str, channel: discord.TextChannel | None = None
     ) -> None:
@@ -690,6 +726,7 @@ class Rosters(BaseCog):
 
     @roster.command(name="show", description="Show a roster")
     @app_commands.autocomplete(roster=roster_autocomplete)
+    @app_commands.describe(roster=ROSTER_OPTION)
     async def show(self, interaction: discord.Interaction, roster: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
         await interaction.response.send_message(embed=await views.roster_embed(self.bot, row))
@@ -697,6 +734,10 @@ class Rosters(BaseCog):
     @roster.command(name="list", description="List rosters in this server")
     @app_commands.choices(category=CATEGORY_CHOICES)
     @app_commands.autocomplete(clan=clan_autocomplete)
+    @app_commands.describe(
+        clan="Only this clan's rosters (default: every clan's)",
+        category="Only this kind of roster (default: every kind)",
+    )
     async def list_(
         self,
         interaction: discord.Interaction,
@@ -732,15 +773,20 @@ class Rosters(BaseCog):
 
     @roster.command(name="export", description="Download a roster as CSV")
     @app_commands.autocomplete(roster=roster_autocomplete)
+    @app_commands.describe(roster=ROSTER_OPTION)
     async def export(self, interaction: discord.Interaction, roster: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
         members = repo.sort_members(await repo.list_members(self.db, row["id"]), row["sort_by"])
+        if not members:
+            e = fail_embed(f"**{md_name(row['name'])}** has no signups.")
+            await interaction.response.send_message(embed=e, ephemeral=True)
+            return
         data = repo.members_csv(members, user_namer(interaction.guild))
         name = csv_name(views.safe_name(row["name"]), f"roster-{row['id']}")
-        file = discord.File(io.BytesIO(data), filename=name)
+        what = f"**{md_name(row['name'])}**{SEP}{bold_count(len(members), 'member')}"
         await interaction.response.send_message(
-            embed=ok_embed(f"Exported **{md_name(row['name'])}**: **{len(members)}** member(s)."),
-            file=file,
+            embed=ok_embed(f"{what}\n-# Times in UTC"),
+            file=discord.File(io.BytesIO(data), filename=name),
             ephemeral=True,
         )
 
@@ -750,7 +796,11 @@ class Rosters(BaseCog):
     @app_commands.autocomplete(
         roster=roster_autocomplete, group=self_group_autocomplete, account=player_autocomplete
     )
-    @app_commands.describe(group="A group you may pick (if the roster allows it)")
+    @app_commands.describe(
+        roster=ROSTER_OPTION,
+        account=ACCOUNT_OPTION,
+        group="A group you may pick, if the roster allows it (default: the first open one)",
+    )
     async def signup_cmd(
         self, interaction: discord.Interaction, roster: str, account: str, group: str | None = None
     ) -> None:
@@ -774,6 +824,10 @@ class Rosters(BaseCog):
 
     @roster.command(name="optout", description="Remove one of your accounts from a roster")
     @app_commands.autocomplete(roster=roster_autocomplete, account=player_autocomplete)
+    @app_commands.describe(
+        roster=ROSTER_OPTION,
+        account=ACCOUNT_OPTION,
+    )
     async def optout_cmd(self, interaction: discord.Interaction, roster: str, account: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
         tag = self.parse_tag(account)
@@ -802,15 +856,19 @@ class Rosters(BaseCog):
 
     # ------------------------------------------------------------------ manager actions
 
-    @roster.command(name="close", description="Lock a roster (no self signups or opt-outs)")
+    @roster.command(
+        name="close", description="Close a roster: players can't sign up or opt out by themselves"
+    )
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
+    @app_commands.describe(roster=ROSTER_OPTION)
     async def close(self, interaction: discord.Interaction, roster: str) -> None:
         await self._set_closed(interaction, roster, True)
 
-    @roster.command(name="open", description="Unlock a roster")
+    @roster.command(name="open", description="Open a closed roster for signups again")
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
+    @app_commands.describe(roster=ROSTER_OPTION)
     async def open_(self, interaction: discord.Interaction, roster: str) -> None:
         await self._set_closed(interaction, roster, False)
 
@@ -835,6 +893,7 @@ class Rosters(BaseCog):
     @roster.command(name="clear", description="Remove every signup from a roster (asks first)")
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
+    @app_commands.describe(roster=ROSTER_OPTION)
     async def clear(self, interaction: discord.Interaction, roster: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
         count = await repo.member_count(self.db, row["id"])
@@ -856,13 +915,17 @@ class Rosters(BaseCog):
 
         await _ask(interaction, f"Remove all **{count}** signup(s) from **{name}**?", "Clear roster", go)
 
-    @roster.command(name="ping", description="Ping roster members (asks for confirmation)")
+    @roster.command(
+        name="ping", description="Ping a roster's players, or clan members who haven't signed up (asks first)"
+    )
     @app_commands.choices(ping_option=PING_CHOICES)
     @app_commands.autocomplete(roster=roster_autocomplete, group=group_autocomplete)
     @app_commands.describe(
-        group="Ping everyone in this group (overrides ping_option)",
+        roster=ROSTER_OPTION,
+        ping_option="Who to ping (default: everyone signed up)",
+        group="Ping everyone in this group instead of ping_option (optional)",
         message="What to tell them (default: why they're pinged); the link to the roster is added",
-        channel="Where to ping (default: here)",
+        channel="Where to ping (default: this channel)",
     )
     @manager("roster")
     async def ping(
@@ -905,6 +968,7 @@ class Rosters(BaseCog):
     )
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
+    @app_commands.describe(roster=ROSTER_OPTION)
     async def scoring_panel(self, interaction: discord.Interaction, roster: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
         color = (await make_embed(self.bot, interaction.guild_id)).color
@@ -915,11 +979,12 @@ class Rosters(BaseCog):
     @roster.command(name="suggest", description="Rank eligible players by war history, strength and more")
     @app_commands.autocomplete(roster=roster_autocomplete)
     @app_commands.describe(
-        size=f"How many to confirm (default {DEFAULT_SUGGEST_SIZE}, capped at the roster size)",
-        substitutes="How many substitutes after the top picks (default 5)",
-        cwl_seasons="How many recent CWL seasons of history to use (default 3)",
+        roster=ROSTER_OPTION,
+        size=f"How many to confirm (default: {DEFAULT_SUGGEST_SIZE}, at most the roster's size)",
+        substitutes="How many substitutes after the top picks (default: 5)",
+        cwl_seasons=f"How many recent CWL seasons to look at (default: {scoring.DEFAULT_CWL_SEASONS})",
         preset="Try a preset for this run only (default: the roster's scoring, see /roster scoring)",
-        apply="Put the picks into Confirmed and Substitutes (roster managers; asks first)",
+        apply="Put the picks into Confirmed and Substitutes; asks first (Roster Managers only; default: no)",
     )
     @app_commands.rename(preset="scoring")
     @app_commands.choices(preset=SCORING_CHOICES)
@@ -977,14 +1042,17 @@ class Rosters(BaseCog):
     # ------------------------------------------------------------------ auto-ping
 
     @autoping.command(
-        name="set", description="Ping unregistered clan members before a roster starts or closes"
+        name="set", description="Ping clan members who haven't signed up, before a roster starts or closes"
     )
     @app_commands.autocomplete(roster=roster_autocomplete)
     @app_commands.describe(
-        hours_before_end="Ping this many hours before signups close (the roster's end time)",
-        hours_before_start="Ping this many hours before the roster's start time",
-        message="Text to send with the ping (kept until you change it)",
-        channel="Where to ping (default: as before, else where the roster is posted, else here)",
+        roster=ROSTER_OPTION,
+        hours_before_end=(
+            "Ping this many hours before signups close, the roster's end time (default: no change)"
+        ),
+        hours_before_start="Ping this many hours before the roster's start time (default: no change)",
+        message="What to tell them (default: as before, at first that they haven't answered yet)",
+        channel="Where to ping (default: as before, else where the roster is posted, else this channel)",
     )
     @manager("roster")
     async def autoping_set(
@@ -1055,7 +1123,10 @@ class Rosters(BaseCog):
     @autoping.command(name="off", description="Stop automatic pings for a roster")
     @app_commands.autocomplete(roster=roster_autocomplete)
     @app_commands.choices(which=AUTOPING_OFF_CHOICES)
-    @app_commands.describe(which="Which ping to stop (default both)")
+    @app_commands.describe(
+        roster=ROSTER_OPTION,
+        which="Which ping to stop (default: both)",
+    )
     @manager("roster")
     async def autoping_off(
         self,
@@ -1086,8 +1157,9 @@ class Rosters(BaseCog):
     )
     @app_commands.autocomplete(roster=roster_autocomplete, group=group_autocomplete)
     @app_commands.describe(
-        tags="Player tags separated by spaces/commas/newlines",
-        user="Add all of this user's accounts",
+        roster=ROSTER_OPTION,
+        tags=TAGS_OPTION,
+        user="Add all of this user's accounts (not needed with tags)",
         group="Group to put them in (default: the first one open to players, so that they can change it)",
     )
     @manager("roster")
@@ -1115,6 +1187,11 @@ class Rosters(BaseCog):
     @manage.command(name="remove", description="Remove players from a roster")
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
+    @app_commands.describe(
+        roster=ROSTER_OPTION,
+        tags=TAGS_OPTION,
+        user="Remove all of this user's accounts (not needed with tags)",
+    )
     async def manage_remove(
         self,
         interaction: discord.Interaction,
@@ -1140,7 +1217,10 @@ class Rosters(BaseCog):
         name="lock", description="Keep a signup in its group: suggestions and Apply won't move it"
     )
     @app_commands.autocomplete(roster=roster_autocomplete, player=signup_autocomplete)
-    @app_commands.describe(player="A signed-up player (tag in any format)")
+    @app_commands.describe(
+        roster=ROSTER_OPTION,
+        player="A signed-up player (tag, or pick one from the list)",
+    )
     @manager("roster")
     async def manage_lock(self, interaction: discord.Interaction, roster: str, player: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
@@ -1152,7 +1232,10 @@ class Rosters(BaseCog):
 
     @manage.command(name="unlock", description="Let suggestions and Apply move a locked signup again")
     @app_commands.autocomplete(roster=roster_autocomplete, player=signup_autocomplete)
-    @app_commands.describe(player="A locked player (tag in any format)")
+    @app_commands.describe(
+        roster=ROSTER_OPTION,
+        player="A locked player (tag, or pick one from the list)",
+    )
     @manager("roster")
     async def manage_unlock(self, interaction: discord.Interaction, roster: str, player: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
@@ -1167,6 +1250,8 @@ class Rosters(BaseCog):
         roster=roster_autocomplete, to_roster=roster_autocomplete, group=group_autocomplete
     )
     @app_commands.describe(
+        roster=ROSTER_OPTION,
+        tags="Player tags, separated by spaces",
         to_roster="Destination roster (default: same roster)",
         group="Destination group (default: the destination's first group)",
     )
@@ -1199,7 +1284,11 @@ class Rosters(BaseCog):
 
     @groups.command(name="create", description="Add a group to a roster")
     @app_commands.autocomplete(roster=roster_autocomplete)
-    @app_commands.describe(managers_only="Only roster managers can put players in it (default: no)")
+    @app_commands.describe(
+        roster=ROSTER_OPTION,
+        name="Name of the group",
+        managers_only="Only roster managers can put players in it (default: no)",
+    )
     @manager("roster")
     async def group_create(
         self,
@@ -1224,7 +1313,12 @@ class Rosters(BaseCog):
 
     @groups.command(name="edit", description="Rename a roster group or change who can join it")
     @app_commands.autocomplete(roster=roster_autocomplete, group=group_autocomplete)
-    @app_commands.describe(new_name="New name", managers_only="Only roster managers can put players in it")
+    @app_commands.describe(
+        roster=ROSTER_OPTION,
+        group="Which group",
+        new_name="New name (default: no change)",
+        managers_only="Only roster managers can put players in it (default: no change)",
+    )
     @manager("roster")
     async def group_edit(
         self,
@@ -1259,6 +1353,10 @@ class Rosters(BaseCog):
     )
     @app_commands.autocomplete(roster=roster_autocomplete, group=group_autocomplete)
     @manager("roster")
+    @app_commands.describe(
+        roster=ROSTER_OPTION,
+        group="Which group",
+    )
     async def group_delete(self, interaction: discord.Interaction, roster: str, group: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
         g = await group_or_fail(interaction, row, group)
@@ -1286,6 +1384,7 @@ class Rosters(BaseCog):
 
     @groups.command(name="list", description="List a roster's groups")
     @app_commands.autocomplete(roster=roster_autocomplete)
+    @app_commands.describe(roster=ROSTER_OPTION)
     async def group_list(self, interaction: discord.Interaction, roster: str) -> None:
         row = await get_roster_or_fail(interaction, roster)
         groups = await repo.list_groups(self.db, row["id"])

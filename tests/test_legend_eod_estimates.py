@@ -4,11 +4,14 @@ season history view, and the clan on the season card."""
 import dataclasses
 import io
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace as NS
 
+import coc
 import pytest
 from PIL import Image, ImageDraw
+from test_cards import open_png
+from test_legend_not_followed import Api
 
 from clashhero.cogs import _legend_embeds as E
 from clashhero.cogs import legends as cog
@@ -26,13 +29,6 @@ B = cards.ArmyBattle
 TAG = "#2PQ8VLYC0"
 DAY, PREV, SEASON = "2026-11-07", "2026-11-06", "2026-11-02"
 NOW = datetime(2026, 11, 7, 18, tzinfo=UTC)
-
-
-def open_png(data: bytes) -> Image.Image:
-    assert data.startswith(b"\x89PNG\r\n\x1a\n")
-    im = Image.open(io.BytesIO(data))
-    im.load()
-    return im
 
 
 def badge_png() -> bytes:
@@ -95,7 +91,7 @@ def test_battle_lines_with_estimates():
     assert E.battle_lines(hits, estimate=True) == [
         "-29  ★★☆  ~90%  inferred from trophies",
         " -3  ···   —    inferred from trophies",
-        "-25  ···   —    auto-filled (no defense received)",
+        "-25  ···   —    Auto Defense",
     ]
     assert E.battle_lines(hits)[0] == "-29  ···   —    inferred from trophies"  # below Legend I
     wide = E.battle_lines(
@@ -258,6 +254,97 @@ async def test_days_around_a_reset_show_its_both_sides(db, monkeypatch, spy):
     assert (kw["eod"], kw["bod"], kw["bod_rank"]) == (5070, 5000, 6148)
 
 
+@pytest.mark.parametrize(
+    ("day", "ended", "began", "reset"),
+    [
+        ("2026-12-07", 4992, 5000, True),  # a Monday after a week that ended under 5000
+        ("2026-11-30", 5176, 5000, True),  # a season's first day, for everybody
+        ("2026-12-07", 5034, 5034, False),  # a Monday that goes on where Sunday ended
+        ("2026-12-07", None, 5000, False),  # nobody knows where Sunday ended
+        ("2026-12-08", 5002, 5000, False),  # a Tuesday, after a reading that missed a battle
+    ],
+)
+async def test_todays_card_says_that_the_trophies_were_reset(db, monkeypatch, spy, day, ended, began, reset):
+    """EOD: 4992, +70 and Total: 5070 don't add up without it."""
+    before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    await _setup(db, monkeypatch)
+    await db.execute("DELETE FROM legend_days")
+    for d, start, end in ((before, 5011, ended), (day, began, began + 70)):
+        await db.execute("INSERT INTO legend_days VALUES (?, ?, ?, ?, ?)", (TAG, d, SEASON, start, end))
+    monkeypatch.setattr(cog, "_now", lambda: datetime.fromisoformat(f"{day}T20:00:00+00:00"))
+    await cog._day_reply(NS(db=db), TAG, day, None)
+    assert spy["day"]["reset"] is reset
+
+
+async def test_a_past_day_needs_no_word_about_a_reset(db, monkeypatch, spy):
+    """BOD: 5000, +70 and EOD: 5070 add up."""
+    await _reset_week(db, monkeypatch, datetime(2026, 12, 8, 6, tzinfo=UTC))
+    await cog._day_reply(NS(db=db), TAG, "2026-12-07", None)
+    assert (spy["day"]["bod"], spy["day"]["eod"], spy["day"]["reset"]) == (5000, 5070, False)
+
+
+async def test_a_promotion_is_no_reset(db, monkeypatch, spy):
+    """It begins at 5000 too, but the day before counted a tournament of the league below."""
+    await _reset_week(db, monkeypatch, datetime(2026, 12, 8, 4, tzinfo=UTC))
+    await db.execute("INSERT INTO legend_promotions VALUES (?, '2026-12-07')", (TAG,))
+    await cog._day_reply(NS(db=db), TAG, "2026-12-07", None)
+    assert (spy["day"]["eod"], spy["day"]["reset"]) == (5000, False)
+
+
+@pytest.mark.parametrize(
+    ("day", "count", "began", "total"),
+    [
+        ("2026-11-30", 5176, 5000, 5040),  # a season's first day: last season's count
+        ("2026-12-07", 4992, 5000, 5040),  # after a week that ended under 5000
+        ("2026-12-07", 5120, 5064, 5104),  # Sunday's auto defenses aren't counted yet
+        ("2026-12-08", 5120, 5064, 5120),  # on any other day the count is the first to know
+    ],
+)
+async def test_the_total_on_a_monday_is_where_its_battles_lead(
+    db, monkeypatch, spy, day, count, began, total
+):
+    """The game can show the count from before the reset for minutes: "Total: 5176" stood on the card of a
+    day that began at 5000, and the season's page said 5,176 trophies above a row with 5000."""
+    await _setup(db, monkeypatch)
+    await db.execute("DELETE FROM legend_days")
+    await db.execute(
+        "INSERT INTO legend_days VALUES (?, ?, '2026-11-30', ?, ?)", (TAG, day, began, began + 40)
+    )
+    await db.execute("UPDATE legend_events SET legend_day = ?, kind = 'attack', trophies = 40", (day,))
+    now = datetime.fromisoformat(f"{day}T05:20:00+00:00")
+    await db.execute("UPDATE players SET trophies = ?, updated_at = ?", (count, now.isoformat()))
+    monkeypatch.setattr(cog, "_now", lambda: now)
+    await cog._day_reply(NS(db=db), TAG, day, None)
+    assert spy["day"]["trophies"] == total
+
+    drawn = []
+    monkeypatch.setattr(cards, "render_legend_season", lambda card: drawn.append(card) or b"png")
+    for view in ("season", "day"):
+        embed, _ = await cog.render_legend_view(NS(db=db), None, view, TAG, day)
+        assert f"**{total:,}** trophies" in embed.description
+        assert drawn[-1].trophies == total
+
+
+def test_the_reset_is_written_in_the_right_half_of_the_band(monkeypatch):
+    texts = {}
+    real = cards._game_text
+
+    def game_text(draw, x, cy, text, *args, **kw):
+        width = real(draw, x, cy, text, *args, **kw)
+        texts[str(text)] = (x, cy, width)
+        return width
+
+    monkeypatch.setattr(cards, "_game_text", game_text)
+    card = dict(player_name="Alice", day=DAY, today=True, trophies=5070, eod=4992, cap=8)
+    cards.render_legend_day(**card, attacks=[], defenses=[])
+    assert not any("reset" in text for text in texts)
+    cards.render_legend_day(**card, attacks=[], defenses=[], reset=True)
+    x, cy, width = texts["\u21ba Beginning of day trophies reset to 5000"]
+    left, right = cards.SUB_COLS[1]
+    assert cards._px(left) < x and x + width < cards._px(right)
+    assert cy == texts["Current League Day"][1]
+
+
 async def test_promotion_day_shows_where_it_began(db, monkeypatch, spy):
     """The day before a promotion to Legend I counted a lower tier's tournament: today's EOD is
     where today began instead."""
@@ -301,8 +388,9 @@ async def test_today_of_a_player_who_left_yesterday(db, monkeypatch, spy):
     await db.execute("UPDATE players SET trophies = 5180, updated_at = ?", (f"{PREV}T14:00:00+00:00",))
     await cog._day_reply(NS(db=db), TAG, DAY, None)
     assert (spy["day"]["eod"], spy["day"]["trophies"]) == (5062, 5062)
-    embed = await cog._logs_day_view(NS(db=db), TAG, DAY, None)
-    assert "**5,062** trophies" in embed.description.replace("\xa0", " ")
+    bot = NS(db=db, coc=Api(error=coc.Maintenance()))
+    embed, _ = await cog.render_legend_view(bot, None, "season", TAG, DAY)
+    assert "**5,062** trophies on Nov 6" in embed.description.replace("\xa0", " ")
 
 
 # ------------------------------------------------------------------ C. the season history view
@@ -370,7 +458,7 @@ def test_history_view_layout():
     assert e.title == f"K!NG ALFRED ({TAG})" and e.url.endswith("2PQ8VLYC0")
     lines = e.description.split("\n")
     assert lines[0] == "Town Hall 18 · **4,949** trophies"  # plain text until the emojis are uploaded
-    assert lines[1] == "**Legend Season Logs (2 Nov – 30 Nov 2026)**"
+    assert lines[1] == "**Legend Season Logs (2\xa0Nov – 30\xa0Nov\xa02026)**"
     assert lines[2] == "⚔️ **7** attacks won · 🛡️ **1** defense won"
     assert "```" not in e.description  # boxed cells, not a code block
     rows = table_rows(e)
@@ -385,7 +473,7 @@ def test_history_view_layout():
     assert cells[2][1] == f"{NBSP * 2}+31¹{NBSP}"  # numbers right-aligned
     width = max(sum(display_width(c) for c in row) + len(row) - 1 for row in cells)
     assert width <= 46  # fits a phone without wrapping
-    assert e.footer.text == "Day 6/28 (2 Nov – 30 Nov 2026)" and e.timestamp == NOW
+    assert e.footer.text == "Day 6/28" and e.timestamp == NOW  # the dates are in the heading
 
 
 def test_history_view_days_without_battles():
@@ -439,7 +527,7 @@ def test_history_view_marks_the_weekly_reset():
     assert [row[4] for row in cells[1:]] == padded
     assert len({display_width(row[4]) for row in cells}) == 1
     assert e.description.split("\n")[-1].startswith("`")  # the table is the last thing
-    assert e.footer.text == f"Day 9/28 (2 Nov – 30 Nov 2026) · {RESET_KEY}"
+    assert e.footer.text == f"Day 9/28 · {RESET_KEY}"
 
 
 def test_history_view_weekly_reset_after_a_day_only_the_ranking_knows():
@@ -454,7 +542,7 @@ def test_history_view_marks_a_day_recorded_only_in_part():
     days = _days(("2026-11-06", 4980, 4985), ("2026-11-07", 4985, 4969))
     e = history(summary=repo.build_season(days, []), cut_short={"2026-11-07"})
     assert [row[4] for row in table_cells(e)[1:]] == [f"{NBSP * 2}4985{NBSP}", f"{NBSP}*4969{NBSP}"]
-    assert e.footer.text == f"Day 6/28 (2 Nov – 30 Nov 2026) · {PART_KEY}"
+    assert e.footer.text == f"Day 6/28 · {PART_KEY}"
 
 
 def test_history_view_both_marks_on_one_day():
@@ -491,7 +579,7 @@ def test_history_view_no_mark_on_the_season_start():
     days = _days(("2026-11-02", 5000, 5040), ("2026-11-03", 5040, 5012))
     e = history(summary=repo.build_season(days, []))
     assert finals(e) == ["5040", "5012"]
-    assert e.footer.text == "Day 6/28 (2 Nov – 30 Nov 2026)"
+    assert e.footer.text == "Day 6/28"
 
 
 def test_history_view_keys_only_for_shown_marks():
@@ -517,7 +605,16 @@ def test_history_view_symbols_and_a_finished_season(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"th18": "<:th18:1>", "lt_legend_i": "<:lt_legend_i:2>"})
     e = history(today=None)
     assert e.description.split("\n")[0] == "<:th18:1> Town Hall 18 · <:lt_legend_i:2> **4,949** trophies"
-    assert e.footer.text == "Day 28/28 (2 Nov – 30 Nov 2026)"
+    assert e.footer.text is None and e.timestamp == NOW
+
+
+def test_history_view_of_a_finished_season_has_only_the_keys_in_its_footer():
+    """It said "Day 28/28": every season has 28 days, and this one is over."""
+    days = _days(("2026-11-08", 4980, 4969), ("2026-11-09", 5000, 5070))
+    over = dict(summary=repo.build_season(days, []), today=None)
+    assert history(**over).footer.text == RESET_KEY
+    e = history(**over, trophies_estimated=True, cut_short={"2026-11-09"})
+    assert e.footer.text == f"{E.FINAL_KEY} · {RESET_KEY} · {PART_KEY}"
 
 
 def test_history_view_keeps_the_newest_days():
@@ -544,8 +641,10 @@ def test_history_view_without_days():
     assert "⚔️ **0** attacks won · 🛡️ **0** defenses won" in e.description
 
 
-def test_season_span_across_years():
-    assert E.season_span(season_by_id("2026-12-28")) == "28 Dec 2026 – 25 Jan 2027"
+def test_a_phone_does_not_break_a_date_in_two():
+    """ "Week of Dec 28 – Jan" stood there with "4" on the next line."""
+    assert E.season_span(season_by_id("2026-12-28")) == "28\xa0Dec\xa02026 – 25\xa0Jan\xa02027"
+    assert E.week_span("2026-12-28") == "Dec\xa028 – Jan\xa04"
 
 
 # ------------------------------------------------------------------ D. the clan on the season card

@@ -50,7 +50,10 @@ from clashhero.utils.fmt import (
     clan_link,
     clip,
     guild_color,
+    name_and_tag,
     pad,
+    plain_text,
+    shown_name,
     ts,
 )
 from clashhero.utils.ranked import league_groups
@@ -113,8 +116,9 @@ def safe_name(name: str | None, fallback: str = MISSING) -> str:
 
 
 def md_name(name: str | None, fallback: str = MISSING) -> str:
-    """``safe_name`` escaped for Markdown, so ``*``, ``_`` or ``|`` in a name can't restyle the line."""
-    return escape_markdown(safe_name(name, fallback))
+    """A name for a title or a line of text (see ``shown_name``) escaped for Markdown (``plain_text``),
+    so ``*``, ``_`` or ``|`` in it can't restyle the line and a link can't hide where it leads."""
+    return plain_text(shown_name(safe_name(name, fallback), fallback))
 
 
 def player_text(name: str | None, tag: str) -> str:
@@ -1088,7 +1092,7 @@ def change_embed(
     ways = {_lineup_change(verb, group, old, came_from) for group, old in parts} - {""}
     color = CHANGE_COLORS[ways.pop() if len(ways) == 1 else ""]
     text = f"{clip_lines(lines, 4000)}\nby {actor_mention}"
-    e = discord.Embed(title=roster["name"], description=text, color=color)
+    e = discord.Embed(title=clip(md_name(roster["name"]), 256), description=text, color=color)
     clan_author(e, clan_name or roster["clan_tag"], roster["clan_tag"], badge_url)
     footer = f"Roster #{roster['id']}"
     if signed_up is not None:
@@ -1656,8 +1660,8 @@ def render_roster_embed(
     if roster["color"] is not None:
         color = discord.Color(roster["color"])
     tag = roster["clan_tag"]
-    base = discord.Embed(title=clip(safe_name(roster["name"]), 256), url=clan_link(tag), color=color)
-    clan_author(base, clip(f"{safe_name(clan_name)} ({tag})", 256) if clan_name else tag, tag, badge_url)
+    base = discord.Embed(title=clip(md_name(roster["name"]), 256), url=clan_link(tag), color=color)
+    clan_author(base, clip(name_and_tag(clan_name, tag, escape=False), 256), tag, badge_url)
     footer = (
         f"Roster #{roster['id']}{SEP}sorted by {repo.SORT_OPTIONS.get(roster['sort_by'], roster['sort_by'])}"
     )
@@ -2082,7 +2086,7 @@ def render_suggestion_embeds(
         left_out = [Skipped(safe_name(c.name, c.tag), c.tag, reason) for c, reason in excluded]
         fields.append(("Not eligible", skipped_text(left_out, ways_on=show_scoring)))
 
-    title = f"Suggested lineup · {safe_name(roster['name'])}"
+    title = clip(f"Suggested lineup · {md_name(roster['name'])}", 256)
     room = EMBED_LIMIT - len(title) - sum(len(name) + len(value) for name, value in fields)
     top = "\n".join(suggestion_head(scored, counts, size, locked_confirmed)) + "\n\n"
     texts = ["Nobody eligible."]
@@ -2391,7 +2395,7 @@ def breakdown_embed(
     window = f"regular wars: last {scoring.WAR_LOOKBACK_DAYS} days"
     lines.append(f"-# CWL seasons: {season_names(seasons)}{SEP}{window}")
     return discord.Embed(
-        title=f"Why #{rank} · {safe_name(c.name)}{lock}",
+        title=clip(f"Why #{rank} · {md_name(c.name)}{lock}", 256),
         description=clip_lines(lines, DESCRIPTION_LIMIT),
         color=color,
     )
@@ -2495,7 +2499,7 @@ def scoring_panel_embed(
         "Each change is saved at once. Only roster managers see this.",
     ]
     return discord.Embed(
-        title=f"Scoring · {safe_name(roster['name'])}",
+        title=clip(f"Scoring · {md_name(roster['name'])}", 256),
         description=clip_lines(lines, DESCRIPTION_LIMIT),
         color=color,
     )

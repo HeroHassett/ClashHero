@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from test_roster_flows import FakeBot, FakeInteraction
+from test_roster_flows import FakeBot, FakeGuild, FakeInteraction
 
 from clashhero.cogs import todo as todo_mod
 from clashhero.cogs.todo import account_block, item_line, ping_lines, todo_pages
@@ -19,6 +19,8 @@ async def seed(db):
     await db.execute(
         "INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C', 'Main', 'x'), ('#C2', 'Feeder', 'x')"
     )
+    for clan in ("#C", "#C2"):
+        await db.add_guild_clan(1, clan)
     await db.executemany(
         "INSERT INTO players (player_tag, name, town_hall, league, clan_tag, updated_at) "
         "VALUES (?, ?, ?, ?, ?, 'x')",
@@ -114,9 +116,9 @@ async def test_account_todos(db):
         ("raid", "Feeder", 0, 5),
     ]
     assert accts["#D"].items[1].pending and not accts["#D"].all_done
-    # Eve: only a stale war; unknown tag: nothing
+    # Eve: only a stale war; unknown tag: nothing, and nobody can tell whether that's all
     assert accts["#E"].items == [] and accts["#E"].all_done
-    assert (accts["#Z"].name, accts["#Z"].all_done) == ("#Z", True)
+    assert (accts["#Z"].name, accts["#Z"].items, accts["#Z"].all_done) == ("#Z", [], False)
     assert not accts["#A"].all_done
 
 
@@ -127,6 +129,32 @@ async def test_clan_games_todos(db):
     assert games == {"#A": [], "#B": [(1200, 4000)], "#D": [(0, 4000)], "#E": []}
     assert all(i.kind not in ("war", "cwl", "raid") for a in accts.values() for i in a.items)
     assert await T.games_items(db, {"#B": {"clan_tag": "#C"}}, NOW) == {}
+
+
+@pytest.mark.parametrize(("town_hall", "listed"), [(5, []), (6, ["#F"]), (None, ["#F"])])
+async def test_whoever_is_too_low_for_raids_and_clan_games_has_none_left(db, town_hall, listed):
+    """Both begin at Town Hall 6."""
+    await seed(db)
+    account = {"#F": {"clan_tag": "#C", "town_hall": town_hall}}
+    assert list(await T.raid_items(db, account, NOW)) == listed
+    assert list(await T.games_items(db, account, GAMES_NOW)) == listed
+
+
+async def test_whoever_takes_part_is_never_too_low(db):
+    """Bob has raided and scored."""
+    await seed(db)
+    bob = {"#B": {"clan_tag": "#C", "town_hall": 5}}
+    [raid] = (await T.raid_items(db, bob, NOW))["#B"]
+    [games] = (await T.games_items(db, bob, GAMES_NOW))["#B"]
+    assert (raid.left, games.done) == (3, 1200)
+
+
+def test_what_ends_first_stands_first():
+    """A war for another 23 hours can wait, the attacks of a day that's over in 45 minutes can't."""
+    soon, late = NOW + timedelta(minutes=45), NOW + timedelta(hours=23)
+    items = [T.TodoItem(kind, "", 0, 2, late) for kind in ("games", "raid", "war", "cwl")]
+    items += [T.TodoItem("war", "no end known", 0, 2), T.TodoItem("ranked", "Legend I", 0, 8, soon)]
+    assert [i.kind for i in T.sort_items(items)] == ["ranked", "war", "cwl", "raid", "games", "war"]
 
 
 def test_ranked_item():
@@ -246,9 +274,10 @@ def test_account_blocks():
 def test_todo_pages_put_pending_accounts_first_and_split():
     end = datetime(2026, 11, 8, tzinfo=UTC)
     done = T.AccountTodo("#D", "Done", 15, [])
+    maybe = T.AccountTodo("#M", "Maybe", 15, [], ("clan",))
     busy = T.AccountTodo("#B", "Busy", 16, [T.TodoItem("war", "Main", 0, 2, end)])
-    [page] = todo_pages([done, busy])
-    assert page.index("Busy") < page.index("Done") and "\n\n" in page
+    [page] = todo_pages([done, maybe, busy])
+    assert page.index("Busy") < page.index("Done") < page.index("Maybe") and "\n\n" in page
     many = [
         T.AccountTodo(f"#{i}", f"Player {i}", 16, [T.TodoItem("war", "Main", 0, 2, end)]) for i in range(40)
     ]
@@ -258,9 +287,11 @@ def test_todo_pages_put_pending_accounts_first_and_split():
 
 
 def test_ping_lines():
-    rows = [{"player_tag": t, "name": n} for t, n in [("#A", "a_1"), ("#B", "b"), ("#C", "c")]]
-    lines, unlinked = ping_lines(rows, {"#A": 1, "#B": 1})
-    assert lines == ["<@1> a\\_1, b"] and unlinked == 1
+    """A name is only a name, and one that shows nothing gives way to the tag."""
+    names = {"#A": "a_1", "#B": "@everyone", "#C": "c", "#D": "\u3164", "#E": "e"}
+    rows = [{"player_tag": t, "name": n} for t, n in names.items()]
+    lines, away, unlinked = ping_lines(rows, {"#A": 1, "#B": 1, "#D": 1, "#E": 2}, absent={2})
+    assert lines == ["<@1> a\\_1, @\u200beveryone, #D"] and away == ["e"] and unlinked == 1
 
 
 class Sent:
@@ -297,6 +328,187 @@ async def test_todo_command(db, monkeypatch):
     user.display_name = "__mr_x__"
     await todo_mod.Todo.todo.callback(todo_mod.Todo(bot), inter, None)
     assert sent.messages[-1]["embed"].title == "To-do · \\_\\_mr\\_x\\_\\_"  # as they wrote it
+
+
+async def account(db, tag, name, league=None, clan=None):
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, league, clan_tag, updated_at) "
+        "VALUES (?, ?, 16, ?, ?, 'x')",
+        (tag, name, league, clan),
+    )
+
+
+async def private_log(db, clan):
+    await db.execute(
+        "INSERT INTO snapshot_cache (key, data, updated_at) VALUES (?, ?, 'x')",
+        (f"clan:{clan}", '{"settings": {"public_war_log": false}}'),
+    )
+
+
+async def pages(db, monkeypatch, *tags, now=NOW):
+    """What /todo answers somebody with these accounts: the paragraphs of each page."""
+    from types import SimpleNamespace as NS
+
+    for tag in tags:
+        await db.link_player(tag, 7)
+    monkeypatch.setattr(todo_mod, "utcnow", lambda: now)
+    sent = Sent()
+    user = NS(id=7, display_name="Al", mention="<@7>")
+    inter = NS(client=NS(db=db), guild_id=None, user=user, response=sent, followup=sent)
+    await todo_mod.Todo.todo.callback(todo_mod.Todo(inter.client), inter, None)
+    return [m["embed"].description.split("\n\n") for m in sent.messages]
+
+
+BELOW = "-# Not counted: ranked attacks below Dragon League 28 "
+ELSEWHERE = "-# Not counted: wars and raids in clans ClashHero doesn't follow "
+PRIVATE = (
+    "-# Not counted: wars of **Main**, its war log is private. "
+    "Its leader can make it public in the clan's settings in the game."
+)
+
+
+@pytest.mark.parametrize(
+    ("league", "clan", "line"),
+    [
+        ("P.E.K.K.A League 23", None, BELOW + "(Fay)."),
+        (None, "#X", ELSEWHERE + "(Fay)."),
+        ("Unranked", "#C", PRIVATE),
+    ],
+)
+async def test_an_account_isnt_all_done_when_something_cant_be_seen(db, monkeypatch, league, clan, line):
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C', 'Main', 'x')")
+    await db.add_guild_clan(1, "#C")
+    await private_log(db, "#C")
+    await account(db, "#F", "Fay", league, clan)
+    [[summary, fay, small]] = await pages(db, monkeypatch, "#F")
+    assert summary == "Nothing left that I can see."
+    assert fay.endswith("** (#F) · nothing left that I can see") and small == line
+
+
+@pytest.mark.parametrize(("league", "clan"), [(None, None), ("Unranked", "#C"), ("Legend II", None)])
+async def test_an_account_is_all_done_when_everything_is_known(db, monkeypatch, league, clan):
+    await db.add_guild_clan(1, "#C")
+    await account(db, "#F", "Fay", league, clan)
+    await db.executemany(
+        "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+        "occurred_at) VALUES ('#F', '2026-11-05', 's', 'attack', 30, ?, 'x')",
+        [(n,) for n in range(30)],
+    )
+    [[summary, fay]] = await pages(db, monkeypatch, "#F")
+    assert summary == "✅ All done. Nothing left right now." and fay.endswith("(#F) · ✅ All done")
+
+
+async def test_an_account_that_was_never_read_isnt_all_done(db, monkeypatch):
+    [[summary, account]] = await pages(db, monkeypatch, "#Z")
+    assert summary == "Nothing left that I can see."
+    assert account.endswith("(#Z) · nothing left that I can see")
+
+
+async def test_what_cant_be_seen_is_named_once(db, monkeypatch):
+    await seed(db)
+    await private_log(db, "#C")
+    await account(db, "#F", "F*y", "Titan League 25", "#X")
+    await account(db, "#G", "\u3164", "Witch League 16", "#Y")
+    [[summary, *_, small]] = await pages(db, monkeypatch, "#A", "#B", "#F", "#G")
+    assert summary == "**2** of 4 accounts with something left to do."
+    assert small.splitlines() == [BELOW + "(F\\*y, #G).", ELSEWHERE + "(F\\*y, #G).", PRIVATE]
+
+
+@pytest.mark.parametrize(
+    ("clans", "named"),
+    [(2, "**Clan 1** and **Clan 2**"), (14, "**Clan 1**, **Clan 2**, ")],
+)
+async def test_one_line_names_every_private_war_log(db, monkeypatch, clans, named):
+    for n in range(1, clans + 1):
+        await db.execute(
+            "INSERT INTO clans (clan_tag, name, updated_at) VALUES (?, ?, 'x')", (f"#C{n}", f"Clan {n}")
+        )
+        await db.add_guild_clan(1, f"#C{n}")
+        await private_log(db, f"#C{n}")
+        await account(db, f"#P{n}", f"Player {n}", None, f"#C{n}")
+    *_, page = await pages(db, monkeypatch, *(f"#P{n}" for n in range(1, clans + 1)))
+    [small] = page[-1].splitlines()
+    assert small.startswith(f"-# Not counted: wars of {named}")
+    assert small.endswith(
+        ", their war logs are private. Their leaders can make them public in the clan settings in the game."
+    )
+    assert (" and 2 more, their war logs" in small) == (clans == 14)
+
+
+async def test_a_war_that_went_private_isnt_counted(db):
+    """Its attacks can't be seen any more. The rounds of the Clan War League always can."""
+    await seed(db)
+    for clan in ("#C", "#C2"):
+        await private_log(db, clan)
+    items = await T.war_items(db, ["#A", "#D"], NOW)
+    assert {tag: [i.kind for i in left] for tag, left in items.items()} == {"#D": ["cwl"]}
+
+
+async def test_the_small_lines_end_the_last_page(db, monkeypatch):
+    """Whatever room the accounts leave there."""
+    tags = [f"#P{i}" for i in range(12)]
+    for tag in tags:
+        await account(db, tag, tag[1:], "Titan League 25")
+    for limit in range(600, 900, 20):
+        monkeypatch.setattr(todo_mod, "PAGE_LIMIT", limit)
+        *first, last = await pages(db, monkeypatch, *tags)
+        assert last[-1] == BELOW + f"({', '.join(t[1:] for t in tags)})."
+        assert first and not any(part.startswith("-#") for page in first for part in page)
+        assert all(len("\n\n".join(page)) <= limit for page in (*first, last))
+
+
+FIRST_GAMES_DAY = datetime(2026, 11, 22, 15, tzinfo=UTC)  # they began at 08:00
+
+
+def counted_from(day, who):
+    day = f"<t:{int(day.timestamp())}:D>"
+    return f"-# Clan Games points count from {day}, when ClashHero began to follow {who}."
+
+
+@pytest.mark.parametrize(
+    ("first_seen", "lines"),
+    [
+        ({"#F": -30, "#G": -0.3}, []),  # both before the games
+        ({"#F": 0, "#G": -30}, [counted_from(FIRST_GAMES_DAY, "**Fay**")]),
+        ({"#F": 0, "#G": 0.1}, [counted_from(FIRST_GAMES_DAY, "**Fay** and **Gus**")]),
+        (
+            {"#F": 1, "#G": 0},
+            [
+                counted_from(FIRST_GAMES_DAY, "**Gus**"),
+                counted_from(FIRST_GAMES_DAY + timedelta(days=1), "**Fay**"),
+            ],
+        ),
+    ],
+)
+async def test_clan_games_points_from_before_the_account_was_known(db, monkeypatch, first_seen, lines):
+    await db.add_guild_clan(1, "#C")
+    for tag, name in (("#F", "Fay"), ("#G", "Gus")):
+        await account(db, tag, name, clan="#C")
+        first = FIRST_GAMES_DAY + timedelta(days=first_seen[tag])
+        await db.executemany(
+            "INSERT INTO player_names (player_tag, name, first_seen) VALUES (?, ?, ?)",
+            [(tag, name, first.isoformat()), (tag, "new " + name, (first + timedelta(days=1)).isoformat())],
+        )
+    [[_, *accounts]] = await pages(db, monkeypatch, "#F", "#G", now=GAMES_NOW)
+    small = accounts.pop().splitlines() if lines else []
+    assert small == lines and len(accounts) == 2
+
+
+async def test_only_missing_clan_games_points_are_worth_a_line(db, monkeypatch):
+    """Not those of an account that has all it needs, or that can't take part."""
+    await db.add_guild_clan(1, "#C")
+    for tag, name, clan in (("#F", "Fay", "#C"), ("#G", "Gus", None)):
+        await account(db, tag, name, clan=clan)
+        await db.execute(
+            "INSERT INTO player_names (player_tag, name, first_seen) VALUES (?, ?, ?)",
+            (tag, name, FIRST_GAMES_DAY.isoformat()),
+        )
+    await db.execute(
+        "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
+        "VALUES ('2026-11', '#F', '#C', 4000, 'x')"
+    )
+    [[_, *accounts]] = await pages(db, monkeypatch, "#F", "#G", now=GAMES_NOW)
+    assert len(accounts) == 2 and not any("-#" in a for a in accounts)
 
 
 @pytest.mark.parametrize(
@@ -364,9 +576,9 @@ async def move(db, player, kind, ago, clan="#C"):
     )
 
 
-async def inactive(db, days=3, ping=False):
-    """What /inactive answers: (the text with the pings, the embeds)."""
-    it = FakeInteraction(FakeBot(db))
+async def inactive(db, days=3, ping=False, without=()):
+    """What /inactive answers: (the text with the pings, the embeds). ``without``: who isn't on the server."""
+    it = FakeInteraction(FakeBot(db), guild=FakeGuild(without=without))
     await todo_mod.Todo.inactive.callback(todo_mod.Todo(it.client), it, None, days, ping)
     [(_, text, kw)] = it.response.calls
     return text, kw.get("embeds") or [kw["embed"]]
@@ -403,6 +615,20 @@ async def test_inactive_for_a_time_the_clan_was_followed(db, monkeypatch):
     assert names(embed) == (["Ann", "Dan"], "SEEN TH ROLE      NAME")
     assert "— means not seen since tracking began." in embed.footer.text
     assert text.splitlines() == ["Not seen in Main for 1+ days:", "<@70> Ann", "(1 more not linked)"]
+
+
+async def test_inactive_names_who_isnt_on_the_server(db, monkeypatch):
+    """A mention wouldn't reach them."""
+    await inactive_world(db, monkeypatch, 60, ("Ann", None, None), ("Ben", None, None))
+    for tag, user in (("#P0", 70), ("#P1", 71)):
+        await db.link_player(tag, user)
+    text, _ = await inactive(db, ping=True, without=[71])
+    assert text.splitlines() == ["Not seen in Main for 3+ days:", "<@70> Ann", "Not on this server: Ben"]
+    text, [_, why] = await inactive(db, ping=True, without=[70, 71])
+    assert text is None
+    assert why.description == (
+        "❌ None of them have a linked Discord account on this server, so nobody was pinged."
+    )
 
 
 async def test_inactive_leaves_out_an_empty_column(db, monkeypatch):

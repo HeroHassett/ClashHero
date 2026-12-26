@@ -167,6 +167,151 @@ ONE_TIME_FIXES = (
     "AND NOT EXISTS (SELECT 1 FROM snapshot_cache s WHERE s.key = 'player:' || legend_days.player_tag "
     "AND s.updated_at BETWEEN date(legend_days.legend_day, '+1 day') || 'T04:44' "
     "AND date(legend_days.legend_day, '+1 day') || 'T05')",
+    # Legend days stored before services.legend_days worked them out, put right by its rules. A battle that
+    # ended some minutes after a reset is the ended day's (utils.seasons.battle_day_id; in the leagues below
+    # Legend I only Monday's reset counts).
+    "CREATE TEMP TABLE overrun_fix AS SELECT id, player_tag, trophies, legend_day AS stored_on, "
+    "date(legend_day, '-1 day') AS legend_day, "
+    "CASE WHEN legend_day = season_id THEN date(season_id, '-28 days') ELSE season_id END AS season_id "
+    "FROM legend_events WHERE battle_time BETWEEN replace(legend_day, '-', '') || 'T0500' "
+    "AND replace(legend_day, '-', '') || 'T0505' "
+    "AND (battle_type = 'legend' OR strftime('%w', legend_day) = '1')",
+    "UPDATE legend_events SET (legend_day, season_id) = (SELECT f.legend_day, f.season_id FROM overrun_fix f "
+    "WHERE f.id = legend_events.id) WHERE id IN (SELECT id FROM overrun_fix)",
+    # Battles nobody fought: normal wins, stored as ranked battles worth 0; and a pair of guesses that made
+    # up for the count when it was late for a battle the log had.
+    "DELETE FROM legend_events WHERE battle_type IS NULL AND battle_time IS NULL AND trophies = 0",
+    "WITH guess AS (SELECT id, player_tag, legend_day, trophies, ROW_NUMBER() OVER "
+    "(PARTITION BY player_tag, legend_day, trophies ORDER BY id) AS n FROM legend_events "
+    "WHERE battle_type IS NULL) "
+    "DELETE FROM legend_events WHERE id IN (SELECT a.id FROM guess a JOIN guess b "
+    "USING (player_tag, legend_day, n) JOIN legend_events e USING (player_tag, legend_day) "
+    "WHERE b.trophies = -a.trophies AND e.battle_type = 'legend' AND ABS(e.trophies) = ABS(a.trophies))",
+    # Promotions of players who hadn't fought the week before: their league was only seen late.
+    "DELETE FROM legend_promotions WHERE NOT EXISTS (SELECT 1 FROM legend_events e "
+    "WHERE e.player_tag = legend_promotions.player_tag AND e.legend_day BETWEEN "
+    "date(legend_promotions.legend_day, '-7 days') AND date(legend_promotions.legend_day, '-1 day'))",
+    # Every Legend I day with what its battles add up to. played: without auto defenses; cost: of those
+    # booked; cap: the defenses it had; each: what an auto defense of it costs; led_to: what the next day
+    # began with, unless Monday's 5000 hides it. In Legend I nobody can fall below 2760.
+    "CREATE TEMP TABLE day_sum_fix AS SELECT d.player_tag, d.legend_day, d.season_id, "
+    "date(d.legend_day, '-1 day') AS day_before, date(d.legend_day, '+1 day') AS day_after, "
+    "strftime('%w', d.legend_day) = '1' AS monday, d.end_trophies AS old_end, "
+    "d.start_trophies + COALESCE((SELECT SUM(o.trophies) FROM overrun_fix o "
+    "WHERE o.player_tag = d.player_tag AND o.stored_on = d.legend_day), 0) AS start, "
+    "d.end_trophies + COALESCE((SELECT SUM(o.trophies) FROM overrun_fix o "
+    "WHERE o.player_tag = d.player_tag AND o.legend_day = d.legend_day), 0) AS end, "
+    "COALESCE(SUM(e.trophies * (e.battle_type IS NOT 'autofill')), 0) AS played, "
+    "COALESCE(SUM(e.trophies * (e.battle_type IS 'autofill')), 0) AS cost, "
+    "SUM(e.battle_type IS 'autofill') AS fills, "
+    "SUM(e.kind = 'defense' AND e.battle_type IS NOT 'autofill') AS defenses, "
+    "SUM(e.kind = 'defense' AND e.battle_type IS 'legend') AS listed, "
+    "SUM(e.trophies * (e.kind = 'defense' AND e.battle_type IS 'legend')) AS lost, "
+    "8 - (SUM(e.kind = 'attack') < 8 AND SUM(e.kind = 'defense' AND e.battle_type IS NOT 'autofill') < 8 "
+    "AND EXISTS (SELECT 1 FROM legend_promotions p WHERE p.player_tag = d.player_tag "
+    "AND p.legend_day = d.legend_day)) AS cap, NULL AS each, NULL AS led_to, 0 AS refill "
+    "FROM legend_days d LEFT JOIN legend_events e USING (player_tag, legend_day) "
+    "WHERE d.start_trophies >= 2760 AND d.end_trophies >= 2760 GROUP BY d.player_tag, d.legend_day",
+    "CREATE UNIQUE INDEX temp.day_sum_fix_key ON day_sum_fix (player_tag, legend_day)",
+    "UPDATE day_sum_fix SET each = (SELECT SUM(p.lost) / NULLIF(SUM(p.listed), 0) FROM day_sum_fix p "
+    "WHERE p.player_tag = day_sum_fix.player_tag "
+    "AND p.legend_day IN (day_sum_fix.day_before, day_sum_fix.legend_day))",
+    # No auto defense beside eight real ones: the last of them was only listed late.
+    "UPDATE day_sum_fix SET (fills, cost, refill) = (0, 0, 1) WHERE fills > 0 AND defenses >= 8",
+    # A day whose start doesn't fit its battles and its end, but the end of the day before does.
+    "UPDATE day_sum_fix SET start = end - played - cost WHERE start != end - played - cost "
+    "AND end - played - cost = (SELECT CASE WHEN day_sum_fix.legend_day = day_sum_fix.season_id THEN 5000 "
+    "WHEN day_sum_fix.monday THEN MAX(p.end, 5000) ELSE p.end END FROM day_sum_fix p "
+    "WHERE p.player_tag = day_sum_fix.player_tag AND p.legend_day = day_sum_fix.day_before)",
+    # Auto defenses that a made-up defense had left no place for: guessed as battles of the next day.
+    "CREATE TEMP TABLE late_fill_fix AS SELECT e.player_tag, e.legend_day, COUNT(*) AS n, "
+    "SUM(e.trophies) AS cost FROM legend_events e JOIN day_sum_fix p ON p.player_tag = e.player_tag "
+    "AND p.day_after = e.legend_day WHERE e.battle_type IS NULL AND e.kind = 'defense' "
+    "AND e.occurred_at BETWEEN e.legend_day || 'T05' AND e.legend_day || 'T07' AND p.fills = 0 "
+    "GROUP BY e.player_tag, e.legend_day HAVING SUM(e.trophies) = (p.cap - p.defenses) * p.each",
+    "DELETE FROM legend_events WHERE battle_type IS NULL AND kind = 'defense' "
+    "AND occurred_at BETWEEN legend_day || 'T05' AND legend_day || 'T07' "
+    "AND (player_tag, legend_day) IN (SELECT player_tag, legend_day FROM late_fill_fix)",
+    "UPDATE day_sum_fix SET (start, played, defenses) = (SELECT day_sum_fix.start + l.cost, "
+    "day_sum_fix.played - l.cost, day_sum_fix.defenses - l.n FROM late_fill_fix l "
+    "WHERE l.player_tag = day_sum_fix.player_tag AND l.legend_day = day_sum_fix.legend_day) "
+    "WHERE (player_tag, legend_day) IN (SELECT player_tag, legend_day FROM late_fill_fix)",
+    "UPDATE day_sum_fix SET led_to = (SELECT n.start FROM day_sum_fix n "
+    "WHERE n.player_tag = day_sum_fix.player_tag AND n.legend_day = day_sum_fix.day_after "
+    "AND NOT (n.monday AND n.start = 5000))",
+    # A Monday can't begin below 5000. This one was worked back from a count that was behind.
+    "UPDATE day_sum_fix SET (start, end) = (led_to - played - cost, led_to) WHERE monday AND start < 5000 "
+    "AND led_to - played - cost > 5000 AND defenses + fills = cap",
+    "UPDATE day_sum_fix SET (end, led_to) = (SELECT n.start, n.start FROM day_sum_fix n "
+    "WHERE n.player_tag = day_sum_fix.player_tag AND n.legend_day = day_sum_fix.day_after) "
+    "WHERE led_to < 5000 AND EXISTS (SELECT 1 FROM day_sum_fix n WHERE n.player_tag = day_sum_fix.player_tag "
+    "AND n.legend_day = day_sum_fix.day_after AND n.monday AND n.start > 5000)",
+    # Missing auto defenses, when the next day began where they lead...
+    "UPDATE day_sum_fix SET (fills, cost, end, refill) = "
+    "(cap - defenses, (cap - defenses) * each, led_to, 1) "
+    "WHERE fills != cap - defenses AND cap > defenses AND each < 0 "
+    "AND led_to = start + played + (cap - defenses) * each",
+    # ...or it was the Monday of a demotion, which doesn't show them.
+    "UPDATE day_sum_fix SET (fills, cost, end, refill) = (cap - defenses, (cap - defenses) * each, "
+    "end + (cap - defenses) * each, 1) WHERE fills = 0 AND cap > defenses AND each < 0 "
+    "AND start + played = end AND strftime('%w', day_after) = '1' "
+    "AND EXISTS (SELECT 1 FROM day_sum_fix p WHERE p.player_tag = day_sum_fix.player_tag "
+    "AND p.legend_day = day_sum_fix.day_before AND p.end = day_sum_fix.start) "
+    "AND EXISTS (SELECT 1 FROM legend_days n WHERE n.player_tag = day_sum_fix.player_tag "
+    "AND n.legend_day = day_sum_fix.day_after AND n.start_trophies < 2760)",
+    # An end that isn't where the battles lead, but the next day began there.
+    "UPDATE day_sum_fix SET end = led_to WHERE led_to = start + played + cost",
+    "UPDATE legend_days SET (start_trophies, end_trophies) = (SELECT f.start, f.end FROM day_sum_fix f "
+    "WHERE f.player_tag = legend_days.player_tag AND f.legend_day = legend_days.legend_day) "
+    "WHERE (player_tag, legend_day) IN (SELECT player_tag, legend_day FROM day_sum_fix)",
+    "DELETE FROM legend_events WHERE battle_type = 'autofill' "
+    "AND (player_tag, legend_day) IN (SELECT player_tag, legend_day FROM day_sum_fix WHERE refill)",
+    "WITH RECURSIVE nth (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nth WHERE n < 8) "
+    "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+    "occurred_at, battle_type) SELECT f.player_tag, f.legend_day, f.season_id, 'defense', f.each, 0, "
+    "f.day_after || 'T04:59:59+00:00', 'autofill' FROM day_sum_fix f JOIN nth ON nth.n <= f.fills "
+    "WHERE f.refill",
+    # Below Legend I a week begins at 0. Once its battles add up to the count of a day, all of them are there,
+    # and the days up to that one ended where they lead.
+    "CREATE TEMP TABLE week_fix AS SELECT d.player_tag, d.legend_day, d.end_trophies AS counted, "
+    "date(d.legend_day, '-6 days', 'weekday 1') AS monday, COALESCE(SUM(e.trophies), 0) AS net, "
+    "SUM(COALESCE(SUM(e.trophies), 0)) OVER (PARTITION BY d.player_tag, "
+    "date(d.legend_day, '-6 days', 'weekday 1') ORDER BY d.legend_day) AS total "
+    "FROM legend_days d LEFT JOIN legend_events e USING (player_tag, legend_day) "
+    "WHERE d.start_trophies < 2760 AND d.end_trophies < 2760 GROUP BY d.player_tag, d.legend_day",
+    "CREATE UNIQUE INDEX temp.week_fix_key ON week_fix (player_tag, legend_day)",
+    "UPDATE legend_days SET (start_trophies, end_trophies) = (SELECT f.total - f.net, f.total "
+    "FROM week_fix f WHERE f.player_tag = legend_days.player_tag AND f.legend_day = legend_days.legend_day) "
+    "WHERE (player_tag, legend_day) IN (SELECT f.player_tag, f.legend_day FROM week_fix f JOIN week_fix p "
+    "USING (player_tag, monday) WHERE p.legend_day >= f.legend_day AND p.counted = p.total)",
+    # Legend I days worked out from the count of a league below, after a demotion, and their ranks.
+    "DELETE FROM legend_days WHERE MIN(start_trophies, COALESCE(end_trophies, start_trophies)) < 2760 "
+    "AND EXISTS (SELECT 1 FROM legend_events e WHERE e.player_tag = legend_days.player_tag "
+    "AND e.legend_day = legend_days.legend_day AND e.battle_type = 'legend')",
+    "DELETE FROM legend_day_full_ranks WHERE trophies < 2760",
+    # The total after each battle, on the days that add up now.
+    "CREATE TEMP TABLE total_fix AS SELECT e.id, f.start + SUM(e.trophies) OVER (PARTITION BY e.player_tag, "
+    "e.legend_day ORDER BY e.battle_type IS 'autofill', e.occurred_at, e.id) AS total "
+    "FROM legend_events e JOIN day_sum_fix f USING (player_tag, legend_day) "
+    "WHERE f.start + f.played + f.cost = f.end",
+    "CREATE UNIQUE INDEX temp.total_fix_key ON total_fix (id)",
+    "UPDATE legend_events SET trophies_after = (SELECT f.total FROM total_fix f "
+    "WHERE f.id = legend_events.id) WHERE id IN (SELECT id FROM total_fix)",
+    # And the player's place in the ranking of a day that ended elsewhere (repos.ranks.follow_day_end).
+    "DELETE FROM day_sum_fix WHERE end = old_end",
+    "UPDATE legend_day_full_ranks SET trophies = (SELECT f.end FROM day_sum_fix f "
+    "WHERE f.player_tag = legend_day_full_ranks.player_tag "
+    "AND f.legend_day = legend_day_full_ranks.legend_day) "
+    "WHERE (player_tag, legend_day) IN (SELECT player_tag, legend_day FROM day_sum_fix)",
+    "UPDATE legend_day_full_ranks SET rank = 1 + (SELECT COUNT(*) FROM legend_day_full_ranks o "
+    "WHERE o.legend_day = legend_day_full_ranks.legend_day AND o.rank > 0 "
+    "AND o.trophies > legend_day_full_ranks.trophies) "
+    "WHERE (player_tag, legend_day) IN (SELECT player_tag, legend_day FROM day_sum_fix)",
+    "DROP TABLE overrun_fix",
+    "DROP TABLE late_fill_fix",
+    "DROP TABLE total_fix",
+    "DROP TABLE week_fix",
+    "DROP TABLE day_sum_fix",
 )
 
 
@@ -227,6 +372,7 @@ class Database:
         return out
 
     async def _run_one_time_fixes(self) -> None:
+        await self.conn.execute("BEGIN IMMEDIATE")  # a second bot starting now waits, and finds them done
         async with self.conn.execute("PRAGMA user_version") as cur:
             done = (await cur.fetchone())[0]
         for sql in ONE_TIME_FIXES[done:]:
@@ -639,10 +785,33 @@ class Database:
             (message_id, guild_id, kind, scope),
         )
 
-    async def delete_live_message(self, guild_id: int, kind: str, scope: str) -> None:
-        await self.execute(
-            "DELETE FROM live_messages WHERE guild_id = ? AND kind = ? AND scope = ?",
-            (guild_id, kind, scope),
+    async def forget_live_message(self, message_id: int) -> None:
+        """Somebody deleted the message: its row has none until another one is posted."""
+        await self.execute("UPDATE live_messages SET message_id = NULL WHERE message_id = ?", (message_id,))
+
+    async def delete_live_message(
+        self, guild_id: int, kind: str, scope: str, channel_id: int | None = None
+    ) -> Row | None:
+        """Returns the row as it was (None: there's none), to delete its message by. All in one step: a
+        message that's posted at this moment is either in that row, or finds none and goes again.
+        ``channel_id``: see ``live_message``."""
+        async with self.batch():
+            row = await self.live_message(guild_id, kind, scope, channel_id)
+            if row is not None:
+                await self.execute(
+                    "DELETE FROM live_messages WHERE guild_id = ? AND kind = ? AND scope = ?",
+                    (guild_id, kind, scope),
+                )
+        return row
+
+    async def live_message(
+        self, guild_id: int, kind: str, scope: str, channel_id: int | None = None
+    ) -> Row | None:
+        """One live message's row; with a ``channel_id`` only if that's where it is."""
+        return await self.fetchone(
+            "SELECT * FROM live_messages WHERE guild_id = ? AND kind = ? AND scope = ? "
+            "AND channel_id = COALESCE(?, channel_id)",
+            (guild_id, kind, scope, channel_id),
         )
 
     async def live_messages(self, kind: str) -> list[Row]:

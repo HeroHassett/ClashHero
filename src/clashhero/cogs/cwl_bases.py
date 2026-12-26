@@ -1,9 +1,10 @@
 """CWL base layouts in the running bot: a round is drafted when its preparation starts, a
 3-starred player's next base is swapped at once, a round's bases are recorded as used when its
-battle day starts, and once a minute drafts go out by themselves and players who haven't pressed
-**Base set ✅** get their one reminder. The work is in ``_cwl_base_rounds``; this cog wires it to
-the collector's events, the minute loop and the persistent buttons (**Base set ✅** and the round
-panel's)."""
+battle day starts, and once a minute changes of the lineup are followed, drafts go out by
+themselves and players who haven't pressed **Base set ✅** get their one reminder. The work is in
+``_cwl_base_rounds``; this cog wires it to the collector's events, the minute loop and the
+persistent buttons (**Base set ✅** and the round panel's, and what answers for the private panels
+from before a restart)."""
 
 from __future__ import annotations
 

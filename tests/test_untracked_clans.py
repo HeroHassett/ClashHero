@@ -2,6 +2,7 @@
 removed, or the few players who were seen moving there. Its pages ask the game. They show what's stored only
 when the game can't be asked, and say so."""
 
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace as NS
 
@@ -18,7 +19,8 @@ SAVED = "2026-11-30T12:00:00+00:00"
 
 
 def saved_from(at: str) -> str:
-    return f"-# Saved data from {ts(at)}; the Clash API couldn't be reached."
+    """The words of /whois."""
+    return f"-# The Clash of Clans API couldn't be reached. Saved data from {ts(at)}."
 
 
 DOWN = [TimeoutError(), coc.Maintenance(NS(status=503, reason="down"), "maintenance")]
@@ -66,7 +68,7 @@ class Game:
         self._ask()
         return NS(name="Far Away", tag=tag, badge=None, members=MEMBERS)
 
-    async def get_raid_log(self, tag, limit):
+    async def get_raid_log(self, tag, limit, **_):
         self._ask()
         weekend = NS(
             start_time=NS(time=datetime(2026, 12, 18, 7, tzinfo=UTC)),
@@ -79,6 +81,7 @@ class Game:
             defensive_reward=100,
             members=[
                 NS(
+                    tag="#P1",
                     name="Alice",
                     attack_count=6,
                     attack_limit=5,
@@ -102,7 +105,7 @@ async def run(db, game: Game, command: str, *options, collector=None):
 
 async def test_the_member_list_comes_from_the_game(db, stored):
     page = await run(db, Game(), "clan_members")
-    assert page.title == "Members (2) · Town Hall" and page.author.name == f"Far Away ({CLAN})"
+    assert page.title == "🏰 Members (2) · Town Hall" and page.author.name == f"Far Away ({CLAN})"
     assert "Alice" in page.description and "Carol" not in page.description
 
 
@@ -125,6 +128,24 @@ async def test_saved_members_are_shown_as_such_when_the_game_cant_be_asked(db, s
         assert "Carol" in page.description or "**1**" in page.description
     heroes = await run(db, Game(down), "clan_members", NS(value="heroes"))
     assert "300  Carol" in heroes.description  # the bot knew more of her than the game tells
+
+
+async def test_saved_members_dont_wait_minutes_for_the_game(db, stored, monkeypatch):
+    class Silent(Game):
+        async def get_clan(self, tag):
+            await asyncio.sleep(180)  # coc.py goes on trying for that long
+
+    monkeypatch.setattr("clashhero.cogs.info.ANSWER_SECONDS", 0.01)
+    for command in ("clan_members", "clan_compo"):
+        page = await asyncio.wait_for(run(db, Silent(), command), 2)
+        assert page.description.startswith(f"{saved_from(SAVED)}\n"), command
+
+
+async def test_a_dash_among_saved_join_dates_is_explained(db, stored):
+    """No server has the clan, so there's no day since when it was tracked."""
+    page = await run(db, Game(TimeoutError()), "clan_members", NS(value="join-date"))
+    note = "-# —: joins are only seen in clans ClashHero tracks. Breaks shorter than a day don't count."
+    assert page.description.endswith(f"     —  Carol\n```\n{note}")
 
 
 async def test_saved_members_are_as_old_as_the_oldest_of_them(db, stored):
@@ -169,7 +190,9 @@ async def test_a_clan_that_is_gone_isnt_shown_from_the_records(db, stored, comma
 
 
 @pytest.mark.parametrize("command", ["clan_members", "clan_compo", "raids"])
-async def test_a_tracked_clans_pages_need_no_request(db, stored, command):
+async def test_a_tracked_clans_pages_need_no_request(db, stored, command, monkeypatch):
+    """Unless a Raid Weekend is on that the clan isn't in: a leader may just have started it."""
+    monkeypatch.setattr("clashhero.cogs.capital.utcnow", lambda: datetime(2026, 12, 2, tzinfo=UTC))
     await db.add_guild_clan(2, CLAN)  # on another server
     game = Game()
     await run(db, game, command)
@@ -179,7 +202,7 @@ async def test_a_tracked_clans_pages_need_no_request(db, stored, command):
 async def test_a_clan_that_was_just_linked_is_read_from_the_game(db):
     """Its members are stored a moment later."""
     await db.add_guild_clan(1, CLAN)
-    assert (await run(db, Game(), "clan_members")).title.startswith("Members (2)")
+    assert (await run(db, Game(), "clan_members")).title.startswith("🏰 Members (2)")
 
 
 VIEWS = {"heroes": "Hero levels", "war-pref": "War preferences", "join-date": "Join dates"}

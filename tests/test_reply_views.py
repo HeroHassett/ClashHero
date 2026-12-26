@@ -262,9 +262,9 @@ async def test_a_private_reply_times_out_before_its_token_runs_out():
 # ------------------------------------------------------------------ persistent buttons on a view that ends
 
 
-def press(client, item, mid):
-    """A click on ``item`` on message ``mid``, as Discord reports it: ``client``'s own view store
-    finds what answers it."""
+def press(client, item, mid, values=()):
+    """A click on ``item`` on message ``mid`` (``values``: what was picked in a menu), as Discord reports
+    it: ``client``'s own view store finds what answers it."""
     client._connection.parse_interaction_create(
         {
             "type": 3,
@@ -273,7 +273,11 @@ def press(client, item, mid):
             "token": "token",
             "version": 1,
             "attachment_size_limit": 0,
-            "data": {"component_type": item.type.value, "custom_id": item.custom_id},
+            "data": {
+                "component_type": item.type.value,
+                "custom_id": item.custom_id,
+                "values": list(values),
+            },
             "message": {
                 "id": str(mid),
                 "type": 0,
@@ -468,19 +472,19 @@ async def test_account_switcher_options_and_private_copies(monkeypatch):
     other = interaction(2, message=shared_message(1))
     view.select._values = ["#P03"]
     await view._on_select(other)
-    assert other.response.edits == [] and other.response.deferred[0]["ephemeral"]
+    assert other.edits == [] and other.response.deferred[0]["ephemeral"]
     assert other.followup.sent[0]["ephemeral"] and other.followup.sent[0]["embed"].title == "#P03"
     mine = interaction(1, message=shared_message(1))
     await view._on_select(mine)
-    assert mine.response.edits[0]["embed"].title == "#P03"
+    assert mine.edits[0]["embed"].title == "#P03"
     assert [o.value for o in view.select.options if o.default] == ["#P03"]  # ticked
 
 
 async def test_legend_view_buttons_answer_others_privately(monkeypatch):
-    async def render(*args, **kwargs):
-        return discord.Embed(title="day"), None
+    async def page(*args, **kwargs):
+        return {"embed": discord.Embed(title="day"), "view": None}
 
-    monkeypatch.setattr(cog, "render_legend_view", render)
+    monkeypatch.setattr(cog, "_view_page", page)
     button = cog.LegendViewButton("season", "#2PQ", "2026-11-30")
     other = interaction(2, message=shared_message(1))
     await button.callback(other)
@@ -563,15 +567,19 @@ def sub(**kw):
 
 
 def test_track_edit_follows_the_add_rules():
-    cog.check_alert_edit(sub(), {"attacks": 0}, 5)
+    def edited(alert, changes):
+        [(_, edit)] = cog.alert_edits([alert], changes, 5)
+        return edit == changes
+
+    assert edited(sub(), {"attacks": 0})
     with pytest.raises(ResolveError, match="at least one"):
-        cog.check_alert_edit(sub(defenses=0), {"attacks": 0}, 5)
-    cog.check_alert_edit(sub(defenses=0, day_end_reminder=1), {"attacks": 0}, 5)  # the reminder is on
+        edited(sub(defenses=0), {"attacks": 0})
+    assert edited(sub(defenses=0, day_end_reminder=1), {"attacks": 0})  # the reminder is on
     with pytest.raises(ResolveError, match="channel alerts"):
-        cog.check_alert_edit(sub(), {"ping_role_id": 9}, 5)  # a DM alert can't ping a role
-    cog.check_alert_edit(sub(channel_id=3), {"ping_role_id": 9}, 5)
+        edited(sub(), {"ping_role_id": 9})  # a DM alert can't ping a role
+    assert edited(sub(channel_id=3), {"ping_role_id": 9})
     with pytest.raises(ResolveError, match="another server"):
-        cog.check_alert_edit(sub(guild_id=None), {"channel_id": 3}, 5)
+        edited(sub(guild_id=None), {"channel_id": 3})
 
 
 def used_in(channel, *, person, bot):
@@ -646,10 +654,10 @@ def test_an_error_repeats_only_the_start_of_a_long_text(read):
     ],
 )
 async def test_not_found_repeats_only_the_start_of_a_long_text(db, find):
-    async def nothing(name):
-        return None
+    async def no_countries(limit=None):
+        return []
 
-    i = interaction(client=NS(db=db, coc=NS(get_location_named=nothing)))
+    i = interaction(client=NS(db=db, coc=NS(search_locations=no_countries)))
     with pytest.raises(ResolveError) as e:
         await find(i)
     assert "xxx…" in str(e.value) and len(str(e.value)) < 200
@@ -662,6 +670,8 @@ async def test_not_found_repeats_only_the_start_of_a_long_text(db, find):
         (setup_cog.Setup.category_set, "category"),
         (Autoroles.leagues, "league"),
         (Autoroles.builder_leagues, "league"),
+        (Autoroles.nickname_config, "family_format"),
+        (Autoroles.nickname_config, "non_family_format"),
     ],
 )
 def test_a_text_the_answer_shows_has_a_limit(command, option):
@@ -705,13 +715,18 @@ def test_autorole_list_shows_every_mapping_within_limits(monkeypatch):
         "allow_not_linked": 0,
         "allow_non_family": 0,
         "only_verified_clan_roles": 0,
+        "nick_enabled": 0,
     }
-    names = {c: f"*Clan* {i}" for i, c in enumerate(clans)}
+    names = {c: f"**Clan {i}**" for i, c in enumerate(clans)}
     embeds = _base.section_embeds("Autoroles", list_sections(maps, names, settings))
     assert all(len(e) <= 6000 and len(e.fields) <= 25 for e in embeds)
     values = "\n".join(f.value for e in embeds for f in e.fields)
-    assert values.count("→ <@&") == len(maps) and "more" not in values
-    assert "**\\*Clan\\* 0**" in values  # clan names escaped
+    assert all(name in values for name in names.values())
+    assert all(
+        f"<:th{t}:1234567890123456789>**{t}** → <@&{900000000000000000 + t}>" in values for t in range(3, 20)
+    )
+    assert all(f"**{league}**" in values for league in LEAGUE_TIERS)
+    assert all(f"**{b:,}–{b + 99:,}**" in values for b in range(5000, 6000, 100))
 
 
 def test_alias_and_category_lists():
@@ -734,14 +749,14 @@ def test_alias_and_category_lists():
 
 def test_reminder_pings_are_plain_text_and_fit():
     pending = [R.Pending("#A", "*_King_*", "0/2"), R.Pending("#B", "@everyone", "0/2")]
-    war = rem.Event("war:1", None, pending, "@here")
-    text = "".join(rem.build_messages("war", "Go!", [("__Clan__", war)], {"#A": 1}))
-    assert "<@1> \\*\\_King\\_\\* (" in text and "**\\_\\_Clan\\_\\_**" in text
+    war = rem.Section("__Clan__", rem.Event("war:1", None, None, "@here"), pending)
+    text = "".join(rem.build_messages("war", "Go!", [war], {"#A": 1}))
+    assert "<@1> \\*\\_King\\_\\*\n" in text and "**\\_\\_Clan\\_\\_**" in text
     assert "@everyone" not in text and "@here" not in text  # a name can't ping anyone
-    long = rem.build_messages("war", "x" * 2500, [("Clan", war)], {})
+    long = rem.build_messages("war", "x" * 2500, [war], {})
     assert all(len(m) <= 2000 for m in long) and len(long) == 2
     many = [R.Pending(f"#P{i}", f"Player number {i:02d}", "0/2") for i in range(200)]
-    crowd = [("Clan", war._replace(pending=many))]
+    crowd = [war._replace(pending=many)]
     pieces = rem.build_messages("war", "Go!", crowd, {f"#P{i}": 1 for i in range(200)})
     assert all(len(m) <= 2000 for m in pieces) and "".join(pieces).count("Player number") == 200
 
@@ -754,6 +769,7 @@ def test_reminder_list_blocks_quote_one_clipped_line():
         "channel_id": 5,
         "clans": "",
         "message": "a\n" + "b" * 200,
+        "exclude_participant_list": 0,
     }
     quote = rem.reminder_block(row).split("\n")[-1]
     assert quote.startswith("> a b") and quote.endswith("…") and len(quote) <= 84

@@ -131,6 +131,19 @@ def legend_day_id(now: datetime | None = None) -> str:
     return legend_day_bounds(now)[0].date().isoformat()
 
 
+# The battle log dates a battle by its end, so one begun just before the reset ends after it. The game
+# then takes a break of some minutes: what ends this soon after the reset is still the ended day's.
+BATTLE_OVERRUN = timedelta(minutes=5)
+
+
+def battle_day_id(ended_at: datetime, *, weekly: bool = False) -> str:
+    """The legend day a battle that ended at ``ended_at`` counts for. ``weekly``: a tournament battle
+    below Legend League I, where only Monday's reset interrupts the battles."""
+    if not weekly or legend_day_bounds(ended_at)[0] == ranked_week(ended_at).start:
+        ended_at -= BATTLE_OVERRUN
+    return legend_day_id(ended_at)
+
+
 def cwl_season_id(now: datetime | None = None) -> str:
     now = now or utcnow()
     return f"{now.year:04d}-{now.month:02d}"
@@ -149,6 +162,21 @@ def cwl_season_key(raw: object) -> str | None:
         except ValueError:
             continue
     return None
+
+
+def cwl_search(now: datetime | None = None) -> Window:
+    """When this month's CWL can have a clan whose opponents the game is still looking for: it can be
+    started from the 1st to the 3rd, 08:00 UTC, and the search takes a while."""
+    now = now or utcnow()
+    start = datetime(now.year, now.month, 1, 8, tzinfo=UTC)
+    return Window(id=cwl_season_id(now), start=start, end=start + timedelta(days=3))
+
+
+def next_cwl(now: datetime | None = None) -> datetime:
+    """From when on the next CWL can be started."""
+    now = now or utcnow()
+    start = cwl_search(now).start
+    return start if now < start else cwl_search(start + timedelta(days=31)).start
 
 
 def raid_weekend(now: datetime | None = None) -> Window:

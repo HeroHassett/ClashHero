@@ -38,6 +38,9 @@ class Reply:
     async def send(self, *args, **kwargs):
         self.sent.append(kwargs)
 
+    async def edit_message(self, **kwargs):
+        self.sent.append(kwargs)
+
 
 class Message:
     def __init__(self, channel, mid):
@@ -119,7 +122,7 @@ async def test_live_rerun_edits_the_same_message_or_removes_the_old_one(db):
     live = Live(bot)
     await live._create(inter, "last_seen", None, None)
     assert len(here.sent) == 1
-    first = await live._row(1, "last_seen", "#C")
+    first = await db.live_message(1, "last_seen", "#C")
     await live._create(inter, "last_seen", None, None)  # again, same channel: edit in place
     assert len(here.sent) == 1 and here.edits[-1][0] == first["message_id"]
     assert "updated" in reply.sent[-1]["embed"].description
@@ -138,9 +141,9 @@ async def test_live_remove_deletes_the_message_and_says_when_nothing_was_running
     with pytest.raises(ResolveError, match="no live"):
         await Live.live_remove.callback(live, inter, kind, None)
     await live._create(inter, "clan_games", None, None)
-    mid = (await live._row(1, "clan_games", "#C"))["message_id"]
+    mid = (await db.live_message(1, "clan_games", "#C"))["message_id"]
     await Live.live_remove.callback(live, inter, kind, None)
-    assert mid in here.deleted and await live._row(1, "clan_games", "#C") is None
+    assert mid in here.deleted and await db.live_message(1, "clan_games", "#C") is None
 
 
 async def test_live_list_pages_instead_of_cutting(db):
@@ -166,14 +169,16 @@ async def test_live_clan_games_cap_clears_when_run_again_without_one(db, monkeyp
     for module in (seasons, L):
         monkeypatch.setattr(module, "utcnow", lambda: datetime(2026, 12, 24, tzinfo=UTC))
     await _live_setup(db)
+    await db.execute("UPDATE guild_clans SET added_at = '2026-12-01 12:00:00'")  # before they began
     here = Channel(10)
     inter, bot, _ = interaction(db, [here], channel=here)
     live = Live(bot)
     await Live.live_games.callback(live, inter, None, None, 12000)
-    assert "cap **12,000** per player" in here.sent[-1]["embeds"][0].description
+    assert "Up to **12,000** points" in here.sent[-1]["embeds"][0].description
     await Live.live_games.callback(live, inter, None, None, None)  # again, without a cap
-    options = json.loads((await live._row(1, "clan_games", "#C"))["options"])
-    assert options["cap"] is None and "cap" not in here.edits[-1][1]["embeds"][0].description
+    options = json.loads((await db.live_message(1, "clan_games", "#C"))["options"])
+    assert options["cap"] is None
+    assert "Up to **10,000** points" in here.edits[-1][1]["embeds"][0].description
     # A cap holds for the Clan Games it was given for only; a board stored without one keeps it.
     now = seasons.clan_games().id
     assert board_cap({"cap": 12000, "games_id": now}, now) == 12000
@@ -181,17 +186,17 @@ async def test_live_clan_games_cap_clears_when_run_again_without_one(db, monkeyp
     assert board_cap({"cap": 12000}, now) == 12000 and board_cap(None, now) is None
 
 
-CAP_NOTE = (
-    f" The cap is for the next Clan Games, which start {ts(datetime(2027, 1, 22, 8, tzinfo=UTC), 'D')}."
-)
+CAP_NOTE = [
+    f"The cap is for the next Clan Games, which start {ts(datetime(2027, 1, 22, 8, tzinfo=UTC), 'D')}."
+]
 
 
 @pytest.mark.parametrize(
     ("now", "cap", "note"),
     [
         (datetime(2027, 1, 2, tzinfo=UTC), 12000, CAP_NOTE),  # December's result is still up
-        (datetime(2027, 1, 2, tzinfo=UTC), None, ""),
-        (datetime(2026, 12, 24, tzinfo=UTC), 12000, ""),
+        (datetime(2027, 1, 2, tzinfo=UTC), None, []),
+        (datetime(2026, 12, 24, tzinfo=UTC), 12000, []),
     ],
 )
 async def test_a_cap_given_between_two_clan_games_says_when_it_counts(db, monkeypatch, now, cap, note):
@@ -203,7 +208,7 @@ async def test_a_cap_given_between_two_clan_games_says_when_it_counts(db, monkey
     here = Channel(10)
     inter, bot, reply = interaction(db, [here], channel=here)
     await Live.live_games.callback(Live(bot), inter, None, None, cap)
-    assert reply.sent[-1]["embed"].description.endswith(f" posted in <#10>.{note}")
+    assert reply.sent[-1]["embed"].description.split("\n")[1:] == note
 
 
 async def test_live_clan_games_uses_the_raised_cap():
@@ -212,10 +217,10 @@ async def test_live_clan_games_uses_the_raised_cap():
         {"player_tag": "#B", "name": "B", "points": 4500},
     ]
     e = L.clan_games_embed("Clan", rows, clan_games_by_id("2026-12"), cap=12000)
-    assert "**16,500** clan points" in e.description and "cap **12,000** per player" in e.description
+    assert "**16,500** clan points" in e.description and "Up to **12,000** points" in e.description
     # Without a cap given it's the usual 10,000, whatever someone's stored total says.
     usual = L.clan_games_embed("Clan", rows, clan_games_by_id("2026-12"))
-    assert "cap" not in usual.description and "**14,500** clan points" in usual.description
+    assert "**14,500** clan points" in usual.description and "Up to **10,000** points" in usual.description
     assert L.games_cap(12000) == 12000 and L.games_cap() == 10000 and L.games_total(rows, 4000) == 8000
 
 
@@ -255,6 +260,8 @@ async def test_base_screenshot_is_stored_and_attached_again(db, monkeypatch):
     assert post["embed"].image.url == "attachment://base.png"
     assert post["file"].filename == "base.png" and post["file"].fp.read() == b"\x89PNG fake"
     await Bases.delete.callback(cog, inter, "Ring")
+    [yes] = [b for b in reply.sent[-1]["view"].children if b.label == "Delete"]
+    await yes.callback(inter)
     assert await db.fetchone("SELECT * FROM base_images") is None
 
 
@@ -319,10 +326,12 @@ async def test_bases_list_pages_and_labels_the_season(db):
     inter, bot, reply = interaction(db)
     await Bases.list_.callback(Bases(bot), inter, None, None, False)
     embeds = [e for msg in reply.sent for e in msg["embeds"]]
-    assert len(embeds) > 1 and sum(e.description.count("\n") + 1 for e in embeds) == 150
+    assert len(embeds) > 1 and sum(e.description.strip().count("\n") for e in embeds) == 150
+    # A page starts with the heading of the bases on it.
+    assert all(e.description.startswith("**Town Hall 17 · 150 not used yet**\n") for e in embeds)
     assert "CWL 20" not in embeds[0].title and embeds[0].title.startswith("War bases · CWL ")
-    assert "Base\\_000" in embeds[0].description  # names are escaped
-    assert sum(e.description.count("[Copy base](https://") for e in embeds) == 150
+    assert "[Base\\_000" in embeds[0].description  # names are escaped
+    assert sum(e.description.count("](https://") for e in embeds) == 150
 
 
 # ------------------------------------------------------------------ S15, S16 /export
@@ -454,9 +463,5 @@ async def test_autoboard_list_pages(db):
     await Autoboards.list_.callback(Autoboards(bot), inter)
     embeds = [e for msg in reply.sent for e in msg["embeds"]]
     assert all(len(e.description) <= 4096 for e in embeds)
-    assert sum(e.description.count("`#") for e in embeds) == 25
-
-
-def test_stats_footer_says_when_players_were_left_out():
-    assert W.stats_footer(None, "last 30 days", 4, None, 57).endswith("top 40 of 57 players")
-    assert "top" not in W.stats_footer(None, "last 30 days", 4, None, 40)
+    assert sum(e.description.count(" **Donations**\n") for e in embeds) == 25
+    assert all(e.description.startswith("`#") for e in embeds)  # no board is cut in two

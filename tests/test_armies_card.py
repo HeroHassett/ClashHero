@@ -4,7 +4,9 @@ import io
 from datetime import UTC, date, datetime
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
+from test_cards import LIME, PINK, hard_to_read, picture, spot
+from test_legend_not_followed import texts  # noqa: F401
 
 from clashhero.services import cards
 from clashhero.services.army import parse_army
@@ -47,7 +49,7 @@ def battle(code=DEFENSE, trophies=-32, **kw) -> cards.ArmyBattle:
     return cards.ArmyBattle(trophies=trophies, **{**base, **kw})
 
 
-def render(battles, *, kind="defense", icons=None, name="Sir Alex", trophies=5421):
+def render(battles, *, kind="defense", icons=None, name="Sir Alex", trophies=5421, **about):
     return cards.render_legend_armies(
         kind=kind,
         player_name=name,
@@ -59,6 +61,7 @@ def render(battles, *, kind="defense", icons=None, name="Sir Alex", trophies=542
         battles=battles,
         icons=icons,
         now=NOW,
+        **about,
     )
 
 
@@ -116,6 +119,26 @@ def test_undecodable_icons_fall_back_to_placeholders():
     assert render(b, icons={"Barbarian": b"not a png"}) == render(b, icons={})
 
 
+def test_the_trophies_and_the_stars_won_are_the_games():
+    """The card drew a flat cup, red or green on the battles, and flat stars."""
+    battles = [battle(army=None, stars=n, trophies=t) for n, t in ((2, -32), (0, 40), (None, -24))]
+    icons = {"res_trophy": picture(PINK), "ui_cwl_star": picture(LIME)}
+    im = open_png(render(battles, icons=icons))
+    header = spot(im, PINK, (0, 0, 1000, cards.ARMY_TOP))
+    assert header[3] - header[1] == pytest.approx(28, abs=1)
+    for i, won in enumerate((2, 0, 0)):
+        top = cards.ARMY_TOP + i * (cards.COMPACT_H + cards.PANEL_GAP)
+        bottom = top + cards.COMPACT_H
+        trophy = spot(im, PINK, (0, top, 1000, bottom))
+        assert trophy[0] > cards.COL_PILL and trophy[3] - trophy[1] == pytest.approx(20, abs=1)
+        for k in range(3):  # each star in a place of its own; the ones not won stay dark
+            left = cards.COL_STARS - (3 - k) * cards.STAR_STEP
+            star = spot(im, LIME, (left + 3, top, left + cards.STAR_STEP, bottom))
+            assert (star is not None) == (k < won), (i, k)
+    broken = dict.fromkeys(icons, b"not a png")
+    assert render(battles, icons=broken) == render(battles)  # drawn, as without them
+
+
 def test_initials():
     assert cards.initials("Super Bowler") == "SB"
     assert cards.initials("Healer") == "He"
@@ -154,7 +177,7 @@ def test_cjk_and_long_opponent_names():
         battle(opponent="ドラゴン使い"),
         battle(opponent="전설의 용사"),
         battle(opponent="Mr. Supercalifragilistic Expialidocious Raider " * 3),
-        battle(opponent="⚡🔥"),  # nothing drawable: shown as "?"
+        battle(opponent="⚡🔥"),  # on a host without a font for them: "Opponent unknown"
         battle(opponent=None),
     ]
     im = open_png(render(b, name="龍の騎士団 with a very long player name indeed"))
@@ -199,6 +222,50 @@ def test_clan_castle_sits_flush_right_next_to_spells():
     assert [t.unit.name for t in cc.tiles] == ["Super Valkyrie", "Super Yeti", "Recall Spell", "Revive Spell"]
 
 
+def test_four_heroes_end_where_the_clan_castle_does():
+    """They ended 64 pixels before it."""
+    [spells, heroes] = cards.army_lines(parse_army("h0p10e32_14-1p16e16_48-2p7e4_19-7p4e57_53i1x64s1x10"))
+    assert [block.style for _, block in heroes] == ["hero"] * 4
+    ends = [x + block.width for x, block in (spells[-1], heroes[-1])]
+    assert ends == [cards.CONTENT_W] * 2
+
+
+@pytest.mark.parametrize(("kinds", "lines"), [(13, 1), (14, 1), (15, 2)])
+def test_a_line_has_room_for_fourteen_kinds_of_troops(kinds, lines):
+    """The last one isn't alone on a line of its own: they move closer together."""
+    drawn = cards.army_lines(parse_army("u" + "-".join(f"1x{i}" for i in range(kinds))))
+    assert len(drawn) == lines and sum(len(line) for line in drawn) == kinds
+    for line in drawn:
+        gaps = [b[0] - a[0] - a[1].width for a, b in zip(line, line[1:], strict=False)]
+        assert min(gaps) >= 5 and line[-1][0] + line[-1][1].width <= cards.CONTENT_W
+
+
+def count_sizes(monkeypatch, draw_card) -> set[float]:
+    """How large a card writes the counts on its icons."""
+    sizes, draw_text = set(), ImageDraw.ImageDraw.text
+
+    def text(self, xy, text, *args, **kw):
+        if text.startswith("×"):
+            sizes.add(kw["font"].size / cards.SCALE)
+        return draw_text(self, xy, text, *args, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(ImageDraw.ImageDraw, "text", text)
+        draw_card()
+    return sizes
+
+
+def test_the_counts_on_the_icons_are_large(monkeypatch):
+    """They were 13 pixels high, 4 on a phone."""
+    assert count_sizes(monkeypatch, lambda: render([battle()])) == {15}
+
+
+def test_the_small_text_can_be_read(monkeypatch):
+    kinds = [battle(), battle(army=None), battle(army=None, stars=None), battle(autofill=True)]
+    more = [battle(army=None)] * cards.MAX_CARD_BATTLES  # it says that they aren't all there
+    assert hard_to_read(monkeypatch, lambda: render(more + kinds)) == ""
+
+
 def test_only_the_latest_battles_are_drawn():
     many = [battle(trophies=-i) for i in range(cards.MAX_CARD_BATTLES + 3)]
     shown = many[-cards.MAX_CARD_BATTLES :]
@@ -207,14 +274,29 @@ def test_only_the_latest_battles_are_drawn():
 
 def test_small_helpers():
     assert cards._signed(-32) == "−32" and cards._signed(12) == "+12" and cards._signed(0) == "0"
-    assert cards._day_label("2026-11-07") == "Sat 7 Nov 2026"
-    assert cards._day_label(date(2026, 1, 5)) == "Mon 5 Jan 2026"
+    assert cards._day_label("2026-11-07") == "Sat, Nov 7, 2026"
+    assert cards._day_label(date(2026, 1, 5)) == "Mon, Jan 5, 2026"
     assert cards._day_label("soon") == "soon"
     assert cards._ago("2026-11-07T11:52:00+00:00", NOW) == "16h 38m ago"
     assert cards._ago(datetime(2026, 11, 8, 4, 0), NOW) == "30m ago"  # naive means UTC
     assert cards._ago("2026-11-05T00:00:00+00:00", NOW) == "3d 4h ago"
     assert cards._ago("2026-11-08T04:30:30+00:00", NOW) == "just now"
     assert cards._ago(None, NOW) is None and cards._ago("bad", NOW) is None
+
+
+@pytest.mark.parametrize(
+    ("about", "head", "when"),
+    [
+        ({}, "LEGEND DAY · SAT, NOV 7, 2026", "18h 30m ago"),
+        ({"today": False}, "LEGEND DAY · SAT, NOV 7, 2026", "10:00 UTC"),
+        ({"period": "Week of Nov 2 – Nov 9"}, "WEEK OF NOV 2 – NOV 9", "Sat 10:00 UTC"),
+    ],
+)
+def test_when_the_battles_were(texts, about, head, when):  # noqa: F811
+    """One without a time, or with one nobody can read, doesn't cost the picture."""
+    render([battle(), battle(occurred_at=None), battle(occurred_at="soon")], **about)
+    assert "".join(texts).count(head) == 1
+    assert [t for t in texts if "ago" in t or "UTC" in t] == [when]
 
 
 def tall_avatar(size=(110, 160), clear_top=12) -> bytes:

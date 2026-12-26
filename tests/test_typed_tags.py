@@ -12,7 +12,7 @@ from clashhero.repos.push_text import read_players
 from clashhero.repos.rosters import parse_tags
 from clashhero.utils import resolve
 from clashhero.utils.fmt import clan_link, player_link
-from clashhero.utils.resolve import ResolveError, parse_tag, resolve_clan, resolve_player
+from clashhero.utils.resolve import ResolveError, parse_tag, resolve_clan, resolve_clans, resolve_player
 
 CLAN, PLAYER = "#2PP0JCCL", "#9LL8QQ2"  # Night Owls and Alice
 NOBODY = "#2PP0JCC8"
@@ -104,6 +104,12 @@ async def test_a_tag_nobody_has_says_what_was_looked_for():
     assert await answer(not_found(), player=NOBODY) == text.format("player")
 
 
+async def test_with_a_clan_and_a_player_typed_it_is_the_player_that_was_looked_for():
+    """/war remaining: a player is looked up wherever they are, so the clan isn't what's wrong."""
+    text = "No player has that tag in Clash of Clans. Check it for typos."
+    assert await answer(not_found(), clan=CLAN, player=NOBODY) == text
+
+
 async def test_the_other_kind_is_only_asked_for_once_and_only_after_an_error():
     game = Game()
     await answer(not_found(), game, clan=PLAYER)
@@ -160,6 +166,16 @@ async def test_setup_clan_asks_for_a_clans_tag(db):
     for typed, said in (("Night Owls", "isn't a clan tag"), (player_link(PLAYER), "a player, not a clan")):
         with pytest.raises(ResolveError, match=said):
             await cog.setup_clan.callback(cog, Asked(), typed)
+
+
+async def test_a_clan_typed_twice_counts_once(db):
+    """By its tag, its alias and once more by its tag: the others keep the order they were typed in."""
+    asked = Asked()
+    asked.client.db = db
+    for tag, alias in ((CLAN, "owls"), (NOBODY, "foxes")):
+        await db.add_guild_clan(5, tag)
+        await db.set_clan_alias(5, tag, alias)
+    assert await resolve_clans(asked, f"foxes {CLAN}, owls {NOBODY} {CLAN}") == [NOBODY, CLAN]
 
 
 # ------------------------------------------------------------------ the game's own links

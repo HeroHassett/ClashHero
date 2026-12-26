@@ -17,7 +17,7 @@ import coc
 import discord
 from discord import app_commands
 
-from clashhero.utils.fmt import clip, typed_text
+from clashhero.utils.fmt import clip, name_and_tag, shown_name, typed_text
 from clashhero.utils.tags import is_valid_tag, linked_tag, normalize_tag
 
 PLAYER_CLAN_TIMEOUT = 2.0  # a command must answer within 3 seconds
@@ -58,6 +58,9 @@ def parse_tag(raw: str, kind: str = "player") -> str:
     return tag
 
 
+# To whoever asks for something of the server's clans before one is linked. Not everybody may link one.
+NO_CLANS = "No clans are linked to this server yet. A manager can link one with `/setup clan`."
+
 CLEAR_WORDS = frozenset({"none", "clear", "off", "-"})  # typed to take an option's value away again
 _COLOR = re.compile(r"(?:#|0x)?([0-9a-f]{6})", re.IGNORECASE)
 
@@ -81,6 +84,12 @@ def parse_color(raw: str | None, otherwise: str) -> int | None:
 
 _MENTION = re.compile(r"<@!?(\d{1,21})>")
 MAX_NAME_MATCHES = 5  # players listed when a name matches several
+
+
+def mentioned_user(raw: str) -> int | None:
+    """The Discord user an @mention typed as a player is about, or None: it's something else."""
+    mention = _MENTION.fullmatch(raw.strip())
+    return int(mention[1]) if mention else None
 
 
 def like_pattern(text: str) -> str:
@@ -117,11 +126,14 @@ async def resolve_clan(
         tag = await db.get_channel_clan(interaction.channel_id)
         if tag:
             return tag
-    clans = await db.get_guild_clans(gid) if gid is not None else []
+    if gid is None:
+        raise ResolveError("Pick a clan: type its tag in the `clan` option.")
+    clans = await db.get_guild_clans(gid)
+    if not clans:
+        raise ResolveError(NO_CLANS)
     if len(clans) == 1:
         return clans[0]
-    error = PickClan if clans else ResolveError
-    raise error("Pick a clan (tag or alias). Tip: `/setup clan` can set a channel default.")
+    raise PickClan("Pick a clan (tag or alias). Tip: `/setup clan` can set a channel default.")
 
 
 async def resolve_clan_for(
@@ -174,14 +186,14 @@ async def _player_clan(client: Any, player_tag: str) -> str | None:
 
 
 async def resolve_clans(interaction: discord.Interaction, raw: str | None) -> list[str]:
-    """Space/comma separated tags or aliases; empty means every clan in the server."""
+    """Space/comma separated tags or aliases, each clan once; empty means every clan in the server."""
     if not raw:
         clans = await interaction.client.db.get_guild_clans(interaction.guild_id)
         if not clans:
-            raise ResolveError("No clans are linked to this server yet. Use `/setup clan`.")
+            raise ResolveError(NO_CLANS)
         return clans
     parts = [p for p in raw.replace(",", " ").split() if p]
-    return [await resolve_clan(interaction, p) for p in parts]
+    return list(dict.fromkeys([await resolve_clan(interaction, p) for p in parts]))
 
 
 def no_accounts(interaction: discord.Interaction, user_id: int, yours: str, theirs: str = "") -> str:
@@ -270,8 +282,8 @@ async def resolve_player(
     else:  # a name first: "Lucy" or "Guy" are also valid tags
         tag = await _tag_for_name(interaction, raw, user.id if user else None, own_first)
     if user is not None and tag not in await interaction.client.db.get_linked_tags(user.id):
-        raise ResolveError(
-            f"`{tag}` isn't linked to {user.mention}. Give a player or a user, not both "
+        raise ResolveError(  # while Discord asks for suggestions, only the user's id is known
+            f"`{tag}` isn't linked to <@{user.id}>. Give a player or a user, not both "
             "(the user shows their default account)."
         )
     return tag
@@ -294,12 +306,18 @@ async def resolve_user_tags(interaction: discord.Interaction, user: discord.abc.
 # ------------------------------------------------------------------ autocomplete
 
 
+def _clan_label(row: Any) -> str:
+    """``Alpha (#2PP0) [AH1]``: a clan of the server in a list of suggestions, with its alias."""
+    who = name_and_tag(row["name"], row["clan_tag"], escape=False)
+    return f"{who} [{row['alias']}]" if row["alias"] else who
+
+
 async def clan_autocomplete(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
     rows = await interaction.client.db.get_guild_clan_rows(interaction.guild_id)
     cur = current.lower()
     out = []
     for r in rows:
-        label = f"{r['name'] or r['clan_tag']} ({r['clan_tag']})" + (f" [{r['alias']}]" if r["alias"] else "")
+        label = _clan_label(r)
         if cur in label.lower():
             out.append(app_commands.Choice(name=label[:100], value=r["alias"] or r["clan_tag"]))
     return out[:25]
@@ -321,7 +339,7 @@ async def clans_autocomplete(
         key = r["alias"] or r["clan_tag"]
         if key.lower() in used or r["clan_tag"].lower() in used:
             continue
-        label = f"{r['name'] or r['clan_tag']} ({r['clan_tag']})" + (f" [{r['alias']}]" if r["alias"] else "")
+        label = _clan_label(r)
         if typed.lower() in label.lower():
             value = f"{prefix} {key}" if prefix else key
             name = f"{prefix} + {label}" if prefix else label
@@ -331,10 +349,11 @@ async def clans_autocomplete(
 
 def player_choice_label(name: str | None, town_hall: int | None, tag: str) -> str:
     """``Name (TH18, #TAG)`` for an autocomplete choice (``Name (#TAG)`` when the Town Hall isn't
-    known, the tag alone without a name), at most 100 characters."""
+    known, the tag alone without a name to show), at most 100 characters."""
     facts = f"TH{town_hall}, {tag}" if town_hall else tag
     suffix = f" ({facts})"
-    return f"{clip(name, 100 - len(suffix))}{suffix}" if name else tag
+    shown = shown_name(name, "")
+    return f"{clip(shown, 100 - len(suffix))}{suffix}" if shown else tag
 
 
 def _choices_from(rows: Any, typed: str, seen: set[str]) -> list[app_commands.Choice[str]]:

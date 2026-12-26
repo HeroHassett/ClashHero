@@ -4,18 +4,27 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from functools import cache
+from typing import Any
 
 from clashhero.db.database import Database, Row
+from clashhero.repos.autoboards import from_iso
 from clashhero.repos.war import ALL_ATTACKS_SEEN, ATTACKS_PER_SQL, COMPETITIVE, type_clause
 from clashhero.utils.ranked import trophy_order
-from clashhero.utils.seasons import in_ranked_week, season_by_id
+from clashhero.utils.seasons import in_ranked_week, season_by_id, utcnow
 
 
-def _in(values: Sequence[str]) -> str:
+def _in(values: Collection[str]) -> str:
     return ",".join("?" * len(values)) or "NULL"
+
+
+def _asked(clan_tags: Sequence[str]) -> str:
+    """SQL: the clans as a table ``asked``. A query that starts from it has a row for each of them, also
+    for one without any numbers."""
+    each = "VALUES " + ", ".join(["(?)"] * len(clan_tags)) if clan_tags else "SELECT NULL WHERE 0"
+    return f"WITH asked(clan_tag) AS (SELECT DISTINCT * FROM ({each})) "
 
 
 def _iso(dt: datetime) -> str:
@@ -23,6 +32,30 @@ def _iso(dt: datetime) -> str:
 
 
 # ------------------------------------------------------------------ members
+
+
+async def clan_names(db: Database, clan_tags: Collection[str]) -> dict[str, str]:
+    """The names of those of these clans that the bot has one for."""
+    rows = await db.fetchall(
+        f"SELECT clan_tag, name FROM clans WHERE clan_tag IN ({_in(clan_tags)})", tuple(clan_tags)
+    )
+    return {r["clan_tag"]: r["name"] for r in rows}
+
+
+async def members_now(db: Database, clan_tags: Collection[str]) -> dict[str, str]:
+    """Everybody who is in one of these clans, with the clan."""
+    rows = await db.fetchall(
+        f"SELECT player_tag, clan_tag FROM players WHERE clan_tag IN ({_in(clan_tags)})", tuple(clan_tags)
+    )
+    return {r["player_tag"]: r["clan_tag"] for r in rows}
+
+
+async def with_gone(
+    db: Database, clan_tags: Collection[str], players: Iterable[Row | Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """The players of a list, each also with ``gone``: whether they're in none of these clans any more."""
+    here = await members_now(db, clan_tags)
+    return [{**dict(p), "gone": p["player_tag"] not in here} for p in players]
 
 
 def in_clan_at(clan: str, at: str) -> str:
@@ -35,24 +68,77 @@ def in_clan_at(clan: str, at: str) -> str:
     )
 
 
-async def join_dates(db: Database, clan_tag: str) -> dict[str, str]:
-    """Most recent observed join time per player for a clan."""
-    rows = await db.fetchall(
-        "SELECT player_tag, MAX(occurred_at) AS joined FROM clan_membership_events "
-        "WHERE clan_tag = ? AND kind = 'join' GROUP BY player_tag",
-        (clan_tag,),
+def seen_in_clan(clan: str, since: str) -> str:
+    """SQL: the tags of who is in a clan or has come or gone since some time. Nobody else can have been in it
+    then, and :func:`in_clan_at` for every player the bot knows would hold up all other queries."""
+    return (
+        f"SELECT player_tag FROM players WHERE clan_tag = {clan} UNION SELECT player_tag "
+        f"FROM clan_membership_events WHERE clan_tag = {clan} AND occurred_at > {since}"
     )
-    return {r["player_tag"]: r["joined"] for r in rows}
+
+
+SHORT_BREAK = timedelta(days=1)  # away for less, somebody hasn't left their clan and joined it anew
+
+
+def stay_since(moves: Sequence[Row]) -> str | None:
+    """Since when a player is in a clan, by their joins and leaves there in order: whoever was only gone
+    for a :data:`SHORT_BREAK` stayed. None: not known, they were there before the first of them."""
+    since = left = None
+    for i, m in enumerate(moves):
+        if m["kind"] == "leave":
+            left = m["occurred_at"]
+            continue
+        if i == 0 or (left and from_iso(m["occurred_at"]) - from_iso(left) >= SHORT_BREAK):
+            since = m["occurred_at"]
+        left = None
+    return None if left else since  # gone at last: the bot didn't see them come back
+
+
+async def join_dates(db: Database, clan_tag: str) -> dict[str, str]:
+    """Since when each player is in a clan (:func:`stay_since`), of those for whom it's known."""
+    moves = defaultdict(list)
+    for r in await db.fetchall(
+        "SELECT player_tag, kind, occurred_at FROM clan_membership_events WHERE clan_tag = ? "
+        "ORDER BY occurred_at, id",
+        (clan_tag,),
+    ):
+        moves[r["player_tag"]].append(r)
+    return {tag: since for tag, theirs in moves.items() if (since := stay_since(theirs))}
+
+
+# How long after somebody joined their next clan the bot may see that they left the last one.
+LEAVE_SEEN_WITHIN = timedelta(minutes=10)
+
+
+def _as_it_happened(events: Sequence[Row]) -> list[Row]:
+    """A player's joins and leaves in their order (``events``: the order they were seen in). The clans are
+    read one after the other, so the join of a move can be seen before the leave. Nobody is in two clans:
+    a leave that comes right after a join to another clan was before it."""
+    done: list[Row] = []
+    for e in events:
+        place = len(done)
+        if e["kind"] == "leave":
+            earliest = from_iso(e["occurred_at"]) - LEAVE_SEEN_WITHIN
+            while (
+                place
+                and (last := done[place - 1])["kind"] == "join"
+                and last["clan_tag"] != e["clan_tag"]
+                and from_iso(last["occurred_at"]) >= earliest
+            ):
+                place -= 1
+        done.insert(place, e)
+    return done
 
 
 async def membership_history(db: Database, player_tag: str) -> list[Row]:
     """All of a player's joins and leaves, newest first."""
-    return await db.fetchall(
+    events = await db.fetchall(
         "SELECT e.*, c.name AS clan_name FROM clan_membership_events e "
         "LEFT JOIN clans c ON c.clan_tag = e.clan_tag WHERE e.player_tag = ? "
-        "ORDER BY e.occurred_at DESC",
+        "ORDER BY e.occurred_at, e.id",
         (player_tag,),
     )
+    return _as_it_happened(events)[::-1]
 
 
 async def lastseen_rows(db: Database, clan_tag: str, now: datetime) -> list[Row]:
@@ -68,27 +154,43 @@ async def lastseen_rows(db: Database, clan_tag: str, now: datetime) -> list[Row]
     )
 
 
-async def activity_hours(db: Database, clan_tags: Sequence[str], since: datetime) -> list[tuple[str, int]]:
-    """(hour bucket "YYYY-MM-DDTHH", total count) for players currently in ``clan_tags``."""
+async def activity_week(db: Database, clan_tags: Sequence[str], now: datetime) -> list[tuple[str, int]]:
+    """(hour "YYYY-MM-DDTHH", total count) of the last seven days, for players currently in ``clan_tags``.
+    Without the running hour: it would be the only one that counts on eight days, or on less than seven.
+    A clan that was only just added has nothing else yet, so there it's shown."""
+    this_hour = now.strftime("%Y-%m-%dT%H")
     rows = await db.fetchall(
-        f"SELECT a.hour, SUM(a.count) AS n FROM activity a "
-        f"JOIN players p ON p.player_tag = a.player_tag "
-        f"WHERE p.clan_tag IN ({_in(clan_tags)}) AND a.hour >= ? GROUP BY a.hour",
-        (*clan_tags, since.strftime("%Y-%m-%dT%H")),
+        "SELECT a.hour, SUM(a.count) AS n FROM activity a JOIN players p ON p.player_tag = a.player_tag "
+        f"WHERE p.clan_tag IN ({_in(clan_tags)}) AND a.hour >= ? GROUP BY a.hour ORDER BY a.hour",
+        (*clan_tags, (now - timedelta(days=7)).strftime("%Y-%m-%dT%H")),
     )
-    return [(r["hour"], r["n"]) for r in rows]
+    week = [(r["hour"], r["n"]) for r in rows]
+    return [(hour, n) for hour, n in week if hour < this_hour] or week
 
 
 # ------------------------------------------------------------------ season stats
 
 
-async def clan_donations(db: Database, clan_tag: str, season_id: str) -> list[Row]:
+async def clan_donations(db: Database, clan_tag: str, season_id: str, at: datetime) -> list[Row]:
+    """A season's donations in a clan, most first: of everybody who was a member then (``here``), also
+    without any, and of who else gave or took some there."""
+    # Who can be on it: whoever was a member then is one now, or has come or gone since. To work out
+    # ``here`` for every player the bot knows would hold up all other queries.
+    candidates = (
+        "SELECT player_tag FROM season_stats WHERE season_id = ? AND clan_tag = ? "
+        "UNION SELECT player_tag FROM players WHERE clan_tag = ? "
+        "UNION SELECT player_tag FROM clan_membership_events WHERE clan_tag = ? AND occurred_at > ?"
+    )
+    then = _iso(at)
     return await db.fetchall(
-        "SELECT s.player_tag, COALESCE(p.name, s.player_tag) AS name, s.donations, s.received "
-        "FROM season_stats s LEFT JOIN players p ON p.player_tag = s.player_tag "
-        "WHERE s.season_id = ? AND s.clan_tag = ? AND (s.donations > 0 OR s.received > 0) "
-        "ORDER BY s.donations DESC, s.received ASC",
-        (season_id, clan_tag),
+        "SELECT * FROM (SELECT c.player_tag, COALESCE(p.name, c.player_tag) AS name, "
+        "COALESCE(s.donations, 0) AS donations, COALESCE(s.received, 0) AS received, "
+        f"{in_clan_at('?', '?')} AS here FROM ({candidates}) c "
+        "LEFT JOIN players p ON p.player_tag = c.player_tag LEFT JOIN season_stats s "
+        "ON s.player_tag = c.player_tag AND s.season_id = ? AND s.clan_tag = ?) "
+        "WHERE here OR donations > 0 OR received > 0 "
+        "ORDER BY donations DESC, received, name COLLATE NOCASE",
+        (clan_tag, then, clan_tag, season_id, *[clan_tag] * 3, then, season_id, clan_tag),
     )
 
 
@@ -181,12 +283,13 @@ async def player_season_wins(db: Database, player_tag: str, season_id: str) -> t
 
 
 async def season_totals_by_clan(db: Database, clan_tags: Sequence[str], season_id: str) -> list[Row]:
+    """Each clan's totals of a season (None where nothing is recorded)."""
     return await db.fetchall(
-        f"SELECT clan_tag, SUM(donations) AS donations, SUM(received) AS received, "
-        f"SUM(capital_gold) AS capital_gold, SUM(activity) AS activity "
-        f"FROM season_stats WHERE season_id = ? AND clan_tag IN ({_in(clan_tags)}) "
-        f"GROUP BY clan_tag ORDER BY donations DESC",
-        (season_id, *clan_tags),
+        f"{_asked(clan_tags)}SELECT a.clan_tag, SUM(s.donations) AS donations, SUM(s.received) AS received, "
+        "SUM(s.capital_gold) AS capital_gold, SUM(s.activity) AS activity "
+        "FROM asked a LEFT JOIN season_stats s ON s.clan_tag = a.clan_tag AND s.season_id = ? "
+        "GROUP BY a.clan_tag ORDER BY donations DESC",
+        (*clan_tags, season_id),
     )
 
 
@@ -228,25 +331,34 @@ async def top_attackers(db: Database, clan_tags: Sequence[str], season_id: str, 
     won: Counter[tuple[str, str]] = Counter()
     for r in await season_stats_rows(db, clan_tags, season_id):
         won[r["player_tag"], r["name"]] += r["attack_wins"] or 0
-    return [{"name": name, "value": wins} for (_, name), wins in won.most_common(limit) if wins]
+    best = won.most_common(limit)
+    return [{"player_tag": tag, "name": name, "value": wins} for (tag, name), wins in best if wins]
 
 
-# Players and one legend day of theirs, and their trophies at its end: the current ones for who hasn't
-# that day stored, and for everyone when no day is given (NULL).
-_ON_DAY = "players p LEFT JOIN legend_days d ON d.player_tag = p.player_tag AND d.legend_day = ?"
-_TROPHIES = "COALESCE(d.end_trophies, p.trophies)"
+# One legend day (none: NULL) of the players ``p``.
+_ON_DAY = "LEFT JOIN legend_days d ON d.player_tag = p.player_tag AND d.legend_day = ?"
+
+
+def _trophies(legend_day: str | None) -> str:
+    """SQL: the trophies of the player ``p`` now, or at the end of ``legend_day`` (``_ON_DAY``). Days are only
+    stored from Dragon League 28 up. For the others the trophies they have now stand in, but not for a day
+    before this week: the reset on Monday set them back, so theirs are unknown (NULL)."""
+    if legend_day is None or in_ranked_week(legend_day):
+        return "COALESCE(d.end_trophies, p.trophies)"
+    return "d.end_trophies"
 
 
 async def clan_trophy_summary(
     db: Database, clan_tags: Sequence[str], legend_day: str | None = None
 ) -> list[Row]:
-    """Each clan's trophies, now or at the end of ``legend_day``."""
+    """Each clan's trophies, now or at the end of ``legend_day``, and of how many members they're known."""
+    trophies = _trophies(legend_day)
     return await db.fetchall(
-        f"SELECT p.clan_tag, c.name, COUNT(*) AS members, SUM({_TROPHIES}) AS total, "
-        f"AVG({_TROPHIES}) AS average, MAX({_TROPHIES}) AS best "
-        f"FROM {_ON_DAY} LEFT JOIN clans c ON c.clan_tag = p.clan_tag "
-        f"WHERE p.clan_tag IN ({_in(clan_tags)}) GROUP BY p.clan_tag ORDER BY total DESC",
-        (legend_day, *clan_tags),
+        f"{_asked(clan_tags)}SELECT a.clan_tag, c.name, COUNT({trophies}) AS members, "
+        f"SUM({trophies}) AS total, AVG({trophies}) AS average, MAX({trophies}) AS best "
+        f"FROM asked a LEFT JOIN players p ON p.clan_tag = a.clan_tag {_ON_DAY} "
+        "LEFT JOIN clans c ON c.clan_tag = a.clan_tag GROUP BY a.clan_tag ORDER BY total DESC",
+        (*clan_tags, legend_day),
     )
 
 
@@ -255,10 +367,11 @@ async def top_trophy_players(
 ) -> list[Row]:
     """The best players, by league and then trophies: now, or at the end of ``legend_day``. In an earlier
     week than this one no league is known, so it's by trophies alone."""
+    trophies = _trophies(legend_day)
     league = "p.league" if legend_day is None or in_ranked_week(legend_day) else "NULL"
     rows = await db.fetchall(
-        f"SELECT p.player_tag, p.name, p.town_hall, {league} AS league, {_TROPHIES} AS trophies, p.clan_tag "
-        f"FROM {_ON_DAY} WHERE p.clan_tag IN ({_in(clan_tags)})",
+        f"SELECT p.player_tag, p.name, p.town_hall, {league} AS league, {trophies} AS trophies, p.clan_tag "
+        f"FROM players p {_ON_DAY} WHERE p.clan_tag IN ({_in(clan_tags)}) AND {trophies} IS NOT NULL",
         (legend_day, *clan_tags),
     )
     return sorted(rows, key=lambda r: trophy_order(r["league"], r["trophies"]))[:limit]
@@ -268,13 +381,15 @@ async def top_trophy_players(
 
 
 async def current_wars(db: Database, clan_tags: Sequence[str]) -> list[Row]:
-    """The latest war per clan that isn't over."""
+    """The war each clan is in: the one being fought, else the latest that isn't over. (The first CWL round
+    can be in preparation while a regular war is still fought.)"""
     return await db.fetchall(
         f"SELECT w.*, c.name AS clan_name FROM wars w LEFT JOIN clans c ON c.clan_tag = w.clan_tag "
         f"WHERE w.clan_tag IN ({_in(clan_tags)}) AND w.state != 'warEnded' AND w.id = "
         f"(SELECT id FROM wars w2 WHERE w2.clan_tag = w.clan_tag "
-        f"ORDER BY w2.preparation_start DESC LIMIT 1)",
-        tuple(clan_tags),
+        f"ORDER BY CASE WHEN w2.state = 'inWar' AND w2.end_time > ? THEN 0 ELSE 1 END, "
+        f"w2.preparation_start DESC LIMIT 1)",
+        (*clan_tags, _iso(utcnow())),
     )
 
 
@@ -283,16 +398,17 @@ async def war_results(
 ) -> list[Row]:
     """Win/lose/tie counts per clan for wars that started in the window (``war_type`` None: every
     type). Wars with no known result (the bot missed the end and the war log didn't have it) aren't
-    counted."""
+    counted. A clan without a war has a row of zeros, after the others."""
     kind, kind_args = type_clause(war_type)
     return await db.fetchall(
-        f"SELECT w.clan_tag, c.name AS clan_name, "
-        f"SUM(w.result = 'win') AS wins, SUM(w.result = 'lose') AS losses, "
-        f"SUM(w.result = 'tie') AS ties, COUNT(*) AS total "
-        f"FROM wars w LEFT JOIN clans c ON c.clan_tag = w.clan_tag "
-        f"WHERE w.state = 'warEnded' AND w.result IS NOT NULL AND w.clan_tag IN ({_in(clan_tags)}) "
+        f"{_asked(clan_tags)}SELECT a.clan_tag, c.name AS clan_name, "
+        "COUNT(CASE w.result WHEN 'win' THEN 1 END) AS wins, "
+        "COUNT(CASE w.result WHEN 'lose' THEN 1 END) AS losses, "
+        "COUNT(CASE w.result WHEN 'tie' THEN 1 END) AS ties, COUNT(w.result) AS total "
+        "FROM asked a LEFT JOIN clans c ON c.clan_tag = a.clan_tag "
+        "LEFT JOIN wars w ON w.clan_tag = a.clan_tag AND w.state = 'warEnded' "
         f"AND w.preparation_start >= ? AND w.preparation_start < ?{kind} "
-        f"GROUP BY w.clan_tag ORDER BY wins DESC",
+        "GROUP BY a.clan_tag ORDER BY wins DESC, total DESC",
         (*clan_tags, _iso(start), _iso(end), *kind_args),
     )
 
@@ -329,6 +445,28 @@ async def finished_wars(
         (*clan_tags, _iso(start), _iso(end), *kind_args),
     )
     return row["ended"], row["seen"]
+
+
+async def open_wars(
+    db: Database, clan_tags: Sequence[str], start: datetime, end: datetime, *, war_type: str | None = None
+) -> int:
+    """How many wars that started in the window aren't over yet."""
+    kind, kind_args = type_clause(war_type)
+    return await db.fetchval(
+        f"SELECT COUNT(*) FROM wars w WHERE w.state != 'warEnded' AND w.clan_tag IN ({_in(clan_tags)}) "
+        f"AND w.preparation_start >= ? AND w.preparation_start < ?{kind}",
+        (*clan_tags, _iso(start), _iso(end), *kind_args),
+        0,
+    )
+
+
+async def recent_wars(db: Database, clan_tags: Sequence[str], until: datetime, limit: int) -> list[Row]:
+    """The wars that ended last, the latest first, of those that started before ``until``."""
+    return await db.fetchall(
+        f"SELECT * FROM wars WHERE state = 'warEnded' AND clan_tag IN ({_in(clan_tags)}) "
+        "AND preparation_start < ? ORDER BY end_time DESC, preparation_start DESC LIMIT ?",
+        (*clan_tags, _iso(until), limit),
+    )
 
 
 async def wars_rows(db: Database, clan_tags: Sequence[str], start: datetime, end: datetime) -> list[Row]:
@@ -385,9 +523,9 @@ async def war_star_leaders(
 # ------------------------------------------------------------------ capital & clan games
 
 
-async def latest_raids(db: Database, clan_tags: Sequence[str]) -> list[Row]:
-    """The newest raid weekend any of these clans has, with member totals: a row for each clan that has
-    raided in it."""
+async def latest_raids(db: Database, clan_tags: Sequence[str], before: bool = False) -> list[Row]:
+    """The newest raid weekend any of these clans has (or the one ``before``), with member totals: a row for
+    each clan that has raided in it."""
     return await db.fetchall(
         f"SELECT r.*, c.name AS clan_name, "
         f"(SELECT COUNT(*) FROM raid_members m WHERE m.clan_tag = r.clan_tag "
@@ -396,9 +534,10 @@ async def latest_raids(db: Database, clan_tags: Sequence[str]) -> list[Row]:
         f"AND m.start_time = r.start_time) AS member_attacks "
         f"FROM raid_seasons r LEFT JOIN clans c ON c.clan_tag = r.clan_tag "
         f"WHERE r.clan_tag IN ({_in(clan_tags)}) AND r.start_time = "
-        f"(SELECT MAX(start_time) FROM raid_seasons WHERE clan_tag IN ({_in(clan_tags)})) "
+        f"(SELECT DISTINCT start_time FROM raid_seasons WHERE clan_tag IN ({_in(clan_tags)}) "
+        f"ORDER BY start_time DESC LIMIT 1 OFFSET ?) "
         f"ORDER BY r.total_loot DESC",
-        (*clan_tags, *clan_tags),
+        (*clan_tags, *clan_tags, int(before)),
     )
 
 

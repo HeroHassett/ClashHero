@@ -24,17 +24,21 @@ import re
 import threading
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import lru_cache
+from itertools import dropwhile, groupby, zip_longest
+from operator import itemgetter
 from pathlib import Path
 from urllib.parse import urlparse
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps, features
 
 from clashhero.services.army import Army, ArmyUsage, HeroLoadout, HeroUsage, Unit
-from clashhero.services.icons import font_dir
+from clashhero.services.emojis import league_key
+from clashhero.services.icons import STAR_ICON, TROPHY_ICON, font_dir
+from clashhero.utils.fmt import defense_change, shown_name, signed
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +47,7 @@ FONTS = ASSETS / "fonts"
 LOGO_PATH = ASSETS / "logo-256.jpg"
 
 RGB = tuple[int, int, int]
+Box = tuple[float, float, float, float]  # left, top, right, bottom
 
 # Palette: docs/assets/css/style.css and utils/style.py.
 BG: RGB = (11, 11, 14)
@@ -51,7 +56,7 @@ SURFACE_2: RGB = (28, 28, 37)
 BORDER: RGB = (42, 42, 53)
 TEXT: RGB = (239, 233, 223)
 MUTED: RGB = (170, 162, 152)
-DIM: RGB = (118, 112, 104)
+DIM: RGB = (118, 112, 104)  # labels in a header, separators and dashes: too dark for other small text
 CRIMSON: RGB = (201, 38, 43)
 EMBER: RGB = (224, 83, 47)
 GOLD: RGB = (229, 172, 82)
@@ -64,7 +69,8 @@ SAME: RGB = (102, 97, 91)
 BRAND_GRADIENT = ((0.0, CRIMSON), (0.45, EMBER), (1.0, GOLD))
 TITLE_GRADIENT = ((0.0, CREAM), (0.55, GOLD_LIGHT), (1.0, GOLD))
 
-SCALE = 2  # everything is drawn at 2x and downscaled, for smooth shape edges
+SCALE = 2  # a card is drawn and sent at twice the size of the numbers here: it stays sharp when enlarged
+OVERSAMPLE = 4  # a shape's mask is drawn this many times as large: Pillow gives shapes an edge in steps
 
 # Fonts for characters Inter doesn't have (CJK, Hangul, symbols), if the host has them.
 FALLBACK_FONT_PATHS = (
@@ -81,6 +87,14 @@ FALLBACK_FONT_PATHS = (
     "C:/Windows/Fonts/malgun.ttf",
     "C:/Windows/Fonts/seguisym.ttf",
 )
+# Noto's fonts for the other scripts, each named after its own (NotoSansThai-Bold.ttf), and its colour
+# emojis. A host without them leaves out what no other font has, and draws the plain signs.
+NOTO_FONTS = "/usr/share/fonts/truetype/noto"  # Debian/Ubuntu: fonts-noto-core
+EMOJI_FONT = f"{NOTO_FONTS}/NotoColorEmoji.ttf"  # Debian/Ubuntu: fonts-noto-color-emoji
+EMOJI_SIZE = 109  # px: the only size it has
+# Black or dark grey there: on the dark cards the plain sign, drawn in the text's colour, is easier to see.
+DARK_EMOJIS = frozenset("♠♣♟✔✖➕➖➗➰➿⚫⬛▪")
+PLAIN_EMOJIS = DARK_EMOJIS | frozenset("⚪⬜▫Ⓜ")  # these go with ⚫⬛▪ and with the other letters in circles
 
 # One render at a time: FreeType faces are shared (cached) and aren't safe across threads.
 _RENDER_LOCK = threading.Lock()
@@ -150,13 +164,21 @@ def _glyph_signature(font: ImageFont.FreeTypeFont, ch: str) -> tuple:
     return box, font.getlength(ch), im.tobytes()
 
 
+@lru_cache(maxsize=32)
+def _unshaped(font: ImageFont.FreeTypeFont) -> ImageFont.FreeTypeFont:
+    """The font without text shaping, which puts an accent that stands by itself on a dotted circle."""
+    if font.layout_engine == ImageFont.Layout.BASIC:
+        return font
+    return ImageFont.truetype(font.path, font.size, font.index, layout_engine=ImageFont.Layout.BASIC)
+
+
 def _has_glyph(font: ImageFont.FreeTypeFont, ch: str) -> bool:
     face = (font.path, font.size, font.index)
     key = (*face, ch)
     if key not in _glyph_cache:
         if face not in _notdef_cache:
-            _notdef_cache[face] = _glyph_signature(font, _NOTDEF_PROBE)
-        _glyph_cache[key] = _glyph_signature(font, ch) != _notdef_cache[face]
+            _notdef_cache[face] = _glyph_signature(_unshaped(font), _NOTDEF_PROBE)
+        _glyph_cache[key] = _glyph_signature(_unshaped(font), ch) != _notdef_cache[face]
     return _glyph_cache[key]
 
 
@@ -166,31 +188,260 @@ def _visible(ch: str) -> bool:
     return unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Cn")
 
 
-Run = tuple[str, ImageFont.FreeTypeFont]
+class _EmojiFont:
+    """Colour emojis in a line of text of ``size`` px (drawing scale). Their font has only one size, so
+    each sign is drawn once and that picture is scaled."""
+
+    def __init__(self, size: float) -> None:
+        self.size = size
+        self.advance = 1.16 * size
+
+    def getlength(self, text: str) -> float:
+        return len(text) * self.advance
+
+    def draw(
+        self, canvas: Image.Image, x: float, baseline: float, text: str, outline: int = 0, color=None
+    ) -> None:
+        """Each sign level with the capitals beside it, in an ``outline`` (px) of ``color``."""
+        for ch in text:
+            sign = _emoji_at(ch, self.size)
+            left = round(x + (self.advance - sign.width) / 2)
+            top = round(baseline - 0.36 * self.size - sign.height / 2)
+            if outline:
+                edge = ImageOps.expand(sign.getchannel("A"), outline)
+                edge = edge.filter(ImageFilter.MaxFilter(2 * outline + 1))
+                canvas.paste(Image.new("RGB", edge.size, color), (left - outline, top - outline), edge)
+            canvas.paste(sign, (left, top), sign)
+            x += self.advance
+
+
+Font = ImageFont.FreeTypeFont | _EmojiFont
+Run = tuple[str, Font]
+
+
+@lru_cache(maxsize=32)
+def _emoji_font(size: float) -> _EmojiFont:
+    return _EmojiFont(size)
+
+
+@lru_cache(maxsize=1)
+def _colour_font() -> ImageFont.FreeTypeFont | None:
+    if not os.path.exists(EMOJI_FONT):
+        return None
+    try:
+        return ImageFont.truetype(EMOJI_FONT, EMOJI_SIZE, layout_engine=ImageFont.Layout.BASIC)
+    except OSError:
+        log.warning("Couldn't load the emoji font %s; the cards have plain signs", EMOJI_FONT, exc_info=True)
+        return None
+
+
+def _emoji_picture(ch: str) -> Image.Image | None:
+    """The colour font's picture of ``ch``; None when it has none, or the host hasn't got the font."""
+    font = _colour_font()
+    if font is None or not _has_glyph(font, ch):
+        return None
+    x0, y0, x1, y1 = font.getbbox(ch)
+    picture = Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0))
+    ImageDraw.Draw(picture).text((-x0, -y0), ch, font=font, embedded_color=True)
+    if picture.getbbox() is None:
+        return None
+    # Pillow blends the edges with the empty picture under them: take that back.
+    picture = Image.frombytes("RGBa", picture.size, picture.tobytes()).convert("RGBA")
+    if ch in DARK_EMOJIS:  # drawn only when no other font has it
+        shape = picture.getchannel("A")
+        picture = Image.new("RGBA", picture.size, TEXT)
+        picture.putalpha(shape)
+    return picture
+
+
+@lru_cache(maxsize=4096)
+def _has_emoji(ch: str) -> bool:
+    return _emoji_picture(ch) is not None
+
+
+@lru_cache(maxsize=256)
+def _emoji_at(ch: str, size: float) -> Image.Image:
+    picture = _emoji_picture(ch)
+    scale = size / EMOJI_SIZE
+    return picture.resize(
+        (round(picture.width * scale), round(picture.height * scale)), Image.Resampling.LANCZOS
+    )
+
+
+@lru_cache(maxsize=32)
+def _joining_font(path: str, size: float, index: int = 0) -> ImageFont.FreeTypeFont:
+    """The font with text shaping: letters are joined and read in their direction, and a vowel sign stands
+    over, under or before its letter. Pillow needs FriBiDi for that."""
+    layout = ImageFont.Layout.RAQM if features.check("raqm") else ImageFont.Layout.BASIC
+    return ImageFont.truetype(path, size, index=index, layout_engine=layout)
+
+
+@lru_cache(maxsize=256)
+def _noto_path(script: str) -> str | None:
+    """The file of Noto's font for a script ("Thai"; "" for Latin, Greek and Cyrillic), if it's here."""
+    for kind in ("Sans", "Serif"):
+        for weight in ("Bold", "Regular"):
+            path = f"{NOTO_FONTS}/Noto{kind}{script}-{weight}.ttf"
+            if os.path.exists(path):
+                return path
+    return None
+
+
+def _noto_scripts(ch: str) -> list[str]:
+    """What Noto's font with ``ch`` may be called: its script comes first in the character's name ("THAI
+    CHARACTER KO KAI", "TAI VIET LETTER LOW KO"). Rare Latin letters and signs are in the others."""
+    words = unicodedata.name(ch, "").title().split()
+    if words[:2] == ["Canadian", "Syllabics"]:
+        return ["CanadianAboriginal"]
+    return ["".join(words[:n]) for n in (1, 2, 3)] + ["", "Symbols", "Symbols2", "Math", "Arabic"]
+
+
+def _script_font(ch: str, size: float) -> ImageFont.FreeTypeFont | None:
+    """Noto's font that has ``ch``, unless that is as wide as a name: ﷽ is a whole sentence."""
+    for script in _noto_scripts(ch):
+        path = _noto_path(script)
+        if path is not None and _has_glyph(font := _joining_font(path, size), ch):
+            return font if font.getlength(ch) < 3 * size else None
+    return None
+
+
+def _font_for(ch: str, fonts: Sequence[ImageFont.FreeTypeFont], plain: bool = False) -> Font | None:
+    """What draws ``ch`` in a text in ``fonts``, None when nothing here can. A sign comes in colour, as in
+    the game, unless it's asked for as a ``plain`` one or would be too dark; else in the first font that
+    has it."""
+    if not _visible(ch):
+        return None
+    emoji = None
+    if unicodedata.category(ch) == "So" and ch not in "©®™" and _has_emoji(ch):
+        emoji = _emoji_font(fonts[0].size)
+        if not plain and ch not in PLAIN_EMOJIS:
+            return emoji
+    return next((f for f in fonts if _has_glyph(f, ch)), None) or _script_font(ch, fonts[0].size) or emoji
+
+
+# Which way a character is read: R from right to left, L from left to right, 0 a number, m a mark
+# on the letter before it.
+_READING = {"R": "R", "AL": "R", "L": "L", "EN": "0", "AN": "0", "NSM": "m"}
+_OPENING, _CLOSING = "([{<«「『【《", ")]}>»」』】》"
+_TURNED = dict(zip(_OPENING + _CLOSING, _CLOSING + _OPENING, strict=True))
+# Words read from right to left with all that is between them, and a number behind them: like
+# another word, it stands on their left. x is one that their font lacks and that can't stand by itself.
+_RIGHT_TO_LEFT = re.compile(r"R([^x]*R)?m*([^Lx()]*(0|\(0+\)))?")
+_OPENED, _CLOSED = re.compile(r"\([^LRx()]*$"), re.compile(r"[^LRx()]*\)")
+# Their pieces when emojis, or signs of another font, are between them (e): words read from left to
+# right with all that is between them and the numbers beside them, an emoji, a bracket, or whatever else.
+_PIECE = re.compile(r"0*L([^R]*[L0])?m*|[e()]|(?P<rest>((?!0*L)[^e()])+)")
+
+
+def _pieces(chars: Sequence[Run]) -> list[Sequence[Run]]:
+    """``chars`` as they stand from left to right. Arabic and Hebrew words get a font that joins their
+    letters and draws them from right to left. Pillow needs FriBiDi for that; without it they stay as
+    they are."""
+    first = next(((ch, f) for ch, f in chars if unicodedata.bidirectional(ch) in ("R", "AL")), None)
+    if first is None or not features.check("raqm"):
+        return [chars]
+    font = first[1]
+    noto = _script_font(first[0], font.size)
+    if any(f is noto for _, f in chars):  # it has a letter that the first font lacks: it draws them all
+        font = noto
+
+    def lacks(ch: str, drawn_by: Font) -> bool:
+        if isinstance(drawn_by, _EmojiFont):
+            return True
+        return unicodedata.bidirectional(ch) != "NSM" and not _has_glyph(font, ch)  # a word can do without
+
+    def reading(ch: str, drawn_by: Font) -> str:
+        if ch in _TURNED:
+            return "(" if ch in _OPENING else ")"
+        way = _READING.get(unicodedata.bidirectional(ch), " ")
+        if not lacks(ch, drawn_by):
+            return way
+        if way in "R0" or unicodedata.mirrored(ch):
+            return "x"
+        return "e" if way == " " else way
+
+    joining = _joining_font(font.path, font.size, font.index)
+    read = "".join(reading(ch, f) for ch, f in chars)
+    pieces, done = [], 0
+    for match in _RIGHT_TO_LEFT.finditer(read):
+        start, end = match.span()
+        opened = match[0].count("(") - match[0].count(")")  # the other bracket belongs to them too
+        if opened > 0 and (last := _CLOSED.match(read, end)):
+            end = last.end()
+        elif opened < 0 and (first := _OPENED.search(read[done:start])):
+            start = done + first.start()
+        pieces.append(chars[done:start])
+        words = chars[start:end]
+        if any(lacks(ch, f) for ch, f in words):
+            pieces += _from_the_right(words, read[start:end], joining)
+        else:
+            pieces.append([(ch, joining) for ch, _ in words])
+        done = end
+    return [*pieces, chars[done:]]
+
+
+def _from_the_right(
+    words: Sequence[Run], reading: str, joining: ImageFont.FreeTypeFont
+) -> list[Sequence[Run]]:
+    """The pieces of words with an emoji between them, or a sign that ``joining`` lacks, the first one on
+    the right. It turns a piece around by itself, but it can't do so over what it hasn't got."""
+    pieces: list[Sequence[Run]] = []
+    for match in _PIECE.finditer(reading):
+        piece = words[slice(*match.span())]
+        if match["rest"]:  # the mark says that it's read from the right: it may have no such letter
+            piece = [("\u200f", joining), *((ch, joining) for ch, _ in piece)]
+        elif match[0] in "()":
+            piece = [(_TURNED[ch], font) for ch, font in piece]
+        pieces.insert(0, piece)
+    return pieces
 
 
 def _runs(text: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> list[Run]:
-    """Split ``text`` into runs drawable with one font each, first font that has the glyph.
-    Characters no font has (emoji, mostly) are left out rather than drawn as boxes, and the
+    """Split ``text`` into runs drawable with one font each, from left to right."""
+    return _in_runs(_drawable(text, fonts))
+
+
+def _drawable(text: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> list[Run]:
+    """The characters of ``text``, each with what draws it (:func:`_font_for`).
+    Those no font has are left out rather than drawn as boxes, and the
     spaces around them collapse."""
-    chars: list[tuple[str, ImageFont.FreeTypeFont]] = []
-    for ch in text:
+    chars: list[Run] = []
+    for ch, after in zip(text, f"{text} "[1:], strict=True):
         if ch.isspace():
             if chars and chars[-1][0] != " ":
                 chars.append((" ", fonts[0]))
             continue
-        font = next((f for f in fonts if _has_glyph(f, ch)), None) if _visible(ch) else None
+        font = _font_for(ch, fonts, plain=after == "\ufe0e")  # this asks for the plain sign
         if font is not None:
             chars.append((ch, font))
     while chars and chars[-1][0] == " ":
         chars.pop()
-    runs: list[Run] = []
-    for ch, font in chars:
-        if runs and runs[-1][1] is font:
-            runs[-1] = (runs[-1][0] + ch, font)
-        else:
-            runs.append((ch, font))
-    return runs
+    return chars
+
+
+def _in_runs(chars: Sequence[Run]) -> list[Run]:
+    runs = (
+        (_without_loose_marks("".join(ch for ch, _ in same), font), font)
+        for piece in _pieces(chars)
+        for font, same in groupby(piece, key=itemgetter(1))
+    )
+    return [(text, font) for text, font in runs if text]
+
+
+def _without_loose_marks(text: str, font: Font) -> str:
+    """A run without the accents that text shaping would put on a dotted circle, as their letter comes from
+    another font, or draw as a box, as the font of their word hasn't got them."""
+    if isinstance(font, _EmojiFont) or font.layout_engine == ImageFont.Layout.BASIC:
+        return text
+    here = [ch for ch in text if unicodedata.category(ch)[0] != "M" or _has_glyph(font, ch)]
+    return "".join(dropwhile(lambda ch: unicodedata.category(ch)[0] == "M", here))
+
+
+def _name_or_tag(name: str | None, tag: str, fonts: Sequence[ImageFont.FreeTypeFont]) -> str:
+    """The name of a player or clan, or their tag when the name would show nothing: it has only blank
+    letters, or none that a font here has."""
+    drawn = "".join(s for s, _ in _runs(name or "", fonts))
+    return name if name and shown_name(drawn, "") else tag
 
 
 def _runs_width(runs: Sequence[Run]) -> float:
@@ -199,24 +450,78 @@ def _runs_width(runs: Sequence[Run]) -> float:
 
 def fit_runs(text: str, fonts: Sequence[ImageFont.FreeTypeFont], max_width: float) -> list[Run]:
     """Runs for ``text`` cut with an ellipsis to fit ``max_width`` (drawing-scale px)."""
-    runs = _runs(text, fonts)
-    if _runs_width(runs) <= max_width:
-        return runs
-    ellipsis = ("…", fonts[0])
-    chars = [(ch, font) for s, font in runs for ch in s]
-    while chars:
+    chars = _drawable(text, fonts)
+    runs = _in_runs(chars)
+    while chars and _runs_width(runs) > max_width:
         chars.pop()
         while chars and chars[-1][0] == " ":
             chars.pop()
-        regrouped: list[Run] = []
-        for ch, font in chars:
-            if regrouped and regrouped[-1][1] is font:
-                regrouped[-1] = (regrouped[-1][0] + ch, font)
-            else:
-                regrouped.append((ch, font))
-        if _runs_width([*regrouped, ellipsis]) <= max_width:
-            return [*regrouped, ellipsis]
-    return [ellipsis]
+        runs = [*_in_runs(chars), ("…", fonts[0])]
+    return runs
+
+
+class _Pen(ImageDraw.ImageDraw):
+    """Draws on ``canvas`` and knows it: an emoji in a text is a picture to paste there, and a shape is
+    painted through a mask with a smooth edge."""
+
+    def __init__(self, canvas: Image.Image) -> None:
+        super().__init__(canvas, "RGBA")
+        self.canvas = canvas
+
+    def _paint(self, color: Sequence[int], x: int, y: int, mask: Image.Image) -> None:
+        if len(color) == 4:
+            mask = mask.point([v * color[3] // 255 for v in range(256)])
+        self.canvas.paste(tuple(color[:3]), (x, y), mask)
+
+    def _shape(self, points: Sequence[tuple[float, float]], margin: int, color, draw) -> None:
+        """Paint what ``draw(pen, points)`` draws on a mask, up to ``margin`` pixels around its points."""
+        x0, y0 = (math.floor(min(v)) - margin for v in zip(*points, strict=True))
+        x1, y1 = (math.ceil(max(v)) + margin + 1 for v in zip(*points, strict=True))
+        at = [((x - x0 + 0.5) * OVERSAMPLE, (y - y0 + 0.5) * OVERSAMPLE) for x, y in points]
+        self._paint(color, x0, y0, _mask(x1 - x0, y1 - y0, lambda pen: draw(pen, at)))
+
+    def polygon(self, xy, fill) -> None:
+        self._shape(xy, 0, fill, lambda pen, points: pen.polygon(points, fill=255))
+
+    def chord(self, xy, start, end, fill) -> None:
+        self._shape((xy[:2], xy[2:]), 0, fill, lambda pen, box: pen.chord(box, start, end, fill=255))
+
+    def arc(self, xy, start, end, fill, width) -> None:
+        self._shape(
+            (xy[:2], xy[2:]),
+            0,
+            fill,
+            lambda pen, box: pen.arc(box, start, end, fill=255, width=width * OVERSAMPLE),
+        )
+
+    def line(self, xy, fill, width, joint=None) -> None:
+        if joint is None:  # level or upright
+            super().line(xy, fill, width)
+            return
+        for i in range(0, len(xy) - 1, 24):  # in pieces on small masks, a step of each under the next
+            self._shape(
+                xy[i : i + 26],
+                width,
+                fill,
+                lambda pen, points: pen.line(points, fill=255, width=width * OVERSAMPLE, joint=joint),
+            )
+
+    def rounded_rectangle(self, xy, radius, fill=None, outline=None, width=1, *, corners=(True,) * 4) -> None:
+        x0, y0, x1, y1 = map(round, xy)
+        w, h = x1 + 1 - x0, y1 + 1 - y0
+        mask = _rounded_mask(w, h, radius, corners)
+        if fill is not None:
+            self._paint(fill, x0, y0, mask)
+        if outline is not None:
+            ring = mask.copy()
+            ring.paste(
+                0, (width, width), _rounded_mask(w - 2 * width, h - 2 * width, radius - width, corners)
+            )
+            self._paint(outline, x0, y0, ring)
+
+    def ellipse(self, xy, fill=None, outline=None, width=1) -> None:
+        """A circle: the cards have no other ellipse."""
+        self.rounded_rectangle(xy, math.inf, fill, outline, width)
 
 
 def _draw_runs(
@@ -227,17 +532,23 @@ def _draw_runs(
     fill,
     stroke_width: int = 0,
     stroke_fill=None,
+    emojis: bool = True,
 ) -> None:
+    """``emojis``: False leaves their places empty, for the shadow or the mask of a text. Their outline is
+    half as wide as the letters'."""
     for s, font in runs:
-        draw.text(
-            (x, baseline),
-            s,
-            font=font,
-            fill=fill,
-            anchor="ls",
-            stroke_width=stroke_width,
-            stroke_fill=stroke_fill,
-        )
+        if not isinstance(font, _EmojiFont):
+            draw.text(
+                (x, baseline),
+                s,
+                font=font,
+                fill=fill,
+                anchor="ls",
+                stroke_width=stroke_width,
+                stroke_fill=stroke_fill,
+            )
+        elif emojis:
+            font.draw(draw.canvas, x, baseline, s, (stroke_width + 1) // 2, stroke_fill)
         x += font.getlength(s)
 
 
@@ -284,10 +595,28 @@ def _gradient(size: tuple[int, int], stops: Sequence[tuple[float, RGB]], *, vert
     return strip.resize(size, Image.Resampling.BILINEAR)
 
 
+def _mask(w: int, h: int, draw: Callable[[ImageDraw.ImageDraw], None]) -> Image.Image:
+    """What ``draw`` paints white, ``OVERSAMPLE`` times as large: scaled down, its edge is smooth."""
+    big = Image.new("L", (w * OVERSAMPLE, h * OVERSAMPLE), 0)
+    draw(ImageDraw.Draw(big))
+    return big.reduce(OVERSAMPLE)
+
+
+@lru_cache(maxsize=64)
+def _disc(r: int) -> Image.Image:
+    end = 2 * r * OVERSAMPLE - 1
+    return _mask(2 * r, 2 * r, lambda pen: pen.ellipse((0, 0, end, end), fill=255))
+
+
 @lru_cache(maxsize=32)
-def _rounded_mask(w: int, h: int, radius: int) -> Image.Image:
-    mask = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), radius=radius, fill=255)
+def _rounded_mask(w: int, h: int, radius: float, corners: tuple[bool, ...] = (True,) * 4) -> Image.Image:
+    """A box with round ``corners`` (clockwise from the top left)."""
+    mask = Image.new("L", (w, h), 255)
+    r = int(min(radius, w // 2, h // 2))
+    for on, right, low in zip(corners, (0, 1, 1, 0), (0, 0, 1, 1), strict=True):
+        if on and r > 0:
+            quarter = _disc(r).crop((right * r, low * r, (right + 1) * r, (low + 1) * r))
+            mask.paste(quarter, (right * (w - r), low * (h - r)))
     return mask
 
 
@@ -311,9 +640,8 @@ def _panel(canvas: Image.Image, box: tuple[int, int, int, int], radius: int, fil
 @lru_cache(maxsize=4)
 def _logo(size: int) -> Image.Image:
     logo = Image.open(LOGO_PATH).convert("RGB").resize((size, size), Image.Resampling.LANCZOS)
-    big = Image.new("L", (size * 4, size * 4), 0)
-    ImageDraw.Draw(big).ellipse((6, 6, size * 4 - 7, size * 4 - 7), fill=255)
-    logo.putalpha(big.resize((size, size), Image.Resampling.LANCZOS))
+    end = size * OVERSAMPLE - 7
+    logo.putalpha(_mask(size, size, lambda pen: pen.ellipse((6, 6, end, end), fill=255)))
     return logo
 
 
@@ -327,15 +655,13 @@ def _star(draw: ImageDraw.ImageDraw, cx: float, cy: float, r: float, fill: RGB) 
 
 
 def _zone_mark(draw: ImageDraw.ImageDraw, cx: float, cy: float, zone: str | None) -> None:
-    w, h = _px(14), _px(10)
+    w, h = _px(20), _px(14)
     if zone == "up":
         draw.polygon([(cx, cy - h / 2), (cx + w / 2, cy + h / 2), (cx - w / 2, cy + h / 2)], fill=UP)
     elif zone == "down":
         draw.polygon([(cx - w / 2, cy - h / 2), (cx + w / 2, cy - h / 2), (cx, cy + h / 2)], fill=DOWN)
-    else:
-        draw.rounded_rectangle(
-            (cx - _px(6), cy - _px(1.5), cx + _px(6), cy + _px(1.5)), radius=_px(1.5), fill=SAME
-        )
+    elif zone == "same":
+        draw.rounded_rectangle((cx - _px(8), cy - _px(2), cx + _px(8), cy + _px(2)), radius=_px(2), fill=SAME)
 
 
 def _contained_image(data: bytes | None, size: int, fill: bool = False) -> Image.Image | None:
@@ -372,7 +698,7 @@ def _placeholder_badge(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int]
         (x0 + inset, y0 + inset, x1 - inset, y1 - inset), fill=(32, 32, 42), outline=BORDER, width=_px(2)
     )
     initial = next((c for c in name if c.isalnum()), "")
-    runs = _runs(initial.upper(), _text_fonts(20, 600)) if initial else []
+    runs = _runs(initial.upper(), _text_fonts(24, 600)) if initial else []
     if runs:
         width = _runs_width(runs)
         _draw_runs(draw, (x0 + x1) / 2 - width / 2, _baseline(runs[0][1], (y0 + y1) / 2), runs, MUTED)
@@ -384,8 +710,9 @@ def _placeholder_badge(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int]
 @dataclass(frozen=True)
 class CardRow:
     """One clan in the standings. ``rank``: its place, None while there are none (nobody has fought);
-    ``zone``: 'up' (promotion place), 'down' (demotion place) or None; ``destruction``: the group's
-    tiebreak total (sum of destruction % over every base attacked)."""
+    ``zone``: 'up' (promotion place), 'down' (demotion place), 'same' (stays in its league) or None
+    (not known, so nothing is drawn); ``destruction``: the group's tiebreak total (sum of destruction %
+    over every base attacked)."""
 
     rank: int | None
     zone: str | None
@@ -400,28 +727,34 @@ WIDTH = 1000
 PAD = 36
 LOGO_SIZE = 88
 HEADER_TOP = 38
-LABELS_BASELINE = 172
-ROWS_TOP = 186
-ROW_H = 64
-ROW_GAP = 8
 BOTTOM_PAD = 32
 RADIUS = 14
 
+# The standings card. Its text fills the rows: on a phone the card is only about 259 points wide.
+LABELS_BASELINE = 178
+ROWS_TOP = 192
+ROW_H = 64
+ROW_GAP = 8
+ROWS_PAD = 26  # below the last row
+
 # Column positions, relative to the row's left edge (row width = WIDTH - 2 * PAD = 928).
-COL_ARROW = 30
-COL_RANK = 66
-COL_BADGE = 96
-BADGE = 48
-COL_NAME = 160
+COL_ARROW = 28
+COL_RANK = 70
+COL_POS = 49  # the middle of both: their heading, and the place when there are no arrows
+COL_BADGE = 104
+BADGE = 56
+COL_NAME = 182
 COL_STAR = 722  # star icon centre; the number sits right-aligned just before it
-COL_DEST = 900  # right edge
-NAME_MAX_RIGHT = 630
+STANDINGS_STAR = 30
+STANDINGS_STAR_R = 14  # of the drawn one
+COL_DEST = 904  # right edge
+NAME_MAX_RIGHT = 620
 
 
 def card_height(rows: int) -> int:
     if rows == 0:
-        return ROWS_TOP + ROW_H + BOTTOM_PAD
-    return ROWS_TOP + rows * (ROW_H + ROW_GAP) - ROW_GAP + BOTTOM_PAD
+        return ROWS_TOP + ROW_H + ROWS_PAD
+    return ROWS_TOP + rows * (ROW_H + ROW_GAP) - ROW_GAP + ROWS_PAD
 
 
 def render_cwl_standings(
@@ -432,6 +765,7 @@ def render_cwl_standings(
     rows: Sequence[CardRow | tuple],
     highlight: str | None = None,
     league_icon: bytes | None = None,
+    star_icon: bytes | None = None,
     final: bool = False,
     medals: str | None = None,
 ) -> bytes:
@@ -440,11 +774,14 @@ def render_cwl_standings(
     ``season``: "November 2026"; ``round_label``: "4/7"; ``league``: "Master League II" or None;
     ``rows``: ``CardRow`` (or tuples in its field order) in rank order; ``highlight``: the tag
     (or name) of the server's clan, drawn with a crimson to gold border; ``league_icon``: the
-    league's badge (PNG bytes), drawn before its name; ``final``: the season is over, so the header
-    says "Final standings" in place of the round; ``medals``: e.g. "Medals: 490", drawn in the header."""
+    league's badge (PNG bytes), drawn before its name; ``star_icon``: the game's star; ``final``: the
+    season is over, so the header says "Final standings" in place of the round; ``medals``: e.g.
+    "Medals: 490", drawn in the header."""
     items = [r if isinstance(r, CardRow) else CardRow(*r) for r in rows]
     with _RENDER_LOCK:
-        image = _render_standings(season, round_label, league, items, highlight, league_icon, final, medals)
+        image = _render_standings(
+            season, round_label, league, items, highlight, league_icon, star_icon, final, medals
+        )
     buf = io.BytesIO()
     image.save(buf, "PNG")
     return buf.getvalue()
@@ -457,24 +794,25 @@ def _render_standings(
     rows: list[CardRow],
     highlight: str | None,
     league_icon: bytes | None = None,
+    star_icon: bytes | None = None,
     final: bool = False,
     medals: str | None = None,
 ) -> Image.Image:
     height = card_height(len(rows))
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), BG)
-    draw = ImageDraw.Draw(canvas, "RGBA")
+    draw = _Pen(canvas)
 
     _backdrop(canvas)
     _header(canvas, draw, season, round_label, league, league_icon, final, medals)
 
     left = PAD
-    labels = _inter(12, 600)
+    labels = _inter(18, 600)
     base = _px(LABELS_BASELINE)
     if any(r.rank is not None for r in rows):
-        _tracked(draw, _px(left + (COL_ARROW + COL_RANK) / 2), base, "POS", labels, DIM, _px(1.6), "center")
-    _tracked(draw, _px(left + COL_BADGE), base, "CLAN", labels, DIM, _px(1.6), "left")
-    _tracked(draw, _px(left + COL_STAR + 10), base, "STARS", labels, DIM, _px(1.6), "right")
-    _tracked(draw, _px(left + COL_DEST), base, "DESTRUCTION", labels, DIM, _px(1.6), "right")
+        _tracked(draw, _px(left + COL_POS), base, "POS", labels, MUTED, _px(1.6), "center")
+    _tracked(draw, _px(left + COL_BADGE), base, "CLAN", labels, MUTED, _px(1.6), "left")
+    _tracked(draw, _px(left + COL_STAR + STANDINGS_STAR_R), base, "STARS", labels, MUTED, _px(1.6), "right")
+    _tracked(draw, _px(left + COL_DEST), base, "DESTRUCTION", labels, MUTED, _px(1.6), "right")
 
     if not rows:
         box = (_px(left), _px(ROWS_TOP), _px(WIDTH - PAD), _px(ROWS_TOP + ROW_H))
@@ -490,12 +828,14 @@ def _render_standings(
         )
 
     hl = (highlight or "").strip()
+    col_rank = COL_RANK if any(r.zone for r in rows) else COL_POS
+    images = _IconImages({STAR_ICON: star_icon})
     for i, row in enumerate(rows):
         top = ROWS_TOP + i * (ROW_H + ROW_GAP)
         is_hl = bool(hl) and (row.tag == hl if row.tag else row.name == hl)
-        _row(canvas, draw, top, row, is_hl)
+        _row(canvas, draw, top, row, is_hl, col_rank, images)
 
-    return canvas.resize((WIDTH, height), Image.Resampling.LANCZOS)
+    return canvas
 
 
 def _backdrop(canvas: Image.Image) -> None:
@@ -541,20 +881,20 @@ def _header(
     _draw_logo(canvas, draw)
     x = _px(PAD + LOGO_SIZE + 24)
     max_w = _px(WIDTH - PAD) - x
-    _tracked(draw, x, _px(HEADER_TOP + 18), "GROUP STANDINGS", _inter(13, 600), GOLD, _px(1.9), "left")
-    _title(canvas, x, _px(HEADER_TOP + 58), f"Clan War League · {season}", max_w)
+    _tracked(draw, x, _px(HEADER_TOP + 8), "GROUP STANDINGS", _inter(18, 600), GOLD, _px(1.9), "left")
+    _title(canvas, x, _px(HEADER_TOP + 52), f"Clan War League · {season}", max_w, 42)
 
-    fonts = _text_fonts(18, 500)
-    sx, sb = x, _px(HEADER_TOP + 88)
+    fonts = _text_fonts(26, 500)
+    sx, sb = x, _px(HEADER_TOP + 91)
     if medals:  # right-aligned on the league line; the league and round text yield to it
         medal_runs = fit_runs(medals, fonts, max_w // 3)
         mw = _runs_width(medal_runs)
         _draw_runs(draw, x + max_w - mw, sb, medal_runs, GOLD_LIGHT)
         max_w -= mw + _px(16)
     if league:
-        icon = _contained_image(league_icon, _px(26))
+        icon = _contained_image(league_icon, _px(36))
         if icon is not None:  # the league's badge before its name, centred on the text
-            canvas.paste(icon, (sx, sb - _px(6) - icon.height // 2), icon)
+            canvas.paste(icon, (sx, sb - _px(9) - icon.height // 2), icon)
             sx += icon.width + _px(8)
         runs = fit_runs(league, fonts, max_w // 2)
         _draw_runs(draw, sx, sb, runs, TEXT)
@@ -588,7 +928,15 @@ def _highlight_border(w: int, h: int) -> Image.Image:
     return _gradient((w, h), BRAND_GRADIENT)
 
 
-def _row(canvas: Image.Image, draw: ImageDraw.ImageDraw, top: int, row: CardRow, highlighted: bool) -> None:
+def _row(
+    canvas: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    top: int,
+    row: CardRow,
+    highlighted: bool,
+    col_rank: int,
+    images: _IconImages,
+) -> None:
     left = PAD
     box = (_px(left), _px(top), _px(WIDTH - PAD), _px(top + ROW_H))
     w, h = box[2] - box[0], box[3] - box[1]
@@ -600,38 +948,38 @@ def _row(canvas: Image.Image, draw: ImageDraw.ImageDraw, top: int, row: CardRow,
 
     if row.rank is not None:
         _zone_mark(draw, _px(left + COL_ARROW), cy, row.zone)
-        rank_font = _inter(24, 700)
+        rank_font = _inter(34, 700)
         draw.text(
-            (_px(left + COL_RANK), _baseline(rank_font, cy)),
+            (_px(left + col_rank), _baseline(rank_font, cy)),
             str(row.rank),
             font=rank_font,
             fill={"up": UP, "down": DOWN}.get(row.zone or "", GOLD_LIGHT if highlighted else TEXT),
             anchor="ms",
         )
 
+    name_fonts = _text_fonts(31, 600)
+    name = _name_or_tag(row.name, row.tag or "?", name_fonts)
     bx, by = _px(left + COL_BADGE), cy - _px(BADGE) // 2
     badge_box = (bx, by, bx + _px(BADGE), by + _px(BADGE))
     badge = _contained_image(row.badge, _px(BADGE))
     if badge is None:
-        _placeholder_badge(draw, badge_box, row.name)
+        _placeholder_badge(draw, badge_box, name)
     else:
         canvas.paste(
             badge, (bx + (_px(BADGE) - badge.width) // 2, by + (_px(BADGE) - badge.height) // 2), badge
         )
 
-    name_fonts = _text_fonts(22, 600)
-    runs = fit_runs(row.name, name_fonts, _px(NAME_MAX_RIGHT - COL_NAME))
-    if not runs:
-        runs = fit_runs(row.tag or "?", name_fonts, _px(NAME_MAX_RIGHT - COL_NAME))
+    runs = fit_runs(name, name_fonts, _px(NAME_MAX_RIGHT - COL_NAME))
     _draw_runs(draw, _px(left + COL_NAME), _baseline(name_fonts[0], cy), runs, TEXT)
 
-    num = _inter(24, 700)
+    num = _inter(34, 700)
     draw.text(
-        (_px(left + COL_STAR - 16), _baseline(num, cy)), str(row.stars), font=num, fill=TEXT, anchor="rs"
+        (_px(left + COL_STAR - 20), _baseline(num, cy)), str(row.stars), font=num, fill=TEXT, anchor="rs"
     )
-    _star(draw, _px(left + COL_STAR), cy, _px(10.5), GOLD)
+    if not images.paste(canvas, STAR_ICON, _px(left + COL_STAR), cy, STANDINGS_STAR):
+        _star(draw, _px(left + COL_STAR), cy, _px(STANDINGS_STAR_R), GOLD)
 
-    dest = _inter(20, 500)
+    dest = _inter(30, 500)
     draw.text(
         (_px(left + COL_DEST), _baseline(dest, cy)),
         f"{row.destruction:,.0f}%",
@@ -651,10 +999,12 @@ class ArmyBattle:
     ``army``: the army used (the attacker's on a defense, the player's own on an attack), None
     when no army code was recorded. ``stars`` and ``destruction`` are None for battles inferred
     from trophy changes, or ``estimated`` from the trophies (Legend I). ``autofill``: a defense the
-    game filled in at the daily reset."""
+    game filled in at the daily reset; when ``estimated``, what it cost isn't certain.
+    ``opponent_tag`` stands in for a name that shows nothing."""
 
     trophies: int
     opponent: str | None = None
+    opponent_tag: str | None = None
     opponent_th: int | None = None
     occurred_at: datetime | str | None = None
     stars: int | None = None
@@ -672,13 +1022,14 @@ ARMY_TOP = 158  # first battle panel
 PANEL_GAP = 12
 PANEL_PAD = 20  # a panel's inner margin, left and right
 HEAD_CY = 34  # centre of a panel's top line, from the panel's top
+HEAD_NAME = 21  # the opponent's name there
 BODY_TOP = 66  # first icon line, from the panel's top
 BODY_BOTTOM = 16
 COMPACT_H = 68  # a panel without icons
-LINE_H = 62
+LINE_H = 68
 LINE_GAP = 6
-TILE = 52
-SMALL_TILE = 40  # a hero's pet and equipment
+TILE = 58
+SMALL_TILE = 43  # a hero's pet and equipment
 TILE_GAP = 8
 GROUP_PAD = 6
 NOTE_H = 36
@@ -715,29 +1066,39 @@ GROUP_BORDER: RGB = (50, 50, 63)
 
 def _signed(n: int) -> str:
     """``+12``, ``−32`` (a real minus sign) or ``0``."""
-    return f"+{n}" if n > 0 else f"−{-n}" if n < 0 else "0"
+    return f"+{n:,}" if n > 0 else f"−{-n:,}" if n < 0 else "0"
 
 
 def _day_label(day: str | date) -> str:
-    """``2026-11-07`` -> ``Sat 7 Nov 2026``."""
+    """``2026-11-07`` -> ``Sat, Nov 7, 2026``."""
     try:
         d = day if isinstance(day, date) else date.fromisoformat(day)
     except ValueError:
         return str(day)
-    return f"{d:%a} {d.day} {d:%b %Y}"
+    return f"{d:%a}, {d:%b} {d.day}, {d.year}"
 
 
-def _ago(at: datetime | str | None, now: datetime) -> str | None:
-    """``16h 38m ago``, ``2d 4h ago``, ``5m ago`` or ``just now``; None when unknown."""
+def _moment(at: datetime | str | None) -> datetime | None:
+    """A battle's time, UTC when it doesn't say; None when unknown."""
     if isinstance(at, str):
         try:
             at = datetime.fromisoformat(at)
         except ValueError:
             return None
-    if at is None:
+    return at.replace(tzinfo=UTC) if at is not None and at.tzinfo is None else at
+
+
+def _clock(at: datetime | str | None, *, weekday: bool = False) -> str | None:
+    """``06:57 UTC``, or with the ``weekday`` ``Tue 06:57 UTC``; None when unknown."""
+    if (at := _moment(at)) is None:
         return None
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=UTC)
+    return f"{at.astimezone(UTC):{'%a %H:%M' if weekday else '%H:%M'}} UTC"
+
+
+def _ago(at: datetime | str | None, now: datetime) -> str | None:
+    """``16h 38m ago``, ``2d 4h ago``, ``5m ago`` or ``just now``; None when unknown."""
+    if (at := _moment(at)) is None:
+        return None
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
     minutes = int((now - at).total_seconds() // 60)
@@ -806,16 +1167,16 @@ def _label_width(text: str) -> float:
     return (sum(font.getlength(c) for c in text) + _px(1.2) * (len(text) - 1)) / SCALE
 
 
-def _flow(blocks: Sequence[_Block], width: float = CONTENT_W) -> list[Line]:
-    """Lay blocks out left to right, wrapping onto new lines; a clan castle pill too long for
-    the rest of a line is split across two."""
+def _flow(blocks: Sequence[_Block], width: float = CONTENT_W, gap: float = TILE_GAP) -> list[Line]:
+    """Lay blocks out left to right, ``gap`` apart, wrapping onto new lines; a clan castle pill too long
+    for the rest of a line is split across two."""
     lines: list[Line] = [[]]
     x = 0.0
     queue = list(blocks)
     while queue:
         block = queue.pop(0)
         line = lines[-1]
-        start = x + TILE_GAP if line else 0.0
+        start = x + gap if line else 0.0
         fits = start + block.width <= width
         parts = None if fits or block.style != "cc" else block.split(width - start)
         if fits or (not line and parts is None):
@@ -836,7 +1197,7 @@ def _hero_block(loadout: HeroLoadout) -> _Block:
     extras = [loadout.pet] if loadout.pet else []
     extras += list(loadout.equipment)
     tiles = [_Tile(loadout.hero, TILE), *(_Tile(u, SMALL_TILE) for u in extras)]
-    gaps = [8] + [4] * (len(extras) - 1) if extras else []
+    gaps = [9] + [4] * (len(extras) - 1) if extras else []  # four heroes fill the line exactly
     return _Block(tiles, gaps, "hero")
 
 
@@ -848,7 +1209,8 @@ def army_lines(army: Army | None) -> list[Line]:
     lines: list[Line] = []
     troops = [_Block([_Tile(u, TILE, True)]) for u in army.troops]
     if troops:
-        lines += _flow(troops)
+        # 14 kinds stand a little closer together, so that the last isn't alone on a line.
+        lines += _flow(troops, gap=5 if len(troops) == 14 else TILE_GAP)
     spells = [_Block([_Tile(u, TILE, True)]) for u in army.spells]
     cc_units = [*army.cc_troops, *army.cc_spells]
     cc = None
@@ -899,15 +1261,23 @@ def render_legend_armies(
     battles: Sequence[ArmyBattle],
     icons: Mapping[str, bytes] | None = None,
     now: datetime | None = None,
+    trophies_estimated: bool = False,
+    today: bool = True,
+    period: str | None = None,
+    through: bool = False,
 ) -> bytes:
     """PNG of one player's legend day, one panel per battle with the army drawn as icons.
 
     ``kind``: "defense" (the attackers' armies) or "attack" (the player's own); ``day``: the
-    legend day ("2026-11-07"); ``trophies``: end-of-day trophies; ``total`` and ``count``: the
-    day's trophy total and battle count for that side ("8/8"), None when nobody recorded the day;
-    ``battles``: chronological, at most the last MAX_CARD_BATTLES are drawn; ``icons``: in-game unit
-    name -> image bytes (units without one get a tile with their initials); ``now``: for "16h 38m
-    ago"."""
+    legend day ("2026-11-07"); ``trophies``: end-of-day trophies (None: nobody knows;
+    ``trophies_estimated``: they aren't certain); ``total`` and ``count``: the day's trophy total and
+    battle count for that side ("8/8"), None when nobody recorded the day; ``battles``: chronological,
+    at most the last MAX_CARD_BATTLES are drawn; ``icons``: in-game unit name -> image bytes (units
+    without one get a tile with their initials), and the game's trophy and star (drawn without them);
+    ``now``: for "16h 38m ago" beside the battles of ``today``. A past day's have the time of day.
+
+    Below Legend I the battles are a ranked week's: ``period`` is the heading then ("Week of Dec 21 –
+    Dec 28"), and they have the weekday too; ``through``: they are only those up to ``day``."""
     items = list(battles)
     with _RENDER_LOCK:
         image = _render_armies(
@@ -921,6 +1291,10 @@ def render_legend_armies(
             items,
             icons or {},
             now or datetime.now(UTC),
+            trophies_estimated,
+            today,
+            period,
+            through,
         )
     buf = io.BytesIO()
     image.save(buf, "PNG")
@@ -930,7 +1304,7 @@ def render_legend_armies(
 class _IconImages:
     """Decoded icons for one render, by (name, size, fill)."""
 
-    def __init__(self, icons: Mapping[str, bytes]) -> None:
+    def __init__(self, icons: Mapping[str, bytes | None]) -> None:
         self.icons = icons
         self._cache: dict[tuple[str, int, bool], Image.Image | None] = {}
 
@@ -940,6 +1314,14 @@ class _IconImages:
         if key not in self._cache:
             self._cache[key] = _contained_image(self.icons.get(name), size, fill)
         return self._cache[key]
+
+    def paste(self, canvas: Image.Image, name: str, cx: float, cy: float, size: float) -> bool:
+        """Draw an icon ``size`` px tall (1x), centred on (cx, cy). False when there's none."""
+        icon = self.get(name, _px(size))
+        if icon is None:
+            return False
+        canvas.paste(icon, (round(cx - icon.width / 2), round(cy - icon.height / 2)), icon)
+        return True
 
 
 def _render_armies(
@@ -953,22 +1335,29 @@ def _render_armies(
     battles: list[ArmyBattle],
     icons: Mapping[str, bytes],
     now: datetime,
+    trophies_estimated: bool,
+    today: bool,
+    period: str | None,
+    through: bool,
 ) -> Image.Image:
     height = armies_card_height(battles)
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), BG)
-    draw = ImageDraw.Draw(canvas, "RGBA")
+    draw = _Pen(canvas)
     _backdrop(canvas)
-    _armies_header(canvas, draw, kind, player_name, player_tag, day, trophies, total, count)
+    images = _IconImages(icons)
+    ended = _approx(trophies, trophies_estimated, ",") if trophies is not None else "\u2014"
+    heading = (period or f"Legend day · {_day_label(day)}").replace("\xa0", " ")
+    _armies_header(canvas, draw, images, kind, player_name, player_tag, heading, ended, total, count)
 
     noun = "defenses" if kind == "defense" else "attacks"
     shown = battles[-MAX_CARD_BATTLES:]
     first = len(battles) - len(shown)
-    images = _IconImages(icons)
     top = ARMY_TOP
     if not shown:
         _card_panel(canvas, top, COMPACT_H)
         font = _inter(18, 500)
-        msg = f"No {noun} recorded for this legend day"
+        of = "up to this day" if through else "for this week" if period else "for this legend day"
+        msg = f"No {noun} recorded {of}"
         draw.text(
             (_px(WIDTH / 2), _baseline(font, _px(top + COMPACT_H / 2))),
             msg,
@@ -978,7 +1367,11 @@ def _render_armies(
         )
     for i, battle in enumerate(shown):
         lines = _battle_lines(battle)
-        _battle_panel(canvas, draw, top, first + i + 1, battle, lines, images, now)
+        if today and not period:
+            when = _ago(battle.occurred_at, now)
+        else:  # "19d 3h ago" would tell nobody anything
+            when = _clock(battle.occurred_at, weekday=period is not None)
+        _battle_panel(canvas, draw, top, first + i + 1, battle, lines, images, when)
         top += _panel_height(lines) + PANEL_GAP
     if first:
         font = _inter(15, 500)
@@ -987,9 +1380,10 @@ def _render_armies(
             (_px(WIDTH / 2), _baseline(font, _px(top + NOTE_H / 2 - 8))),
             msg,
             font=font,
-            fill=DIM,
+            fill=MUTED,
             anchor="ms",
         )
+    # Half as large as the other cards: with all its icons, a day of eight battles would weigh 5 MB.
     return canvas.resize((WIDTH, height), Image.Resampling.LANCZOS)
 
 
@@ -1001,11 +1395,12 @@ def _card_panel(canvas: Image.Image, top: float, height: int) -> None:
 def _armies_header(
     canvas,
     draw,
+    images: _IconImages,
     kind: str,
     name: str,
     tag: str,
-    day: str | date,
-    trophies: int | None,
+    heading: str,
+    trophies: str,
     total: int | None,
     count: str | None,
 ) -> None:
@@ -1013,23 +1408,23 @@ def _armies_header(
     x = _px(PAD + LOGO_SIZE + 24)
     stats_left = WIDTH - PAD - 2 * STAT_W - STAT_GAP
     max_w = _px(stats_left - 20) - x
-    eyebrow = f"Legend day · {_day_label(day)}".upper()
-    _tracked(draw, x, _px(HEADER_TOP + 18), eyebrow, _inter(13, 600), GOLD, _px(1.9), "left")
+    _tracked(draw, x, _px(HEADER_TOP + 18), heading.upper(), _inter(13, 600), GOLD, _px(1.9), "left")
     _title(canvas, x, _px(HEADER_TOP + 58), "Defense Armies" if kind == "defense" else "Attack Armies", max_w)
 
     fonts = _text_fonts(18, 600)
     base = _px(HEADER_TOP + 88)
     tag_font = _inter(17, 500)
     tag_w = tag_font.getlength(tag) + _px(24)
-    runs = fit_runs(name, fonts, max_w - tag_w) or fit_runs(tag, fonts, max_w - tag_w)
+    name = _name_or_tag(name, tag, fonts)
+    runs = fit_runs(name, fonts, max_w - tag_w)
     _draw_runs(draw, x, base, runs, TEXT)
-    sx = x + _runs_width(runs) + _px(9)
-    draw.text((sx, base), "·", font=fonts[0], fill=DIM, anchor="ls")
-    sx += fonts[0].getlength("·") + _px(9)
-    draw.text((sx, base), tag, font=tag_font, fill=MUTED, anchor="ls")
+    if name != tag:
+        sx = x + _runs_width(runs) + _px(9)
+        draw.text((sx, base), "·", font=fonts[0], fill=DIM, anchor="ls")
+        sx += fonts[0].getlength("·") + _px(9)
+        draw.text((sx, base), tag, font=tag_font, fill=MUTED, anchor="ls")
 
-    value = f"{trophies:,}" if trophies is not None else "\u2014"
-    _stat_tile(canvas, draw, stats_left, "TROPHIES", None, value, TEXT, GOLD)
+    _stat_tile(canvas, draw, stats_left, "TROPHIES", None, trophies, TEXT, images)
     color = MUTED if not total else LOSS_TEXT if total < 0 else GAIN_TEXT
     label = "DEFENSES" if kind == "defense" else "ATTACKS"
     value = _signed(total) if total is not None else "\u2014"
@@ -1037,10 +1432,10 @@ def _armies_header(
 
 
 def _stat_tile(
-    canvas, draw, left: int, label: str, aside: str | None, value: str, color: RGB, cup: RGB | None
+    canvas, draw, left: int, label: str, aside: str | None, value: str, color: RGB, images: _IconImages | None
 ):
     """A small panel in the header: a tracked label (with ``aside`` on the right) over a big
-    value, optionally after a trophy cup in colour ``cup``."""
+    value, after the trophy when there are ``images``."""
     _panel(
         canvas,
         (_px(left), _px(STAT_TOP), _px(left + STAT_W), _px(STAT_TOP + STAT_H)),
@@ -1055,8 +1450,9 @@ def _stat_tile(
         draw.text((_px(left + STAT_W - 16), lb), aside, font=_inter(13, 700), fill=MUTED, anchor="rs")
     font = _inter(30, 700)
     vx, cy = _px(left + 16), _px(STAT_TOP + 58)
-    if cup is not None:
-        _trophy(draw, vx + _px(10), cy, _px(24), cup)
+    if images is not None:
+        if not images.paste(canvas, TROPHY_ICON, vx + _px(10), cy, 28):
+            _trophy(draw, vx + _px(10), cy, _px(24), GOLD)
         vx += _px(28)
     draw.text((vx, _baseline(font, cy)), value, font=font, fill=color, anchor="ls")
 
@@ -1074,8 +1470,16 @@ def _trophy(draw: ImageDraw.ImageDraw, cx: float, cy: float, s: float, fill) -> 
     )
 
 
-def _trophy_pill(draw: ImageDraw.ImageDraw, cy: float, value: int) -> None:
-    """The battle's trophy change, red for a loss and green for a gain, at the panel's right."""
+def _trophy_pill(
+    canvas: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    cy: float,
+    images: _IconImages,
+    value: int,
+    estimated: bool = False,
+) -> None:
+    """The battle's trophy change, red for a loss and green for a gain, at the panel's right (``~`` in
+    front when ``estimated``)."""
     if value < 0:
         text_c, fill, border = LOSS_TEXT, _mix(SURFACE, DOWN, 0.2), _mix(BORDER, DOWN, 0.6)
     elif value > 0:
@@ -1087,18 +1491,22 @@ def _trophy_pill(draw: ImageDraw.ImageDraw, cy: float, value: int) -> None:
     y0 = _px(cy) - h // 2
     draw.rounded_rectangle((x0, y0, x1, y0 + h), radius=h / 2, fill=fill, outline=border, width=_px(1))
     font = _inter(19, 700)
-    text = _signed(value)
+    text = f"~{_signed(value)}" if estimated else _signed(value)
     cup = _px(15)
     width = cup + _px(6) + font.getlength(text)
     left = (x0 + x1) / 2 - width / 2
-    _trophy(draw, left + cup / 2, _px(cy), cup, text_c)
+    if not images.paste(canvas, TROPHY_ICON, left + cup / 2, _px(cy), 20):
+        _trophy(draw, left + cup / 2, _px(cy), cup, text_c)
     draw.text((left + cup + _px(6), _baseline(font, _px(cy))), text, font=font, fill=text_c, anchor="ls")
 
 
-def _stars_row(draw: ImageDraw.ImageDraw, cy: float, stars: int) -> None:
+def _stars_row(
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, cy: float, images: _IconImages, stars: int
+) -> None:
     for i in range(3):
-        cx = COL_STARS - STAR_R - (2 - i) * STAR_STEP
-        _star(draw, _px(cx), _px(cy), _px(STAR_R), GOLD if i < stars else EMPTY_STAR)
+        cx = _px(COL_STARS - STAR_R - (2 - i) * STAR_STEP)
+        if i >= stars or not images.paste(canvas, STAR_ICON, cx, _px(cy), 25):
+            _star(draw, cx, _px(cy), _px(STAR_R), GOLD if i < stars else EMPTY_STAR)
 
 
 def _index_badge(draw: ImageDraw.ImageDraw, cy: float, index: int) -> None:
@@ -1114,6 +1522,11 @@ def _index_badge(draw: ImageDraw.ImageDraw, cy: float, index: int) -> None:
     draw.text((_px(cx), _baseline(font, _px(cy))), str(index), font=font, fill=MUTED, anchor="ms")
 
 
+def _opponent(battle: ArmyBattle, fonts: Sequence[ImageFont.FreeTypeFont]) -> str:
+    """Their name, else their tag; the game's log names nobody for some battles."""
+    return _name_or_tag(battle.opponent, battle.opponent_tag or "Opponent unknown", fonts)
+
+
 def _head_text(
     draw: ImageDraw.ImageDraw,
     cy: float,
@@ -1125,8 +1538,8 @@ def _head_text(
 ) -> None:
     """A panel's top line, left part: name (CJK-safe, cut with an ellipsis), a TH pill and a
     note such as the time, all fitted between NAME_X and ``right``. Compact panels pass a muted
-    ``primary_color``; their note is dimmer still."""
-    name_fonts = _text_fonts(21, 600)
+    ``primary_color``."""
+    name_fonts = _text_fonts(HEAD_NAME, 600)
     small = _inter(15, 500)
     th_font = _inter(12, 700)
     x, limit = _px(NAME_X), _px(right)
@@ -1134,7 +1547,7 @@ def _head_text(
     th_w = th_font.getlength(th_text) + _px(16) if th_text else 0
     extras = (th_w + _px(10) if th_text else 0) + (small.getlength(secondary) + _px(14) if secondary else 0)
     room = max(_px(150), limit - x - extras)
-    runs = fit_runs(primary, name_fonts, room) or fit_runs("?", name_fonts, room)
+    runs = fit_runs(primary, name_fonts, room)
     _draw_runs(draw, x, _baseline(name_fonts[0], _px(cy)), runs, primary_color)
     x += _runs_width(runs)
     if th_text:
@@ -1147,7 +1560,7 @@ def _head_text(
     if secondary and limit - x > _px(40):
         x += _px(14)
         sec = fit_runs(secondary, [small], limit - x)
-        _draw_runs(draw, x, _baseline(small, _px(cy)), sec, MUTED if primary_color == TEXT else DIM)
+        _draw_runs(draw, x, _baseline(small, _px(cy)), sec, MUTED)
 
 
 def _battle_panel(
@@ -1158,22 +1571,23 @@ def _battle_panel(
     battle: ArmyBattle,
     lines: list[Line],
     images: _IconImages,
-    now: datetime,
+    when: str | None,
 ) -> None:
     height = _panel_height(lines)
     _card_panel(canvas, top, height)
     cy = top + HEAD_CY
     _index_badge(draw, cy, index)
-    _trophy_pill(draw, cy, battle.trophies)
-    ago = _ago(battle.occurred_at, now)
+    _trophy_pill(canvas, draw, cy, images, battle.trophies, battle.autofill and battle.estimated)
+    fonts = _text_fonts(HEAD_NAME, 600)
     if battle.autofill:
-        _head_text(draw, cy, COL_PILL - 20, "Auto-filled by the game", None, "no battle was played", MUTED)
+        why = "filled in by the game, no battle was played"
+        _head_text(draw, cy, COL_PILL - 20, "Auto Defense", None, why, MUTED)
         return
     if not battle.detailed:
-        note = " · ".join(x for x in ("inferred from trophy changes", ago) if x)
-        _head_text(draw, cy, COL_PILL - 20, battle.opponent or "Unknown opponent", None, note, MUTED)
+        note = " · ".join(x for x in ("inferred from trophy changes", when) if x)
+        _head_text(draw, cy, COL_PILL - 20, _opponent(battle, fonts), None, note, MUTED)
         return
-    _stars_row(draw, cy, max(0, min(3, battle.stars or 0)))
+    _stars_row(canvas, draw, cy, images, max(0, min(3, battle.stars or 0)))
     pct = _inter(21, 600)
     draw.text(
         (_px(COL_PCT), _baseline(pct, _px(cy))),
@@ -1182,9 +1596,9 @@ def _battle_panel(
         fill=TEXT,
         anchor="rs",
     )
-    note = ago if lines else " · ".join(x for x in (ago, "army not recorded") if x)
+    note = when if lines else " · ".join(x for x in (when, "army not recorded") if x)
     right = COL_STARS - 2 * STAR_STEP - 2 * STAR_R - 18
-    _head_text(draw, cy, right, battle.opponent or "Unknown", battle.opponent_th, note)
+    _head_text(draw, cy, right, _opponent(battle, fonts), battle.opponent_th, note)
     if not lines:
         return
     y = top + BODY_TOP - 10
@@ -1253,7 +1667,8 @@ def _draw_tile(
     portrait covers the whole tile, even a tall one."""
     unit = tile.unit
     s = _px(tile.size)
-    radius = _px(10 if tile.size >= TILE else 8)
+    large = tile.size > 50  # not the army on the season card
+    radius = _px(10 if large else 8)
     tint = KIND_TINT.get(unit.kind, MUTED) if unit.name else None
     border = _mix(BORDER, tint, 0.4) if tint else BORDER
     _panel(canvas, (x, y, x + s, y + s), radius, _tile_fill(s, tint), border, _px(1))
@@ -1267,12 +1682,12 @@ def _draw_tile(
         canvas.paste(layer.convert("RGB"), (x + b, y + b), alpha)
     else:
         text = initials(unit.name) if unit.name else "?"
-        font = _inter(19 if tile.size >= TILE else 15, 700)
+        font = _inter(19 if large else 15, 700)
         color = _mix(TEXT, tint, 0.35) if tint else DIM
         cy = y + s / 2 - (_px(4) if tile.count else 0)  # clear of the count badge
         draw.text((x + s / 2, _baseline(font, cy)), text, font=font, fill=color, anchor="ms")
     if tile.count:
-        _count_badge(draw, x + s, y + s, unit.count)
+        _count_badge(draw, x + s, y + s, unit.count, 15 if large else 13)
     if tile.level:
         _level_badge(draw, x, y + s, tile.level)
 
@@ -1298,10 +1713,10 @@ def _level_badge(draw: ImageDraw.ImageDraw, left: int, bottom: int, level: int) 
     )
 
 
-def _count_badge(draw: ImageDraw.ImageDraw, right: int, bottom: int, n: int) -> None:
-    font = _inter(13, 700)
+def _count_badge(draw: ImageDraw.ImageDraw, right: int, bottom: int, n: int, size: int) -> None:
+    font = _inter(size, 700)
     text = f"×{n}"
-    h, pad = _px(18), _px(5)
+    h, pad = _px(size + 5), _px(5)
     x1, y1 = right - _px(2), bottom - _px(2)
     x0, y0 = x1 - font.getlength(text) - 2 * pad, y1 - h
     draw.rounded_rectangle(
@@ -1435,7 +1850,7 @@ STAR_EARNED = ((246, 250, 251), (205, 220, 228))
 STAR_GREY = ((178, 169, 160), (160, 151, 143))  # #a39990 to #aaa099, as sampled
 STAR_GREY_LINE: RGB = (140, 131, 123)
 
-# Geometry at 1x (the card is drawn at 2x and halved), measured from the game.
+# Geometry at 1x (the card is drawn at 2x), measured from the game.
 GW_EDGE = 9  # frame around the body
 GW_TAB_Y0, GW_BODY_Y = 8, 55  # the tabs stand from y=8 down into the body at y=55
 GW_TAB_X0, GW_TAB_W, GW_TAB_GAP, GW_TAB_R = 79.5, 212.0, 5.5, 11
@@ -1534,18 +1949,18 @@ def _game_text(
     x -= width if anchor == "r" else width / 2 if anchor == "m" else 0
     base = _baseline(_game_fonts(size)[0], cy)
     stroke = _stroke(size)
-    _draw_runs(draw, x, base + max(2, round(_px(size) * 0.08)), runs, INK, stroke, INK)
+    _draw_runs(draw, x, base + max(2, round(_px(size) * 0.08)), runs, INK, stroke, INK, emojis=False)
     _draw_runs(draw, x, base, runs, fill, stroke, INK)
     return width
 
 
 def _spaced(text: str, size: float) -> str:
-    """``text`` with the symbols no font can draw (emoji, mostly) turned into spaces, so names
-    like ``Go⚡Banana`` keep their word break where the game shows an emoji."""
+    """``text`` with the symbols nothing here can draw (emojis on a host without their font, mostly)
+    turned into spaces, so names like ``Go🔥Banana`` keep their word break where the game shows one."""
     fonts = _game_fonts(size)
     out = []
     for ch in text:
-        drawable = ch.isspace() or not _visible(ch) or any(_has_glyph(f, ch) for f in fonts)
+        drawable = ch.isspace() or not _visible(ch) or _font_for(ch, fonts) is not None
         out.append(ch if drawable else " ")
     return " ".join("".join(out).split())
 
@@ -1597,8 +2012,8 @@ def _game_star(canvas: Image.Image, draw: ImageDraw.ImageDraw, cx: float, cy: fl
     mid grey with a soft grey outline when not."""
     size = math.ceil(2 * r) + 4
     x0, y0 = round(cx - size / 2), round(cy - size / 2)
-    mask = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(mask).polygon(_star_points(cx - x0, cy - y0, r, 0.55), fill=255)
+    points = _star_points((cx - x0) * OVERSAMPLE, (cy - y0) * OVERSAMPLE, r * OVERSAMPLE, 0.55)
+    mask = _mask(size, size, lambda pen: pen.polygon(points, fill=255))
     top, bottom = STAR_EARNED if earned else STAR_GREY
     canvas.paste(_gradient((size, size), ((0.25, top), (0.85, bottom)), vertical=True), (x0, y0), mask)
     points = _star_points(cx, cy, r, 0.55)
@@ -1659,13 +2074,7 @@ def _window(canvas: Image.Image, draw: ImageDraw.ImageDraw, height: int) -> None
         if i == GW_ACTIVE_TAB:
             continue
         box = (_px(tx), _px(GW_TAB_Y0), _px(tx + GW_TAB_W), _px(GW_BODY_Y) + radius)
-        mask = Image.new("L", (box[2] - box[0], box[3] - box[1]), 0)
-        ImageDraw.Draw(mask).rounded_rectangle(
-            (0, 0, mask.width - 1, mask.height - 1),
-            radius=radius,
-            fill=255,
-            corners=(True, True, False, False),
-        )
+        mask = _rounded_mask(box[2] - box[0], box[3] - box[1], radius, (True, True, False, False))
         stops = ((0.0, GW_TAB), (0.45, GW_TAB), (0.85, GW_TAB_FOOT), (1.0, GW_TAB_FOOT))
         canvas.paste(_gradient(mask.size, stops, vertical=True), box[:2], mask)
 
@@ -1820,12 +2229,21 @@ def _band(canvas: Image.Image, draw: ImageDraw.ImageDraw, y0: float) -> None:
 
 
 def _band_totals(
-    canvas, draw, trophy: _TrophyIcon, y0: float, offense: int | None, defense: int | None
+    canvas,
+    draw,
+    trophy: _TrophyIcon,
+    y0: float,
+    offense: int | None,
+    defense: int | None,
+    gains: bool = False,
 ) -> None:
     """The banner's lower line: the darker "Attacks" and "Defenses" panels with their totals, a dash
-    when nobody recorded the battles."""
+    when nobody recorded the battles. ``gains``: defenses earn trophies, below Legend League I."""
     sy0, sy1 = y0 + SUB_Y[0], y0 + SUB_Y[1]
-    for (cx0, cx1), label, value in zip(SUB_COLS, ("Attacks", "Defenses"), (offense, defense), strict=True):
+    totals = ("\u2014", "\u2014")
+    if offense is not None and defense is not None:
+        totals = signed(offense), defense_change(defense, gains=gains)
+    for (cx0, cx1), label, value in zip(SUB_COLS, ("Attacks", "Defenses"), totals, strict=True):
         w, h = _px(cx1 - cx0), _px(sy1 - sy0)
         fill = _gradient((w, h), ((0.0, GW_SUB_TOP), (1.0, GW_SUB_FOOT)), vertical=True)
         canvas.paste(fill, (_px(cx0), _px(sy0)), _rounded_mask(w, h, _px(7)))
@@ -1833,8 +2251,7 @@ def _band_totals(
         _game_text(draw, _px(cx0 + 6), cy, label, 17)
         icon_cx = cx1 - 25.5
         trophy.draw(canvas, draw, _px(icon_cx), cy, 27)
-        text = f"{value:+d}" if value is not None else "\u2014"
-        _game_text(draw, _px(icon_cx - 20), cy, text, 14.5, anchor="r")
+        _game_text(draw, _px(icon_cx - 20), cy, value, 14.5, anchor="r")
 
 
 # -------------------------------------------------------------- Legend I: the list view
@@ -1843,6 +2260,7 @@ def _band_totals(
 def render_legend_day(
     *,
     player_name: str,
+    player_tag: str | None = None,
     day: str | date,
     today: bool,
     trophies: int | None,
@@ -1857,22 +2275,29 @@ def render_legend_day(
     bod: int | None = None,
     bod_rank: int | None = None,
     tracked: bool = True,
+    eod_estimated: bool = False,
+    bod_estimated: bool = False,
+    reset: bool = False,
 ) -> bytes:
     """PNG of a legend day as the game's Legend League battle log (list view).
 
+    ``player_tag`` stands in for a name that shows nothing.
     ``trophies``: the player's trophies now (the "Total", shown for today); ``eod``: the trophies
     at the end of the previous day for today (the day's start), at the end of that day for a past
-    day; ``eod_rank``: the global rank at that end of day; ``rank``: the player's global rank now
+    day; ``eod_rank``: the global rank at that end of day; ``eod_estimated``: neither is certain
+    (``EOD: ~5062``); ``rank``: the player's global rank now
     (each shown only when known); ``cap``: the daily attack/defense cap (None for tiers without
     one); ``attacks``/``defenses``: chronological; ``trophy_icon``: image bytes for the trophy (a
     cup is drawn without it); ``flag``: the player's country flag (image bytes), top left;
     ``bod``: a past day's trophies at the beginning of the day, shown as "BOD" on the right (today
     shows the "Total" there; the date is already in the band), with ``bod_rank``, the global rank
-    at the end of the day before; ``tracked``: False when nobody recorded the day's battles."""
+    at the end of the day before; ``bod_estimated`` as ``eod_estimated``; ``tracked``: False when
+    nobody recorded the day's battles; ``reset``: today began at 5000 again and not at the ``eod``, and
+    the band says so."""
     with _RENDER_LOCK:
         battles = list(attacks), list(defenses)
         image = _render_day(
-            player_name,
+            _name_or_tag(player_name, player_tag or "?", _game_fonts(20)),
             day,
             today,
             trophies,
@@ -1886,10 +2311,17 @@ def render_legend_day(
             bod,
             bod_rank,
             tracked,
+            eod_estimated,
+            bod_estimated,
+            reset,
         )
     buf = io.BytesIO()
     image.save(buf, "PNG")
     return buf.getvalue()
+
+
+def _approx(trophies: int, estimated: bool, spec: str = "") -> str:
+    return f"~{trophies:{spec}}" if estimated else f"{trophies:{spec}}"
 
 
 def _render_day(
@@ -1908,11 +2340,14 @@ def _render_day(
     bod: int | None = None,
     bod_rank: int | None = None,
     tracked: bool = True,
+    eod_estimated: bool = False,
+    bod_estimated: bool = False,
+    reset: bool = False,
 ) -> Image.Image:
     rows = legend_day_rows(len(attacks), len(defenses), cap)
     height = legend_day_height(rows)
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), GW_FRAME)
-    draw = ImageDraw.Draw(canvas, "RGBA")
+    draw = _Pen(canvas)
     trophy = _TrophyIcon(trophy_icon)
     _window(canvas, draw, height)
     if flag:
@@ -1925,21 +2360,22 @@ def _render_day(
     if today:
         right = ("Total:", str(trophies) if trophies is not None else "\u2014")
     else:  # the date is in the band; the right shows where the day began
-        right = ("BOD:", str(bod) if bod is not None else "\u2014")
+        right = ("BOD:", _approx(bod, bod_estimated) if bod is not None else "\u2014")
+    left = _approx(eod, eod_estimated) if eod is not None else None
     _day_player_bar(
-        canvas, draw, trophy, player_name, rank, right, eod, eod_rank, None if today else bod_rank
+        canvas, draw, trophy, player_name, rank, right, left, eod_rank, None if today else bod_rank
     )
     _toggle(canvas, draw, DAY_TOGGLE, grid=False)
     offense = sum(b.trophies for b in attacks) if tracked else None
     defense = sum(b.trophies for b in defenses) if tracked else None
     title = "Current League Day" if today else f"League Day · {day_short}"
-    _day_band(canvas, draw, trophy, title, offense, defense)
+    _day_band(canvas, draw, trophy, title, offense, defense, reset)
 
     for side, (kind, battles) in enumerate((("attack", attacks), ("defense", defenses))):
         shown = battles[-rows:]
         for i in range(rows):
             _day_slot(canvas, draw, trophy, day_slot_box(side, i), kind, shown[i] if i < len(shown) else None)
-    return canvas.resize((WIDTH, height), Image.Resampling.LANCZOS)
+    return canvas
 
 
 BAR_NUMBER = 18  # trophy numbers in the player bar (labels are 19)
@@ -1952,7 +2388,7 @@ def _day_player_bar(
     name: str,
     rank: int | None,
     right: tuple[str, str],
-    eod: int | None,
+    eod: str | None,
     eod_rank: int | None,
     right_rank: int | None = None,
 ) -> None:
@@ -1976,7 +2412,7 @@ def _day_player_bar(
     limit = label_right - _game_text(draw, label_right, cy, label, 19, anchor="r")
 
     if eod is not None:
-        parts = [("EOD:", 19, WHITE, 0), (str(eod), BAR_NUMBER, PALE_YELLOW, _px(8))]
+        parts = [("EOD:", 19, WHITE, 0), (eod, BAR_NUMBER, PALE_YELLOW, _px(8))]
         if eod_rank:
             parts.append((f"(#{eod_rank})", BAR_NUMBER - 1, WHITE, _px(6)))
         widths = [_runs_width(_runs(t, _game_fonts(sz))) + gap for t, sz, _, gap in parts]
@@ -1992,13 +2428,14 @@ def _day_player_bar(
         x += _game_text(draw, x, cy, f"#{rank}", 20) + _px(5)
     room = limit - _px(20) - x
     runs, size = _fit_game(name, 20, 12, room)
-    if not runs:
-        runs, size = _fit_game("?", 20, 20, room)
     _game_text(draw, x, cy, runs, size, PALE_YELLOW)
 
 
+RESET_NOTE = "\u21ba Beginning of day trophies reset to 5000"  # as under the table of /legends logs
+
+
 def _day_band(
-    canvas, draw, trophy: _TrophyIcon, title: str, offense: int | None, defense: int | None
+    canvas, draw, trophy: _TrophyIcon, title: str, offense: int | None, defense: int | None, reset: bool
 ) -> None:
     y0 = DAY_BAND[1]
     _band(canvas, draw, y0)
@@ -2010,6 +2447,8 @@ def _day_band(
     icon_cx = max(468.5, (title_end + _px(20) + net_w) / SCALE + 23)
     trophy.draw(canvas, draw, _px(icon_cx), cy + _px(1), 37)
     _game_text(draw, _px(icon_cx - 19), cy, net, 22, (251, 250, 206), anchor="r")
+    if reset:
+        _game_text(draw, _px(SUB_COLS[1][0] + 6), cy, RESET_NOTE, 17, PALE_YELLOW)
     _band_totals(canvas, draw, trophy, y0, offense, defense)
 
 
@@ -2021,7 +2460,10 @@ def _day_slot(canvas, draw, trophy: _TrophyIcon, box, kind: str, battle: ArmyBat
     x0, y0 = box[0], box[1]
     cy = _px(y0 + 16)
     trophy.draw(canvas, draw, _px(x0 + 440.5), _px(y0 + 17), 27)
-    _game_text(draw, _px(x0 + 418), cy, f"{battle.trophies:+d}", 14, anchor="r")
+    change = signed(battle.trophies) if kind == "attack" else defense_change(battle.trophies)
+    if battle.autofill and battle.estimated:
+        change = f"~{change}"
+    _game_text(draw, _px(x0 + 418), cy, change, 14, anchor="r")
     name_x = _px(x0 + 6)
     label = "Attack" if kind == "attack" else "Defense"
     if battle.autofill:  # as in the game: "Auto Defense", a little indented, no stars or %
@@ -2041,9 +2483,7 @@ def _day_slot(canvas, draw, trophy: _TrophyIcon, box, kind: str, battle: ArmyBat
         _game_text(draw, name_x, cy, label, 14, ESTIMATE_TEXT)
         return
     room = pct_right - max(pct_w, _px(40)) - _px(10) - name_x
-    runs, size = _fit_game(battle.opponent or "?", 14.5, 11, room)
-    if not runs:
-        runs, size = _fit_game("?", 14.5, 14.5, room)
+    runs, size = _fit_game(_opponent(battle, _game_fonts(14.5)), 14.5, 11, room)
     _game_text(draw, name_x, cy, runs, size)
 
 
@@ -2073,6 +2513,7 @@ def ranked_week_height(rows: int) -> int:
 def render_ranked_week(
     *,
     player_name: str,
+    player_tag: str | None = None,
     trophies: int | None,
     cap: int | None,
     attacks: Sequence[ArmyBattle],
@@ -2081,16 +2522,20 @@ def render_ranked_week(
     rank: int | None = None,
     flag: bytes | None = None,
     tracked: bool = True,
+    when: str | None = None,
 ) -> bytes:
     """PNG of a weekly ranked tournament as the game's battle log grid view.
 
+    ``player_tag`` stands in for a name that shows nothing.
     ``trophies``: the player's tournament trophies (the "Total"); ``cap``: the weekly attack cap
     (None when unknown); ``attacks``/``defenses``: the week's battles, chronological;
     ``trophy_icon``: image bytes for the trophy; ``rank``: when known; ``flag``: the player's
-    country flag (image bytes), top left; ``tracked``: False when nobody recorded the week."""
+    country flag (image bytes), top left; ``tracked``: False when nobody recorded the week; ``when``:
+    which week it was, for one that's over ("Week of Dec 14 – Dec 21")."""
     with _RENDER_LOCK:
         battles = list(attacks), list(defenses)
-        image = _render_week(player_name, trophies, cap, *battles, trophy_icon, rank, flag, tracked)
+        name = _name_or_tag(player_name, player_tag or "?", _game_fonts(18))
+        image = _render_week(name, trophies, cap, *battles, trophy_icon, rank, flag, tracked, when)
     buf = io.BytesIO()
     image.save(buf, "PNG")
     return buf.getvalue()
@@ -2106,18 +2551,19 @@ def _render_week(
     rank: int | None,
     flag: bytes | None = None,
     tracked: bool = True,
+    when: str | None = None,
 ) -> Image.Image:
     rows = ranked_week_rows(len(attacks), len(defenses), cap)
     height = ranked_week_height(rows)
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), GW_FRAME)
-    draw = ImageDraw.Draw(canvas, "RGBA")
+    draw = _Pen(canvas)
     trophy = _TrophyIcon(trophy_icon)
     _window(canvas, draw, height)
     if flag:
         _draw_flag(canvas, draw, flag)
     offense = sum(b.trophies for b in attacks) if tracked else None
     defense = sum(b.trophies for b in defenses) if tracked else None
-    _week_band(canvas, draw, trophy, player_name, rank, trophies, offense, defense)
+    _week_band(canvas, draw, trophy, player_name, rank, trophies, offense, defense, when)
     slots = rows * GRID_PER_SIDE
     for side, (kind, battles) in enumerate((("attack", attacks), ("defense", defenses))):
         shown = battles[-slots:]
@@ -2125,7 +2571,7 @@ def _render_week(
             _grid_tile(
                 canvas, draw, trophy, grid_tile_box(side, i), kind, shown[i] if i < len(shown) else None
             )
-    return canvas.resize((WIDTH, height), Image.Resampling.LANCZOS)
+    return canvas
 
 
 def _week_band(
@@ -2137,10 +2583,11 @@ def _week_band(
     total: int | None,
     offense: int | None,
     defense: int | None,
+    when: str | None = None,
 ) -> None:
     """The grid view's banner: ``#rank`` and the name on the left, ``Total: 975`` and a big trophy
-    in the middle, the view toggle (grid highlighted) on the right, then the attack and defense
-    totals."""
+    in the middle, the view toggle (grid highlighted) on the right (before it ``when`` a past week was),
+    then the attack and defense totals."""
     y0 = WEEK_BAND_Y
     _band(canvas, draw, y0)
     _toggle(canvas, draw, (881.0, y0 + 9, 975.0, y0 + 55), grid=True)
@@ -2162,10 +2609,10 @@ def _week_band(
         lx += _game_text(draw, lx, cy, f"#{rank}", 22) + _px(7)
     room = x - _px(24) - lx
     runs, name_size = _fit_game(name, 18, 12, room)
-    if not runs:
-        runs, name_size = _fit_game("?", 18, 18, room)
     _game_text(draw, lx, cy, runs, name_size)
-    _band_totals(canvas, draw, trophy, y0, offense, defense)
+    if when:
+        _game_text(draw, _px(866), cy, when.replace("\xa0", " "), 18, PALE_YELLOW, anchor="r")
+    _band_totals(canvas, draw, trophy, y0, offense, defense, gains=True)
 
 
 def _grid_tile(canvas, draw, trophy: _TrophyIcon, box, kind: str, battle: ArmyBattle | None) -> None:
@@ -2227,8 +2674,11 @@ def star_counts(stars: Iterable[int | None]) -> StarCounts:
 class SeasonPoint:
     """One legend day of the season: end-of-day trophies (today: trophies now; None when nobody
     knows them), the day's net (None without battles), trophies won and lost (``defense`` is
-    signed), battles fought, the global rank at the end of the day (None when unknown), and whether
-    the day was ``tracked``: if not, nobody knows its battles."""
+    signed), battles fought, the global rank at the end of the day (None when unknown), whether the
+    day was a weekly tournament's (below Legend League I), where defenses earn trophies, whether
+    it was ``tracked``: if not, nobody knows its battles, whether only ``partial``: it had more,
+    whether it's a Monday that the weekly ``reset`` began at 5000, and whether its trophies are ``estimated``:
+    the last count of a day whose end nobody knows (``~626``)."""
 
     day: date
     end: int | None = None
@@ -2238,10 +2688,24 @@ class SeasonPoint:
     attacks: int = 0
     defenses: int = 0
     rank: int | None = None
+    weekly: bool = False
     tracked: bool = True
+    partial: bool = False
+    reset: bool = False
+    estimated: bool = False
+
+    @property
+    def end_text(self) -> str:
+        return _approx(self.end, self.estimated, ",")
+
+    @property
+    def defense_text(self) -> str:
+        """``−120`` or ``+45``; without any, ``−0`` in Legend League I and ``+0`` below it."""
+        return _signed(self.defense) if self.defense else "+0" if self.weekly else "−0"
 
 
-MAX_DETAIL_HEROES = 4
+DETAIL_HEROES = 4  # the most used, on every detailed card
+OFTEN_USED = 0.1  # of the attacks: another hero with that many is on it too
 
 
 @dataclass(frozen=True)
@@ -2259,10 +2723,16 @@ class SeasonDetails:
     def level(self, unit: Unit) -> int | None:
         return self.levels.get(unit.name) if self.levels and unit.name else None
 
+    @property
+    def shown_heroes(self) -> tuple[HeroUsage, ...]:
+        """The heroes on the card, most used first: whoever switches between two armies has up to six."""
+        often = sum(h.uses >= OFTEN_USED * self.attacks for h in self.heroes)
+        return self.heroes[: max(DETAIL_HEROES, often)]
+
     def icon_names(self) -> set[str]:
         """Units drawn on the card, for fetching their icons."""
         names: set[str] = set()
-        for h in self.heroes[:MAX_DETAIL_HEROES]:
+        for h in self.shown_heroes:
             names |= {u.name for u in (h.hero, *h.equipment, *([h.pet] if h.pet else [])) if u.name}
         if self.army is not None:
             names |= self.army.army.names()
@@ -2273,10 +2743,13 @@ class SeasonDetails:
 class SeasonCard:
     """What the season card shows. ``days``: every legend day of the season window, in order;
     ``today``: the index of today in ``days`` while the season runs, None once it's over;
-    ``trophies``: now (or final); ``rank``: the global rank, live when ``rank_day`` is None, else
+    ``trophies``: now (or final); ``trophies_day``: the day they're from when they couldn't be read
+    today, which is then left out; ``trophies_estimated``: the last count, which isn't the game's own
+    final (``~5,303``) and isn't called that; ``rank``: the global rank, live when ``rank_day`` is None, else
     at the end of that day; ``cap``: battles a day (None for tiers without a daily cap). The
     per-day averages are over the days with battles of that kind (``attack_days``,
-    ``defense_days``)."""
+    ``defense_days``; ``net_days`` with either). ``auto_defenses``: how many of ``defenses`` the
+    game filled in, which have no stars."""
 
     player_name: str
     player_tag: str
@@ -2284,6 +2757,8 @@ class SeasonCard:
     days: tuple[SeasonPoint, ...]
     today: int | None = None
     trophies: int | None = None
+    trophies_day: date | None = None
+    trophies_estimated: bool = False
     league: str | None = None
     rank: int | None = None
     rank_day: date | None = None
@@ -2293,26 +2768,34 @@ class SeasonCard:
     net_per_day: float | None = None
     attack_days: int = 0
     defense_days: int = 0
+    net_days: int = 0
     attacks: int = 0
     defenses: int = 0
     attack_stars: StarCounts = StarCounts()
     defense_stars: StarCounts = StarCounts()
+    auto_defenses: int = 0
     clan_name: str | None = None  # the player's clan, over their name with its badge
+    clan_tag: str | None = None  # for a name that shows nothing
     clan_badge: bytes | None = None
+    icons: Mapping[str, bytes] = field(default_factory=dict)  # the game's pictures, by emoji name
     details: SeasonDetails | None = None  # the extra panels under the star breakdowns
-
-    @property
-    def played_days(self) -> int:
-        return sum(1 for p in self.days if p.net is not None)
 
     @property
     def shown(self) -> tuple[SeasonPoint, ...]:
         """The days the chart and the day strip show: the season so far (all of it once over)."""
-        return self.days if self.today is None else self.days[: self.today + 1]
+        if self.today is None:
+            return self.days
+        return self.days[: self.today + (self.trophies_day is None)]
 
     @property
     def peak(self) -> int | None:
         return max((p.end for p in self.shown if p.end is not None), default=None)
+
+    def icon_names(self) -> set[str]:
+        """The game's pictures on the card, for fetching them. A missing trophy or star is drawn, and a
+        league nobody knows has no badge."""
+        names = {TROPHY_ICON, STAR_ICON, "ui_sword", "ui_shield"}
+        return names | {league_key(self.league)} if self.league else names
 
 
 # Star breakdown ramps, 0★ to 3★: one hue each, lighter = more stars (validated as ordinal ramps
@@ -2336,36 +2819,36 @@ TRAJ_Y = STATS_Y + STATS_H + 14
 TRAJ_HEAD = 92  # panel top to the plot
 PLOT_L = PAD + 70  # y-axis labels sit in the gutter left of this
 PLOT_R = WIDTH - PAD - 26
+LABEL_R = PLOT_R + 18  # a point's label may stand in the panel's margin beside the chart
 PLOT_TOP = TRAJ_Y + TRAJ_HEAD
 PLOT_H = 236
-STRIP_GAP = 26  # plot bottom to the day strip
-STRIP_ROW_H = 92
-STRIP_END_H = 18  # a wrapped strip's extra line: the day's final trophies and global rank
-STRIP_ROW_GAP = 10
-TRAJ_FOOT = 14
-MAX_STRIP_COLS = 13  # more days than this: the strip wraps and only key points are labelled
-WRAPPED_STRIP_COLS = 10  # days a row once the strip wraps
 LABEL_MIN_GAP = 64  # labelled points closer than this (dense chart) drop the less important label
-DAY_END_MARGIN = 6  # least space left in a day's cell beside its trophies and rank
+LABEL_GAP = 3  # between the labels of two days that stand side by side
+# Where a point's trophies and its global rank stand, from the middle of its dot: over and under it, both
+# under it, or both over it.
+LABEL_SPOTS = ((-21, 21), (21, 42), (-42, -21))
+STRIP_GAP = 26  # plot bottom to the day strip
+WEEK = 7  # days in a row of the strip: a season is whole weeks from a Monday
+STRIP_L, STRIP_R = PAD + 12, WIDTH - PAD - 12
+STRIP_ROW_H = 98
+STRIP_END_H = 22  # the line with a day's final trophies and global rank
+STRIP_ROW_GAP = 14
+TRAJ_FOOT = 16
 STARS_H = 252
 SECTION_GAP = 14
 
 
 def strip_rows(days: int) -> int:
-    """Rows of the day strip: one, aligned with the chart's points, up to MAX_STRIP_COLS days;
-    beyond that up to WRAPPED_STRIP_COLS days a row."""
-    return 1 if days <= MAX_STRIP_COLS else math.ceil(days / WRAPPED_STRIP_COLS)
+    return max(1, math.ceil(days / WEEK))
 
 
-def strip_row_height(days: int) -> int:
-    """A wrapped strip adds each day's trophies and rank, which the chart then can't label."""
-    return STRIP_ROW_H + (STRIP_END_H if strip_rows(days) > 1 else 0)
+def strip_row_height(card: SeasonCard) -> int:
+    return STRIP_ROW_H + (STRIP_END_H if _ends_in_strip(card) else 0)
 
 
 def trajectory_height(card: SeasonCard) -> int:
-    days = len(card.shown)
-    rows = strip_rows(days)
-    strip = rows * strip_row_height(days) + (rows - 1) * STRIP_ROW_GAP
+    rows = strip_rows(len(card.shown))
+    strip = rows * strip_row_height(card) + (rows - 1) * STRIP_ROW_GAP
     return TRAJ_HEAD + PLOT_H + STRIP_GAP + strip + TRAJ_FOOT
 
 
@@ -2387,11 +2870,12 @@ def render_legend_season(card: SeasonCard) -> bytes:
 def _render_season(card: SeasonCard) -> Image.Image:
     height = season_height(card)
     canvas = Image.new("RGB", (_px(WIDTH), _px(height)), BG)
-    draw = ImageDraw.Draw(canvas, "RGBA")
+    draw = _Pen(canvas)
+    images = _IconImages(card.icons)
     _backdrop(canvas)
-    _season_header(canvas, draw, card)
+    _season_header(canvas, draw, card, images)
     _season_stats(canvas, draw, card)
-    _season_trajectory(canvas, draw, card)
+    _season_trajectory(canvas, draw, card, images)
     top = stars_top(card)
     half = (WIDTH - 2 * PAD - 12) / 2
     _stars_panel(
@@ -2403,6 +2887,7 @@ def _render_season(card: SeasonCard) -> Image.Image:
         "triples",
         card.attack_stars,
         OFFENSE_RAMP,
+        images,
     )
     _stars_panel(
         canvas,
@@ -2413,10 +2898,12 @@ def _render_season(card: SeasonCard) -> Image.Image:
         "triples against",
         card.defense_stars,
         DEFENSE_RAMP,
+        images,
+        card.auto_defenses,
     )
     if card.details is not None:
-        _season_details(canvas, draw, card.details, top + STARS_H + DETAILS_GAP)
-    return canvas.resize((WIDTH, height), Image.Resampling.LANCZOS)
+        _season_details(canvas, draw, card.details, top + STARS_H + DETAILS_GAP, over=card.today is None)
+    return canvas
 
 
 def _count(n: int, noun: str) -> str:
@@ -2428,21 +2915,24 @@ def _sign_color(n: float) -> RGB:
 
 
 def _gradient_runs(canvas: Image.Image, x: int, baseline: int, runs: Sequence[Run]) -> None:
-    """Runs filled with the cream to gold title gradient."""
-    if not runs:
-        return
+    """Runs filled with the cream to gold title gradient; emojis keep their own colours."""
     boxes = []
     cx = 0.0
     for s, font in runs:
-        x0, y0, x1, y1 = font.getbbox(s, anchor="ls")
-        boxes.append((cx + x0, y0, cx + x1, y1))
+        if isinstance(font, _EmojiFont):
+            font.draw(canvas, x + cx, baseline, s)
+        else:
+            x0, y0, x1, y1 = font.getbbox(s, anchor="ls")
+            boxes.append((cx + x0, y0, cx + x1, y1))
         cx += font.getlength(s)
+    if not boxes:
+        return
     left = min(0, min(b[0] for b in boxes))
     top = min(b[1] for b in boxes)
     right = max(cx, max(b[2] for b in boxes))
     bottom = max(b[3] for b in boxes)
     mask = Image.new("L", (math.ceil(right - left) + 2, math.ceil(bottom - top) + 2), 0)
-    _draw_runs(ImageDraw.Draw(mask), -left, -top, runs, 255)
+    _draw_runs(ImageDraw.Draw(mask), -left, -top, runs, 255, emojis=False)
     gradient = _gradient(mask.size, TITLE_GRADIENT, vertical=True)
     canvas.paste(gradient, (round(x + left), round(baseline + top)), mask)
 
@@ -2450,18 +2940,20 @@ def _gradient_runs(canvas: Image.Image, x: int, baseline: int, runs: Sequence[Ru
 # ------------------------------------------------------------------ header
 
 
-def _season_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard) -> None:
-    """Left, the player: their clan over their name, then tag and league. Middle, the season.
-    Right, trophies (now, or final) and the global rank."""
+def _season_header(
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard, images: _IconImages
+) -> None:
+    """Left, the player: their clan over their name, then tag and league (the tag only once). Middle,
+    the season. Right, trophies (now, or final) and the global rank."""
     _draw_logo(canvas, draw)
-    right = _season_trophies(canvas, draw, card)
+    right = _season_trophies(canvas, draw, card, images)
     middle = _px(SEASON_CENTER_X)
-    _season_block(draw, card, middle, right - _px(24))
+    _season_block(draw, card, middle, right - _px(14))
 
     x = _px(PAD + LOGO_SIZE + 22)
     max_w = middle - _px(24) - x
     _season_clan(canvas, draw, card, x, max_w)
-    name = card.player_name.strip() or card.player_tag
+    name = _name_or_tag(card.player_name, card.player_tag, (_cinzel(34), *_fallback_fonts(34)))
     runs: list[Run] = []
     for size in range(34, 21, -1):
         runs = _runs(name, (_cinzel(size), *_fallback_fonts(size)))
@@ -2469,18 +2961,22 @@ def _season_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonC
             break
     else:
         runs = fit_runs(name, (_cinzel(22), *_fallback_fonts(22)), max_w)
-    if not runs:
-        runs = _runs(card.player_tag, (_cinzel(30),))
     _gradient_runs(canvas, x, _px(HEADER_TOP + 58), runs)
 
     font = _inter(16, 500)
-    base = _px(HEADER_TOP + 86)
-    draw.text((x, base), card.player_tag, font=font, fill=MUTED, anchor="ls")
-    if card.league:
-        sx = x + font.getlength(card.player_tag) + _px(10)
+    base, sx = _px(HEADER_TOP + 86), x
+    if name != card.player_tag:
+        draw.text((x, base), card.player_tag, font=font, fill=MUTED, anchor="ls")
+        sx += font.getlength(card.player_tag) + _px(10)
+    if card.league and sx > x:
         draw.text((sx, base), "|", font=font, fill=DIM, anchor="ls")
         sx += font.getlength("|") + _px(10)
-        league = fit_runs(card.league, _text_fonts(16, 600), x + max_w - sx)
+    if card.league:
+        badge = images.get(league_key(card.league), _px(26))
+        if badge is not None:
+            canvas.paste(badge, (round(sx), base - _px(6) - badge.height // 2), badge)
+            sx += badge.width + _px(6)
+        league = fit_runs(card.league, _text_fonts(16, 600), middle - _px(16) - sx)
         _draw_runs(draw, sx, base, league, TEXT)
     rule = _px(HEAD_RULE_Y)
     draw.line((_px(PAD), rule, _px(WIDTH - PAD), rule), fill=BORDER, width=_px(1))
@@ -2491,8 +2987,8 @@ def _season_clan(
 ) -> None:
     """Over the player's name: their clan's badge and name in gold (just "LEGEND LOGS" without a
     clan)."""
-    base = _px(HEADER_TOP + 18)
-    name = (card.clan_name or "").strip()
+    base, fonts = _px(HEADER_TOP + 18), _text_fonts(15, 700)
+    name = _name_or_tag(card.clan_name, card.clan_tag or "", fonts)
     if not name:
         _tracked(draw, x, base, "LEGEND LOGS", _inter(13, 600), GOLD, _px(1.9), "left")
         return
@@ -2501,7 +2997,7 @@ def _season_clan(
         canvas.paste(badge, (x, base - _px(5) - badge.height // 2), badge)
         x += badge.width + _px(8)
         max_w -= badge.width + _px(8)
-    _draw_runs(draw, x, base, fit_runs(name, _text_fonts(15, 700), max_w), GOLD)
+    _draw_runs(draw, x, base, fit_runs(name, fonts, max_w), GOLD)
 
 
 def _season_block(draw: ImageDraw.ImageDraw, card: SeasonCard, x: int, right: int) -> None:
@@ -2517,30 +3013,38 @@ def _season_block(draw: ImageDraw.ImageDraw, card: SeasonCard, x: int, right: in
         x += 2 * r + _px(8)
         parts = [("Active season", TEXT), ("  ·  ", DIM), (f"Day {card.today + 1} of {total}", MUTED)]
     else:
-        parts = [("Final", TEXT), ("  ·  ", DIM), (f"{total} days", MUTED)]
+        over = "Season over" if card.trophies_estimated else "Final"
+        parts = [(over, TEXT), ("  ·  ", DIM), (f"{total} days", MUTED)]
     for text, fill in parts:
         draw.text((x, base), text, font=font, fill=fill, anchor="ls")
         x += font.getlength(text)
 
 
-def _season_trophies(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard) -> int:
+def _season_trophies(
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard, images: _IconImages
+) -> int:
     """Top right: trophies now (or final) in the gold gradient with a cup, and the global rank
     under them. Returns the trophies' left edge (drawing scale): the season's name is on their
     row, not on the rank's."""
     right = _px(WIDTH - PAD)
     label = "CURRENT TROPHIES" if card.today is not None else "FINAL TROPHIES"
+    if card.trophies_estimated:
+        label = "LAST COUNT"
+    if (day := card.trophies_day) is not None:
+        label = f"TROPHIES ON {day:%b} {day.day}".upper()
     label_font = _inter(12, 700)
     _tracked(draw, right, _px(HEADER_TOP + 18), label, label_font, DIM, _px(1.6), "right")
     left = right - sum(label_font.getlength(c) for c in label) - _px(1.6) * (len(label) - 1)
 
-    value = f"{card.trophies:,}" if card.trophies is not None else "—"
+    value = _approx(card.trophies, card.trophies_estimated, ",") if card.trophies is not None else "—"
     big = _inter(46, 700)
     base = _px(HEADER_TOP + 62)
     vx = right - big.getlength(value)
     _gradient_runs(canvas, round(vx), base, [(value, big)])
     cup = _px(34)
     cx = vx - _px(10) - 0.54 * cup
-    _trophy(draw, cx, base - _px(13), cup, GOLD)
+    if not images.paste(canvas, TROPHY_ICON, cx, base - _px(16.5), 34):
+        _trophy(draw, cx, base - _px(13), cup, GOLD)
     left = min(left, cx - 0.54 * cup)
 
     if card.rank is not None:
@@ -2567,10 +3071,11 @@ def _fmt_avg(value: float | None) -> str:
 
 def _season_stats(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard) -> None:
     """Average offense, defense and net a day (each over the days with battles of that kind),
-    and today so far (the last day, once the season is over)."""
+    and today so far (the last day, once the season is over; no tile when today couldn't be read)."""
     y0, y1 = STATS_Y, STATS_Y + STATS_H
-    w = (WIDTH - 2 * PAD - 3 * STAT_GAP - TODAY_TILE_W) / 3
-    for i in range(4):
+    today_w = 0 if card.trophies_day is not None else STAT_GAP + TODAY_TILE_W
+    w = (WIDTH - 2 * PAD - 2 * STAT_GAP - today_w) / 3
+    for i in range(4 if today_w else 3):
         x0 = PAD + i * (w + STAT_GAP)
         x1 = x0 + (w if i < 3 else TODAY_TILE_W)
         box = (_px(x0), _px(y0), _px(x1), _px(y1))
@@ -2578,12 +3083,12 @@ def _season_stats(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCa
     tiles = (
         ("AVG. DAILY OFFENSE", card.offense_per_day, card.attack_days),
         ("AVG. DAILY DEFENSE", card.defense_per_day, card.defense_days),
-        ("AVG. DAILY NET", card.net_per_day, card.played_days),
+        ("AVG. DAILY NET", card.net_per_day, card.net_days),
     )
     big = _inter(32, 700)
     for i, (label, value, days) in enumerate(tiles):
         x = _px(PAD + i * (w + STAT_GAP) + 18)
-        _tracked(draw, x, _px(y0 + 30), label, _inter(11, 700), DIM, _px(1.3), "left")
+        _tracked(draw, x, _px(y0 + 30), label, _inter(11, 700), MUTED, _px(1.3), "left")
         text = _fmt_avg(value)
         fill = DIM if value is None else _sign_color(round(value))
         draw.text((x, _px(y0 + 74)), text, font=big, fill=fill, anchor="ls")
@@ -2592,10 +3097,11 @@ def _season_stats(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCa
             (x + big.getlength(text) + _px(9), _px(y0 + 74)),
             sub,
             font=_inter(12, 500),
-            fill=DIM,
+            fill=MUTED,
             anchor="ls",
         )
-    _today_tile(draw, card, PAD + 3 * (w + STAT_GAP))
+    if today_w:
+        _today_tile(draw, card, PAD + 3 * (w + STAT_GAP))
 
 
 def _today_tile(draw: ImageDraw.ImageDraw, card: SeasonCard, x0: float) -> None:
@@ -2607,13 +3113,13 @@ def _today_tile(draw: ImageDraw.ImageDraw, card: SeasonCard, x0: float) -> None:
         label, lx = "TODAY SO FAR", x + 2 * r + _px(8)
     else:
         label, lx = "LAST DAY", x
-    _tracked(draw, lx, _px(STATS_Y + 30), label, _inter(11, 700), DIM, _px(1.3), "left")
+    _tracked(draw, lx, _px(STATS_Y + 30), label, _inter(11, 700), MUTED, _px(1.3), "left")
     offense, defense = (point.offense, point.defense) if point else (0, 0)
     big = _inter(34, 700)
     if point is not None and not point.tracked:
         draw.text((x, _px(STATS_Y + 74)), "—", font=big, fill=DIM, anchor="ls")
         return
-    net = _signed(offense + defense)
+    net = _signed(offense + defense) + "*" * (point is not None and point.partial)
     draw.text((x, _px(STATS_Y + 74)), net, font=big, fill=_sign_color(offense + defense), anchor="ls")
 
     right = _px(x0 + TODAY_TILE_W - 18)
@@ -2621,11 +3127,13 @@ def _today_tile(draw: ImageDraw.ImageDraw, card: SeasonCard, x0: float) -> None:
     bold, font = _inter(13, 700), _inter(13, 500)
     lines = (
         (point.attacks if point else 0, "attacks", offense, _signed(offense) if offense else "+0"),
-        (point.defenses if point else 0, "defenses", defense, _signed(defense) if defense else "−0"),
+        (point.defenses if point else 0, "defenses", defense, point.defense_text if point else "−0"),
     )
     for k, (n, noun, trophies, text) in enumerate(lines):
         base = _px(STATS_Y + 56 + k * 22)
         count = f"{n}/{card.cap}" if card.cap is not None else str(n)
+        if count == "1":
+            noun = noun.removesuffix("s")
         draw.text((lx, base), count, font=bold, fill=TEXT, anchor="ls")
         draw.text((lx + bold.getlength(count) + _px(5), base), noun, font=font, fill=MUTED, anchor="ls")
         draw.text((right, base), text, font=bold, fill=_sign_color(trophies), anchor="rs")
@@ -2648,6 +3156,12 @@ def _nice_ticks(lo: float, hi: float, target: int = 4) -> list[int]:
     start = math.floor(lo / step) * step
     end = math.ceil(hi / step) * step
     return list(range(int(start), int(end) + 1, step))
+
+
+def _chart_ticks(trophies: Sequence[int]) -> list[int]:
+    """The trophies at the chart's lines, with room for the labels above and below the points."""
+    pad = (max(trophies) - min(trophies)) * 0.35 + 10
+    return [t for t in _nice_ticks(min(trophies) - pad, max(trophies) + pad) if t >= 0]
 
 
 def _smooth(points: Sequence[tuple[float, float]], steps: int = 12) -> list[tuple[float, float]]:
@@ -2684,15 +3198,23 @@ def _smooth(points: Sequence[tuple[float, float]], steps: int = 12) -> list[tupl
     return out
 
 
-def _season_trajectory(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard) -> None:
+def _season_trajectory(
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard, images: _IconImages
+) -> None:
     """Trophies at the end of each day of the season so far (today: now), a smooth line broken
     where a day's aren't known, each point labelled with its trophies and global rank (on a long
     season, only the key points), and the day strip under it."""
     top = TRAJ_Y
     _card_panel(canvas, top, trajectory_height(card))
     _panel_title(draw, top, "SEASON TRAJECTORY")
-    sub = "Trophies at the end of each day · global rank"
-    draw.text((_px(PAD + 22), _px(top + 54)), sub, font=_inter(13, 500), fill=DIM, anchor="ls")
+    sub = "Trophies at the end of each day"
+    if any(p.rank is not None for _, p in _chart_points(card)):
+        sub += " · global rank"
+    if any(p.reset for p in card.shown):
+        sub += " · ↺ beginning of day trophies reset to 5000"
+    if any(p.partial for p in card.shown):
+        sub += " · * only part of this day was recorded"
+    draw.text((_px(PAD + 22), _px(top + 54)), sub, font=_inter(13, 500), fill=MUTED, anchor="ls")
     if (peak := card.peak) is not None:
         right = _px(WIDTH - PAD - 22)
         value = f"{peak:,}"
@@ -2702,17 +3224,11 @@ def _season_trajectory(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Sea
         draw.text((label_x, _px(top + 30)), "season peak", font=_inter(13, 500), fill=MUTED, anchor="rs")
 
     shown = card.shown
-    n = max(1, len(shown))
-    col = (PLOT_R - PLOT_L) / n
-
-    def x_at(i: int) -> float:
-        return PLOT_L + (i + 0.5) * col
-
+    x_at = _chart_x(len(shown))
     bottom = PLOT_TOP + PLOT_H
     values = [p.end for p in shown if p.end is not None]
     if values:
-        pad = (max(values) - min(values)) * 0.35 + 10  # room for the labels above and below
-        ticks = _nice_ticks(min(values) - pad, max(values) + pad)
+        ticks = _chart_ticks(values)
         lo, hi = ticks[0], ticks[-1]
     else:
         ticks, lo, hi = [], 0, 1
@@ -2725,7 +3241,7 @@ def _season_trajectory(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Sea
         y = _px(y_at(t))
         draw.line((_px(PLOT_L), y, _px(PLOT_R), y), fill=GRID, width=_px(1))
         draw.text(
-            (_px(PLOT_L - 12), _baseline(tick_font, y)), f"{t:,}", font=tick_font, fill=DIM, anchor="rs"
+            (_px(PLOT_L - 12), _baseline(tick_font, y)), f"{t:,}", font=tick_font, fill=MUTED, anchor="rs"
         )
     guide_end = bottom + (STRIP_GAP - 6 if strip_rows(len(shown)) == 1 else 0)
     for i in range(len(shown)):  # a faint dotted guide down each day (to its strip cell when aligned)
@@ -2740,14 +3256,16 @@ def _season_trajectory(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Sea
                 runs.append([])
             continue
         runs[-1].append((x_at(i), y_at(p.end)))
-    curves = [[(_px(x), _px(y)) for x, y in _smooth(r)] for r in runs if r]
+    curves = [_smooth([(_px(x), _px(y)) for x, y in r]) for r in runs if r]
+    taken = Image.new("1", (canvas.width, _px(bottom + STRIP_GAP)))  # where no label should be: line and dots
     if curves:
         _season_area(canvas, curves)
         for c in curves:
             if len(c) > 1:
                 draw.line(c, fill=GOLD, width=_px(2), joint="curve")
+                ImageDraw.Draw(taken).line(c, fill=1, width=_px(2))
 
-    tracked = [(i, p) for i, p in enumerate(shown) if p.end is not None]
+    tracked = _chart_points(card)
     last = tracked[-1][0] if tracked else None
     for i, p in tracked:
         cx, cy = _px(x_at(i)), _px(y_at(p.end))
@@ -2758,37 +3276,61 @@ def _season_trajectory(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Sea
             draw.ellipse((cx - halo, cy - halo, cx + halo, cy + halo), fill=(*GOLD, 40))
         draw.ellipse((cx - r - ring, cy - r - ring, cx + r + ring, cy + r + ring), fill=PANEL_SURFACE)
         draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=GOLD_LIGHT if big else GOLD)
-    for i, p in _labelled(tracked, x_at):
-        _trophy_label(draw, x_at(i), y_at(p.end), p.end)
+        taken.paste(1, (cx - r, cy - r, cx + r, cy + r))
+    points = [(x_at(i), y_at(p.end), p) for i, p in sorted(_labelled(tracked, x_at), key=itemgetter(0))]
+    for (_, _, p), boxes in zip(points, _label_boxes(points, taken), strict=True):
+        _trophy_label(canvas, draw, boxes[0], p.end_text, images)
         if p.rank is not None:
-            _rank_label(draw, x_at(i), y_at(p.end), p.rank)
+            _rank_label(draw, boxes[1], p.rank)
     if not tracked:
         f = _inter(16, 500)
         mid = _baseline(f, _px(PLOT_TOP + PLOT_H / 2))
-        draw.text(
-            (_px((PLOT_L + PLOT_R) / 2), mid), "No legend days recorded yet", font=f, fill=MUTED, anchor="ms"
-        )
-    _day_strip(draw, card, x_at, col)
+        text = "No legend days recorded" + " yet" * (card.today is not None)
+        draw.text((_px((PLOT_L + PLOT_R) / 2), mid), text, font=f, fill=MUTED, anchor="ms")
+    _day_strip(canvas, draw, card, x_at, images)
+
+
+def _chart_x(days: int) -> Callable[[int], float]:
+    """Where on the chart a day is, by its index: ``days`` share the width."""
+    col = (PLOT_R - PLOT_L) / max(1, days)
+    return lambda i: PLOT_L + (i + 0.5) * col
+
+
+def _chart_points(card: SeasonCard) -> list[tuple[int, SeasonPoint]]:
+    """The days whose trophies are known, each with its index."""
+    return [(i, p) for i, p in enumerate(card.shown) if p.end is not None]
+
+
+def _ends_in_strip(card: SeasonCard) -> bool:
+    """Whether the day strip has each day's final trophies and global rank: once the chart has no room to
+    label them all."""
+    points = _chart_points(card)
+    return len(_labelled(points, _chart_x(len(card.shown)))) < len(points)
 
 
 def _labelled(tracked: Sequence[tuple[int, SeasonPoint]], x_at) -> list[tuple[int, SeasonPoint]]:
-    """The points that get labels, most important first: all of them while the strip lines up with
-    the chart; on a long season the latest, the peak, the low and the first, then wherever the
-    line turned or stopped, biggest move first. Any too close to one already kept is skipped. A
-    peak or low held for days is labelled on the first of them that fits."""
+    """The points that get labels, most important first: all of them while the days are far enough
+    apart; on a long season the latest, the peak, the low and the first, then wherever the
+    line turned or stopped, biggest move first. Any too close to one already kept is skipped, but not
+    the peak. A peak or low held for days is labelled on the first of them that fits."""
     if not tracked:
         return []
-    if len(tracked) <= MAX_STRIP_COLS and x_at(1) - x_at(0) >= LABEL_MIN_GAP:
+    if x_at(1) - x_at(0) >= LABEL_MIN_GAP:
         return list(tracked)
     ends = [p.end for _, p in tracked]
     peaks = [t for t in tracked if t[1].end == max(ends)]
     lows = [t for t in tracked if t[1].end == min(ends)]
     kept: list[tuple[int, SeasonPoint]] = []
+
+    def place(point: tuple[int, SeasonPoint]) -> float:
+        i, p = point
+        return _label_x(x_at(i), _trophy_label_width(p.end_text))
+
     for same in ([tracked[-1]], peaks, lows, [tracked[0]], *([t] for t in _turning_points(tracked))):
-        for i, p in same:
-            if all(abs(x_at(i) - x_at(j)) >= LABEL_MIN_GAP for j, _ in kept):
-                kept.append((i, p))
-                break
+        fit = [t for t in same if all(abs(place(t) - place(k)) >= LABEL_MIN_GAP for k in kept)]
+        if same is peaks and tracked[-1] not in peaks:
+            fit += peaks[:1]  # it has its number even right before the latest day
+        kept += fit[:1]
     return kept
 
 
@@ -2805,30 +3347,71 @@ def _turning_points(tracked: Sequence[tuple[int, SeasonPoint]]) -> list[tuple[in
     return [t for _, t in sorted(turns, key=lambda turn: -turn[0])]
 
 
-def _trophy_label(draw: ImageDraw.ImageDraw, x: float, y: float, value: int) -> None:
-    """A dark pill above a point: its trophies in gold and a small cup."""
+def _label_boxes(points: Sequence[tuple[float, float, SeasonPoint]], taken: Image.Image) -> list[list[Box]]:
+    """The boxes of the labels of ``points`` (from left to right, each with the middle of its dot): the
+    trophies and, when it's known, the global rank. They stand over and under the dot, or both on its free
+    side where one of them would cover something on ``taken`` or touch a neighbour's label. Of all ways to
+    place them it's the one where that happens least."""
+    ways: list[tuple[int, list[list[Box]]]] = [(0, [[]])]  # the best one for each place of the last labels
+    for x, y, p in points:
+        longer = []
+        for trophies, rank in LABEL_SPOTS[: 2 if p.rank is None else 3]:
+            boxes = [_label_box(x, y + trophies, _trophy_label_width(p.end_text), 20)]
+            if p.rank is not None:
+                boxes.append(_label_box(x, y + rank, _rank_label_width(p.rank), 18))
+            bad = sum(bool(taken.crop([_px(v) for v in box]).getbbox()) for box in boxes)
+            bad += 10 * (boxes[-1][3] > PLOT_TOP + PLOT_H + STRIP_GAP - 10)  # on the dates of the day strip
+            before = [(n + 10 * sum(_touch(a, b) for a in way[-1] for b in boxes), way) for n, way in ways]
+            n, way = min(before, key=itemgetter(0))
+            longer.append((n + bad, [*way, boxes]))
+        ways = longer
+    return min(ways, key=itemgetter(0))[1][1:]
+
+
+def _touch(a: Box, b: Box) -> bool:
+    """Whether two labels overlap, or stand side by side without a gap that can be seen."""
+    return a[0] < b[2] + LABEL_GAP and b[0] < a[2] + LABEL_GAP and a[1] < b[3] and b[1] < a[3]
+
+
+def _label_box(x: float, y: float, width: float, height: float) -> Box:
+    x = _label_x(x, width)
+    return x - width / 2, y - height / 2, x + width / 2, y + height / 2
+
+
+def _label_x(x: float, width: float) -> float:
+    """The middle of a label ``width`` wide for a point at ``x``: over it, unless it would leave the panel."""
+    return min(max(x, PLOT_L + width / 2), LABEL_R - width / 2)
+
+
+def _trophy_label_width(text: str) -> float:
+    return _inter(12, 700).getlength(text) / SCALE + 6 + 2 + 12 + 4
+
+
+def _rank_label_width(rank: int) -> float:
+    return _inter(11, 600).getlength(f"#{rank:,}") / SCALE + 14
+
+
+def _trophy_label(
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, box: Box, text: str, images: _IconImages
+) -> None:
+    """A dark pill beside a point: its trophies in gold and a small cup."""
     font = _inter(12, 700)
-    text = f"{value:,}"
-    w = font.getlength(text) / SCALE + 8 + 4 + 10 + 7
-    cx = min(max(x, PLOT_L + w / 2), PLOT_R - w / 2)
-    cy = y - 21
-    box = (_px(cx - w / 2), _px(cy - 10), _px(cx + w / 2), _px(cy + 10))
-    draw.rounded_rectangle(box, radius=_px(10), fill=(*SURFACE, 240), outline=(*GOLD, 110), width=_px(1))
-    tx = _px(cx - w / 2 + 8)
-    draw.text((tx, _baseline(font, _px(cy))), text, font=font, fill=GOLD_LIGHT, anchor="ls")
-    _trophy(draw, tx + font.getlength(text) + _px(4 + 5), _px(cy + 1), _px(11), GOLD)
+    x, cy = _px(box[0] + 6), _px((box[1] + box[3]) / 2)
+    at = tuple(_px(v) for v in box)
+    draw.rounded_rectangle(at, radius=_px(10), fill=(*SURFACE, 240), outline=(*GOLD, 110), width=_px(1))
+    draw.text((x, _baseline(font, cy)), text, font=font, fill=GOLD_LIGHT, anchor="ls")
+    cup = x + font.getlength(text) + _px(2 + 6)
+    if not images.paste(canvas, TROPHY_ICON, cup, cy, 12):
+        _trophy(draw, cup, cy + _px(1), _px(11), GOLD)
 
 
-def _rank_label(draw: ImageDraw.ImageDraw, x: float, y: float, rank: int) -> None:
-    """A small chip under a point with the global rank at the end of that day."""
+def _rank_label(draw: ImageDraw.ImageDraw, box: Box, rank: int) -> None:
+    """A small chip beside a point with the global rank at the end of that day."""
     font = _inter(11, 600)
-    text = f"#{rank:,}"
-    w = font.getlength(text) / SCALE + 14
-    cx = min(max(x, PLOT_L + w / 2), PLOT_R - w / 2)
-    cy = y + 21
-    box = (_px(cx - w / 2), _px(cy - 9), _px(cx + w / 2), _px(cy + 9))
-    draw.rounded_rectangle(box, radius=_px(5), fill=(*SURFACE, 235), outline=(*BORDER, 255), width=_px(1))
-    draw.text((_px(cx), _baseline(font, _px(cy))), text, font=font, fill=MUTED, anchor="ms")
+    cx, cy = _px((box[0] + box[2]) / 2), _px((box[1] + box[3]) / 2)
+    at = tuple(_px(v) for v in box)
+    draw.rounded_rectangle(at, radius=_px(5), fill=(*SURFACE, 235), outline=(*BORDER, 255), width=_px(1))
+    draw.text((cx, _baseline(font, cy)), f"#{rank:,}", font=font, fill=MUTED, anchor="ms")
 
 
 def _season_area(canvas: Image.Image, runs: list[list[tuple[float, float]]]) -> None:
@@ -2849,83 +3432,83 @@ def _season_area(canvas: Image.Image, runs: list[list[tuple[float, float]]]) -> 
     canvas.paste(_gradient((w, h), BRAND_GRADIENT), (ox, oy), alpha)
 
 
-def _day_strip(draw: ImageDraw.ImageDraw, card: SeasonCard, x_at, col: float) -> None:
-    """Each day of the season so far: its date, net, trophies won / lost, and attacks / defenses.
-    Up to MAX_STRIP_COLS days sit under their points; more wrap onto rows of their own, with each
-    day's final trophies and global rank. A day nobody tracked has a dash for its battles."""
+def _day_strip(
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, card: SeasonCard, x_at, images: _IconImages
+) -> None:
+    """Each day of the season so far, a week a row: its date, net, trophies won / lost, how many attacks
+    and defenses, and its final trophies and global rank unless the chart has them all. The days of the
+    first week sit under their points. A day nobody tracked has a dash for its battles, one recorded only
+    in part a * after its net, and one that the weekly reset began a ↺ beside its date."""
     shown = card.shown
     top = PLOT_TOP + PLOT_H + STRIP_GAP
-    rows = strip_rows(len(shown))
-    row_h = strip_row_height(len(shown))
-    if rows == 1:
-        cells = [(i, x_at(i), top, col) for i in range(len(shown))]
-    else:
-        per = math.ceil(len(shown) / rows)
-        w = (PLOT_R - PLOT_L) / per
-        cells = [
-            (i, PLOT_L + (i % per + 0.5) * w, top + (i // per) * (row_h + STRIP_ROW_GAP), w)
-            for i in range(len(shown))
-        ]
-    date_font, net_font = _inter(10, 700), _inter(18, 700)
-    narrow = min((w for _, _, _, w in cells), default=col) < 68  # "+320/−296" needs ~61 at 11px
-    small, tiny = _inter(10 if narrow else 11, 500), _inter(10 if narrow else 11, 600)
-    end_size = _day_end_size(shown, cells[0][3]) if rows > 1 else 0
-    for i, cx, ry, w in cells:
-        p = shown[i]
+    row_h, ends = strip_row_height(card), _ends_in_strip(card)
+    one_row = strip_rows(len(shown)) == 1
+    w = (PLOT_R - PLOT_L if one_row else STRIP_R - STRIP_L) / WEEK
+    icons = [images.get(name, _px(15)) for name in ("ui_sword", "ui_shield")]
+    date_font, net_font = _inter(13, 700), _inter(24, 700)
+    small, tiny = _inter(15, 500), _inter(14, 600)
+    for i, p in enumerate(shown):
+        cx = x_at(i) if one_row else STRIP_L + (i % WEEK + 0.5) * w
+        ry = top + (i // WEEK) * (row_h + STRIP_ROW_GAP)
         today = i == card.today
         if today:
-            box = (_px(cx - w / 2 + 2), _px(ry - 6), _px(cx + w / 2 - 2), _px(ry + row_h - 2))
+            box = (_px(cx - w / 2 + 2), _px(ry - 6), _px(cx + w / 2 - 2), _px(ry + row_h + 2))
             draw.rounded_rectangle(box, radius=_px(10), fill=(*GOLD, 18), outline=(*GOLD, 120), width=_px(1))
-        chip_w = min(w - 8, 60)
-        chip = (_px(cx - chip_w / 2), _px(ry), _px(cx + chip_w / 2), _px(ry + 20))
+        chip = (_px(cx - 38), _px(ry), _px(cx + 38), _px(ry + 23))
         outline = (*GOLD, 150) if today else (*BORDER, 255)
         draw.rounded_rectangle(chip, radius=_px(5), fill=(255, 255, 255, 8), outline=outline, width=_px(1))
-        label = f"{p.day:%b %d}".upper()
+        label, color = f"{p.day:%b %d}".upper(), GOLD if today else MUTED
         _tracked(
-            draw,
-            _px(cx),
-            _baseline(date_font, _px(ry + 10)),
-            label,
-            date_font,
-            GOLD if today else MUTED,
-            _px(0.8),
-            "center",
+            draw, _px(cx), _baseline(date_font, _px(ry + 11.5)), label, date_font, color, _px(0.8), "center"
         )
-        if p.tracked and (p.end is not None or p.attacks or p.defenses):
-            net, y = p.offense + p.defense, _px(ry + 48)
-            draw.text((_px(cx), y), _signed(net), font=net_font, fill=_sign_color(net), anchor="ms")
-            lost = f"+{p.defense}" if p.defense > 0 else f"−{-p.defense}"
-            draw.text((_px(cx), _px(ry + 66)), f"+{p.offense}/{lost}", font=small, fill=MUTED, anchor="ms")
-            draw.text((_px(cx), _px(ry + 84)), f"{p.attacks}/{p.defenses}", font=tiny, fill=DIM, anchor="ms")
+        if p.reset:
+            draw.text((_px(cx + 43), _px(ry + 18)), "↺", font=_inter(15, 600), fill=MUTED, anchor="ls")
+        recorded = p.tracked and (p.end is not None or p.attacks or p.defenses)
+        if recorded:
+            net, y = p.offense + p.defense, _px(ry + 51)
+            text = _signed(net) + "*" * p.partial
+            draw.text((_px(cx), y), text, font=net_font, fill=_sign_color(net), anchor="ms")
+            both = f"+{p.offense:,}/{p.defense_text}"
+            draw.text((_px(cx), _px(ry + 72)), both, font=small, fill=TEXT, anchor="ms")
+            _day_counts(canvas, draw, _px(cx), _px(ry + 92), p, icons, tiny)
         else:
-            draw.text((_px(cx), _px(ry + 48)), "—", font=net_font, fill=DIM, anchor="ms")
-        if end_size and p.end is not None:
-            x = _px(cx) - _px(_day_end_width(p, end_size)) / 2
-            for text, font, fill in _day_end(p, end_size):
-                draw.text((x, _px(ry + 102)), text, font=font, fill=fill, anchor="ls")
-                x += font.getlength(text)
+            draw.text((_px(cx), _px(ry + 51)), "—", font=net_font, fill=DIM, anchor="ms")
+        if ends and p.end is not None:  # right under a dash: further down it's on the next week's date
+            _day_end(draw, _px(cx), _px(ry + (113 if recorded else 72)), p)
 
 
-def _day_end(p: SeasonPoint, size: int) -> list[tuple[str, ImageFont.FreeTypeFont, RGB]]:
+def _day_counts(
+    canvas: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    cx: int,
+    base: int,
+    p: SeasonPoint,
+    icons: Sequence[Image.Image | None],
+    font: ImageFont.FreeTypeFont,
+) -> None:
+    """A day's attacks after a sword and its defenses after a shield (``icons``), or ``8/8`` without them."""
+    if not all(icons):
+        draw.text((cx, base), f"{p.attacks}/{p.defenses}", font=font, fill=MUTED, anchor="ms")
+        return
+    parts = [(icon, str(n)) for icon, n in zip(icons, (p.attacks, p.defenses), strict=True)]
+    gap, between = _px(4), _px(14)
+    x = cx - (sum(icon.width + gap + font.getlength(n) for icon, n in parts) + between) / 2
+    for icon, n in parts:
+        canvas.paste(icon, (round(x), base - _px(5) - icon.height // 2), icon)
+        x += icon.width + gap
+        draw.text((x, base), n, font=font, fill=MUTED, anchor="ls")
+        x += font.getlength(n) + between
+
+
+def _day_end(draw: ImageDraw.ImageDraw, cx: int, base: int, p: SeasonPoint) -> None:
     """A day's final trophies in gold, then its global rank when it's known: ``5,180 · #2,203``."""
-    parts = [(f"{p.end:,}", _inter(size, 700), GOLD_LIGHT)]
+    parts = [(p.end_text, _inter(15, 700), GOLD_LIGHT)]
     if p.rank is not None:
-        parts += [(" · ", _inter(size, 500), DIM), (f"#{p.rank:,}", _inter(size, 600), MUTED)]
-    return parts
-
-
-def _day_end_width(p: SeasonPoint, size: int) -> float:
-    return sum(font.getlength(text) for text, font, _ in _day_end(p, size)) / SCALE
-
-
-def _day_end_size(points: Sequence[SeasonPoint], width: float) -> int:
-    """The font size for the days' trophies and ranks: the largest that fits them all in cells
-    ``width`` wide, so every day's match."""
-    known = [p for p in points if p.end is not None]
-    for size in (11, 10):
-        if all(_day_end_width(p, size) <= width - DAY_END_MARGIN for p in known):
-            return size
-    return 9
+        parts += [(" · ", _inter(15, 500), DIM), (f"#{p.rank:,}", _inter(15, 600), MUTED)]
+    x = cx - sum(font.getlength(text) for text, font, _ in parts) / 2
+    for text, font, fill in parts:
+        draw.text((x, base), text, font=font, fill=fill, anchor="ls")
+        x += font.getlength(text)
 
 
 # ------------------------------------------------------------------ star breakdowns
@@ -2940,9 +3523,12 @@ def _stars_panel(
     rate_label: str,
     stars: StarCounts,
     ramp: Sequence[RGB],
+    images: _IconImages,
+    auto_defenses: int = 0,
 ) -> None:
     """A star breakdown (``where``: left, right and top): the triple rate big, then a row for
-    each star result, 3★ to 0★, with a bar, the count and the share."""
+    each star result, 3★ to 0★, with a bar, the count and the share, and a line for the battles
+    that have no stars."""
     x0, x1, top = where
     box = (_px(x0), _px(top), _px(x1), _px(top + STARS_H))
     _panel(canvas, box, _px(RADIUS), _row_fill(box[2] - box[0], box[3] - box[1]), BORDER, _px(1))
@@ -2965,7 +3551,9 @@ def _stars_panel(
     for k, s in enumerate((3, 2, 1, 0)):
         cy = top + 130 + k * 27
         for j in range(3):
-            _star(draw, _px(x0 + 30 + j * 20), _px(cy), _px(8), GOLD_LIGHT if j < s else EMPTY_STAR)
+            cx = _px(x0 + 30 + j * 20)
+            if j >= s or not images.paste(canvas, STAR_ICON, cx, _px(cy), 19):
+                _star(draw, cx, _px(cy), _px(8), GOLD_LIGHT if j < s else EMPTY_STAR)
         draw.rounded_rectangle(
             (_px(bx0), _px(cy - 5), _px(bx1), _px(cy + 5)), radius=_px(5), fill=(255, 255, 255, 10)
         )
@@ -2986,10 +3574,14 @@ def _stars_panel(
         draw.text(
             (_px(x1 - 22), _baseline(share_font, _px(cy))), share, font=share_font, fill=MUTED, anchor="rs"
         )
+    notes = []
     if stars.missing:
-        noun = "battle" if stars.missing == 1 else "battles"
-        note = f"{stars.missing} {noun} without star data (inferred from trophy changes)"
-        draw.text((_px(x0 + 22), _px(top + STARS_H - 16)), note, font=_inter(12, 500), fill=DIM, anchor="ls")
+        notes.append(f"{_count(stars.missing, 'battle')} without star data (from trophy changes)")
+    if auto_defenses:
+        notes.append(_count(auto_defenses, "Auto Defense"))
+    if notes:
+        at = (_px(x0 + 22), _px(top + STARS_H - 16))
+        draw.text(at, " · ".join(notes), font=_inter(12, 500), fill=MUTED, anchor="ls")
 
 
 # ------------------------------------------------------------------ season details (/legends logs details)
@@ -3015,10 +3607,11 @@ DETAILS_W = WIDTH - 2 * DETAILS_L
 ARMY_HEAD = 72  # panel top to the first row of tiles: the title, then the column labels
 ARMY_FOOT = 18
 ARMY_TILE = 48
-ARMY_CELL_W = 62  # the longest word in a unit's name fits at 10px
+ARMY_CELL_W = 64
+ARMY_NAME_WIDTHS = (60, 63)  # room for a name at 10px, and for one that would be cut there
 ARMY_CELL_H = ARMY_TILE + 32  # the tile, then up to two lines of name
 ARMY_ROW_GAP = 8
-ARMY_DIVIDER = 28  # between two columns, with a hairline down the middle
+ARMY_DIVIDER = 26  # between two columns, with a hairline down the middle
 ARMY_NAME_LINE = 12
 
 
@@ -3092,7 +3685,7 @@ def army_columns(army: Army) -> tuple[list[ArmyColumn], int]:
 def _heroes_height(details: SeasonDetails) -> int:
     if not details.heroes:
         return HEROES_EMPTY_H
-    rows = math.ceil(len(details.heroes[:MAX_DETAIL_HEROES]) / HERO_COLS)
+    rows = math.ceil(len(details.shown_heroes) / HERO_COLS)
     return HEROES_HEAD + rows * HERO_CELL_H + (rows - 1) * HERO_GAP + HEROES_FOOT
 
 
@@ -3107,7 +3700,7 @@ def _army_height(details: SeasonDetails) -> int:
 
 def season_height(card: SeasonCard) -> int:
     """The season card's height: down to the star breakdowns, plus the detail panels when there
-    are any. A long season's day strip takes two rows."""
+    are any. The day strip has a row for each week."""
     height = stars_top(card) + STARS_H
     if card.details is not None:
         d = card.details
@@ -3118,19 +3711,19 @@ def season_height(card: SeasonCard) -> int:
 
 
 def _season_details(
-    canvas: Image.Image, draw: ImageDraw.ImageDraw, details: SeasonDetails, top: float
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, details: SeasonDetails, top: float, *, over: bool
 ) -> None:
     """Under the star breakdowns: each hero's share of attacks with its most-used equipment and
-    pet, and the most-used army."""
+    pet, and the most-used army. ``over``: whether the season is."""
     images = _IconImages(details.icons)
-    _details_heroes(canvas, draw, details, top, images)
+    _details_heroes(canvas, draw, details, top, images, over)
     top += _heroes_height(details) + DETAILS_GAP
     if _army_height(details):
         _details_army(canvas, draw, details, top, images)
 
 
 def _panel_title(draw: ImageDraw.ImageDraw, top: float, title: str) -> None:
-    _tracked(draw, _px(PAD + 22), _px(top + 30), title, _inter(12, 700), DIM, _px(1.6), "left")
+    _tracked(draw, _px(PAD + 22), _px(top + 30), title, _inter(12, 700), MUTED, _px(1.6), "left")
 
 
 def _panel_rate(draw: ImageDraw.ImageDraw, top: float, value: str, label: str) -> None:
@@ -3150,18 +3743,24 @@ def _centered_message(draw: ImageDraw.ImageDraw, top: float, height: float, text
 
 
 def _details_heroes(
-    canvas: Image.Image, draw: ImageDraw.ImageDraw, details: SeasonDetails, top: float, images: _IconImages
+    canvas: Image.Image,
+    draw: ImageDraw.ImageDraw,
+    details: SeasonDetails,
+    top: float,
+    images: _IconImages,
+    over: bool,
 ) -> None:
-    """Up to four heroes, most used first, two a row."""
+    """The heroes, most used first, two a row. The levels are today's, which a season that's ``over`` has
+    to say."""
     height = _heroes_height(details)
     _card_panel(canvas, top, height)
     _panel_title(draw, top, "HEROES, PETS & EQUIPMENT")
     if not details.heroes:
-        _centered_message(draw, top, height, "No attack armies recorded this season yet")
+        _centered_message(draw, top, height, "No attack armies recorded this season" + " yet" * (not over))
         return
-    _panel_rate(draw, top, "", "most-used gear")
+    _panel_rate(draw, top, "", "most-used gear" + " · current levels" * (over and bool(details.levels)))
     cell_w = (DETAILS_W - (HERO_COLS - 1) * HERO_GAP) / HERO_COLS
-    for i, usage in enumerate(details.heroes[:MAX_DETAIL_HEROES]):
+    for i, usage in enumerate(details.shown_heroes):
         row, col = divmod(i, HERO_COLS)
         x = DETAILS_L + col * (cell_w + HERO_GAP)
         y = top + HEROES_HEAD + row * (HERO_CELL_H + HERO_GAP)
@@ -3201,13 +3800,15 @@ def _hero_cell(
     if usage.pet is not None:
         counts.append(f"Pet {usage.pet_uses}/{usage.uses}")
     for k, text in enumerate(counts):
-        _draw_runs(draw, _px(tx), _px(y + 72 + k * 16), _runs(text, _text_fonts(12, 500)), DIM)
+        _draw_runs(draw, _px(tx), _px(y + 72 + k * 16), _runs(text, _text_fonts(12, 500)), MUTED)
 
     if not counts:
         fonts = _text_fonts(12, 500)
         runs = _runs("No equipment recorded", fonts)
         cx = _px(slots_l + 1.5 * GEAR_SLOT)
-        _draw_runs(draw, cx - _runs_width(runs) / 2, _baseline(fonts[0], _px(y + HERO_CELL_H / 2)), runs, DIM)
+        _draw_runs(
+            draw, cx - _runs_width(runs) / 2, _baseline(fonts[0], _px(y + HERO_CELL_H / 2)), runs, MUTED
+        )
         return
     gear = [*usage.equipment[:2], None, None][:2]
     for k, unit in enumerate((*gear, usage.pet)):
@@ -3216,23 +3817,38 @@ def _hero_cell(
         cx = slots_l + (k + 0.5) * GEAR_SLOT
         tile = _Tile(unit, GEAR_TILE, level=details.level(unit))
         _draw_tile(canvas, draw, _px(cx - GEAR_TILE / 2), _px(y + HERO_PAD), tile, images)
-        _tile_name(draw, cx, y + HERO_PAD + GEAR_TILE + 14, unit, GEAR_NAME_SIZE, GEAR_SLOT, 13)
+        _tile_name(draw, cx, y + HERO_PAD + GEAR_TILE + 14, unit, GEAR_NAME_SIZE, (GEAR_SLOT,), 13)
 
 
 def _tile_name(
-    draw: ImageDraw.ImageDraw, cx: float, baseline: float, unit: Unit, size: int, width: float, line: float
+    draw: ImageDraw.ImageDraw,
+    cx: float,
+    baseline: float,
+    unit: Unit,
+    size: int,
+    widths: Sequence[float],
+    line: float,
 ) -> None:
-    """A unit's name centred under its tile, on up to two lines ``line`` apart."""
-    for k, runs in enumerate(_name_lines(_army_unit_name(unit), _text_fonts(size, 500), _px(width))):
+    """A unit's name centred under its tile, on up to two lines ``line`` apart (``widths``: see
+    :func:`_tile_name_lines`)."""
+    for k, runs in enumerate(_tile_name_lines(unit, size, widths)):
         _draw_runs(draw, _px(cx) - _runs_width(runs) / 2, _px(baseline + k * line), runs, MUTED)
+
+
+def _tile_name_lines(unit: Unit, size: int, widths: Sequence[float]) -> list[list[Run]]:
+    """A unit's name on up to two lines, in the first of the ``widths`` that fits it whole."""
+    name, fonts = _army_unit_name(unit), _text_fonts(size, 500)
+    for width in widths:
+        lines = _name_lines(name, fonts, _px(width))
+        if not any("…" in text for runs in lines for text, _ in runs):
+            break
+    return lines
 
 
 def _army_unit_name(unit: Unit) -> str:
     """A unit's name under its tile; spells drop "Spell", as they sit under SPELLS (or the clan
     castle) anyway."""
-    if unit.name is None:
-        return "Unknown"
-    return unit.name.removesuffix(" Spell") if unit.kind == "spell" else unit.name
+    return unit.label.removesuffix(" Spell") if unit.kind == "spell" else unit.label
 
 
 def _name_lines(text: str, fonts: Sequence[ImageFont.FreeTypeFont], max_width: float) -> list[list[Run]]:
@@ -3284,7 +3900,7 @@ def _details_army(
         if i:
             lx = _px(x - ARMY_DIVIDER / 2)
             draw.line(((lx, _px(top + 48)), (lx, _px(top + height - ARMY_FOOT))), fill=BORDER, width=_px(1))
-        color = GOLD if column.label == "CLAN CASTLE" else DIM
+        color = GOLD if column.label == "CLAN CASTLE" else MUTED
         _tracked(draw, _px(x + inset), _px(top + 60), column.label, label_font, color, _px(1.4), "left")
         for j, unit in enumerate(column.units):
             row, col = divmod(j, column.cols)
@@ -3292,7 +3908,7 @@ def _details_army(
             ty = top + ARMY_HEAD + row * (ARMY_CELL_H + ARMY_ROW_GAP)
             tile = _Tile(unit, ARMY_TILE, True)
             _draw_tile(canvas, draw, _px(cx - ARMY_TILE / 2), _px(ty), tile, images)
-            _tile_name(draw, cx, ty + ARMY_TILE + 15, unit, 10, ARMY_CELL_W - 2, ARMY_NAME_LINE)
+            _tile_name(draw, cx, ty + ARMY_TILE + 15, unit, 10, ARMY_NAME_WIDTHS, ARMY_NAME_LINE)
         x += column.width + ARMY_DIVIDER
 
 
@@ -3379,15 +3995,17 @@ async def fetch_badges(urls: Iterable[str | None]) -> dict[str, bytes | None]:
 class ActivityCard:
     """One or more clans' activity by local hour of day.
 
-    ``buckets``: 24 counts, hour 0 first; ``tz``: the label for those hours ("UTC+02:00");
-    ``badge``: the clan badge (PNG/JPEG bytes) when it's a single clan."""
+    ``clans``: a single clan's tag, or the names of several; ``buckets``: 24 counts, hour 0 first;
+    ``tz``: the label for those hours ("UTC", "UTC+02:00"); ``badge``: the clan badge (PNG/JPEG bytes)
+    when it's a single clan; ``tags``: those of several clans, for a name that shows nothing."""
 
     title: str
-    tags: str
+    clans: tuple[str, ...]
     buckets: tuple[int, ...]
     tz: str
     days: int = 7
     badge: bytes | None = None
+    tags: tuple[str, ...] = ()
 
 
 ACT_TILES_TOP = 150
@@ -3401,6 +4019,8 @@ ACT_PLOT_TOP = ACT_CHART_TOP + 62  # room for the panel's heading and the peak l
 ACT_PLOT_BOTTOM = ACT_CHART_TOP + ACT_CHART_H - 46  # room for the hour labels
 ACT_BAR_FILL = 0.68  # share of an hour's slot the bar takes
 ACT_BADGE = 84
+ACT_NAMED = 3  # clans whose names are under the title
+NO_ACTIVITY = "No activity recorded in the last 7 days."
 
 
 def nice_ticks(top: int, target: int = 4) -> list[int]:
@@ -3420,8 +4040,37 @@ def busiest_window(buckets: Sequence[int], width: int = 3) -> int:
     return max(range(n), key=lambda h: (sum(buckets[(h + i) % n] for i in range(width)), -h))
 
 
+def activity_buckets(card: ActivityCard) -> list[int]:
+    return [*card.buckets, *[0] * 24][:24]
+
+
+def activity_tiles(card: ActivityCard) -> list[tuple[str, str, str | None]]:
+    """Each tile's label, value and the small number beside the label. The hours come with their time
+    zone: without it everybody reads them as their own."""
+    buckets = activity_buckets(card)
+    total = sum(buckets)
+    if not total:
+        return [("ACTIVITY", "0", None), ("BUSIEST HOUR", "—", None), ("BUSIEST 3 HOURS", "—", None)]
+    peak, start = _peak(buckets), busiest_window(buckets)
+    a_day = round(total / card.days)
+    return [
+        ("ACTIVITY", f"{total:,}", f"about {a_day:,} a day" if card.days > 1 and a_day else None),
+        ("BUSIEST HOUR", f"{peak:02d}:00 {card.tz}", f"{buckets[peak]:,}"),
+        (
+            "BUSIEST 3 HOURS",
+            f"{start:02d}:00–{(start + 3) % 24:02d}:00 {card.tz}",
+            f"{sum(buckets[(start + i) % 24] for i in range(3)):,}",
+        ),
+    ]
+
+
+def _peak(buckets: Sequence[int]) -> int:
+    return max(range(24), key=lambda h: (buckets[h], -h))
+
+
 def render_activity(card: ActivityCard) -> bytes:
-    """PNG: header (logo, clan, hours' time zone, badge), three stat tiles, then a bar per hour."""
+    """PNG: header (logo, clan, hours' time zone, badge), three stat tiles, then a bar per hour (or that
+    there was no activity)."""
     with _RENDER_LOCK:
         image = _render_activity(card)
     buf = io.BytesIO()
@@ -3430,31 +4079,13 @@ def render_activity(card: ActivityCard) -> bytes:
 
 
 def _render_activity(card: ActivityCard) -> Image.Image:
-    buckets = list(card.buckets) + [0] * (24 - len(card.buckets))
-    buckets = buckets[:24]
     canvas = Image.new("RGB", (_px(WIDTH), _px(ACT_HEIGHT)), BG)
-    draw = ImageDraw.Draw(canvas, "RGBA")
+    draw = _Pen(canvas)
     _backdrop(canvas)
     _activity_header(canvas, draw, card)
 
-    total = sum(buckets)
-    peak = max(range(24), key=lambda h: (buckets[h], -h))
-    start = busiest_window(buckets)
     tile_w = (WIDTH - 2 * PAD - 2 * STAT_GAP) / 3
-    tiles = [
-        (
-            "ACTIONS",
-            f"{total:,}",
-            f"about {round(total / card.days):,} a day" if total and card.days > 1 else None,
-        ),
-        ("BUSIEST HOUR", f"{peak:02d}:00" if total else "—", f"{buckets[peak]:,} actions" if total else None),
-        (
-            "BUSIEST 3 HOURS",
-            f"{start:02d}:00–{(start + 3) % 24:02d}:00" if total else "—",
-            f"{sum(buckets[(start + i) % 24] for i in range(3)):,} actions" if total else None,
-        ),
-    ]
-    for i, (label, value, aside) in enumerate(tiles):
+    for i, (label, value, aside) in enumerate(activity_tiles(card)):
         _activity_tile(canvas, draw, PAD + i * (tile_w + STAT_GAP), tile_w, label, value, aside)
 
     _card_panel(canvas, ACT_CHART_TOP, ACT_CHART_H)
@@ -3462,14 +4093,20 @@ def _render_activity(card: ActivityCard) -> Image.Image:
         draw,
         _px(PAD + 22),
         _px(ACT_CHART_TOP + 34),
-        f"ACTIONS BY HOUR · {card.tz}".upper(),
-        _inter(12, 700),
-        DIM,
+        f"ACTIVITY BY HOUR · {card.tz}",
+        _inter(15, 700),
+        MUTED,
         _px(1.6),
         "left",
     )
-    _activity_bars(draw, buckets, peak if total else None)
-    return canvas.resize((WIDTH, ACT_HEIGHT), Image.Resampling.LANCZOS)
+    buckets = activity_buckets(card)
+    if any(buckets):
+        _activity_bars(draw, buckets, _peak(buckets))
+    else:
+        font = _inter(26, 500)
+        base = _baseline(font, _px(ACT_CHART_TOP + ACT_CHART_H / 2))
+        draw.text((_px(WIDTH / 2), base), NO_ACTIVITY, font=font, fill=MUTED, anchor="ms")
+    return canvas
 
 
 def _activity_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: ActivityCard) -> None:
@@ -3483,7 +4120,8 @@ def _activity_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Activ
         right = bx - _px(24)
     max_w = right - x
     _tracked(draw, x, _px(HEADER_TOP + 18), "CLAN ACTIVITY", _inter(13, 600), GOLD, _px(1.9), "left")
-    name = card.title.strip() or card.tags
+    clans = ", ".join(card.clans)
+    name = _name_or_tag(card.title, clans, (_cinzel(34), *_fallback_fonts(34)))
     runs: list[Run] = []
     for size in range(34, 23, -1):
         runs = _runs(name, (_cinzel(size), *_fallback_fonts(size)))
@@ -3492,29 +4130,47 @@ def _activity_header(canvas: Image.Image, draw: ImageDraw.ImageDraw, card: Activ
     else:
         runs = fit_runs(name, (_cinzel(24), *_fallback_fonts(24)), max_w)
     _gradient_runs(canvas, x, _px(HEADER_TOP + 58), runs)
+    _draw_runs(draw, x, _px(HEADER_TOP + 88), _activity_clans(card, max_w, named=name != clans), MUTED)
+
+
+def _activity_clans(card: ActivityCard, max_w: float, named: bool = True) -> list[Run]:
+    """The line under the title: "#2PP · last 7 days", for several clans "Meadow, Harbor, Echo and 9 more
+    · last 7 days", and "Last 7 days" where the title is the tag already (not ``named``). When it's too
+    long only the names are cut."""
+    fonts = _text_fonts(17, 500)
     span = "last 24 hours" if card.days == 1 else f"last {card.days} days"
-    sub = f"{card.tags} · {span}"
-    _draw_runs(draw, x, _px(HEADER_TOP + 88), fit_runs(sub, _text_fonts(17, 500), max_w), MUTED)
+    if not named:
+        return _runs(span.capitalize(), fonts)
+    more = len(card.clans) - ACT_NAMED
+    end = [f"and {more} more"] if more > 0 else []
+    end += ["·", span]
+    tail = [(" ", fonts[0]), *_runs(" ".join(end), fonts)]
+    first = zip_longest(card.clans[:ACT_NAMED], card.tags[:ACT_NAMED], fillvalue="")
+    names = ", ".join(_name_or_tag(name, tag, fonts) for name, tag in first)
+    return [*fit_runs(names, fonts, max_w - _runs_width(tail)), *tail]
 
 
 def _activity_tile(canvas, draw, left: float, width: float, label: str, value: str, aside: str | None):
-    """A stat panel: a tracked label (with ``aside`` on the right, smaller when it's long) over a
-    big value."""
+    """A stat panel: a tracked label (with ``aside`` on the right) over a big value, each smaller when
+    it's long."""
     box = (_px(left), _px(ACT_TILES_TOP), _px(left + width), _px(ACT_TILES_TOP + ACT_TILE_H))
     _panel(canvas, box, _px(RADIUS), _row_fill(box[2] - box[0], box[3] - box[1]), BORDER, _px(1))
     lb, font, gap = _px(ACT_TILES_TOP + 28), _inter(12, 700), _px(1.6)
-    _tracked(draw, _px(left + 18), lb, label, font, DIM, gap, "left")
+    _tracked(draw, _px(left + 18), lb, label, font, MUTED, gap, "left")
     if aside:
         right = _px(left + width - 18)
         room = right - _px(left + 18 + 10) - sum(font.getlength(c) + gap for c in label)
         size = next((n for n in range(13, 8, -1) if _inter(n, 700).getlength(aside) <= room), 8)
         draw.text((right, lb), aside, font=_inter(size, 700), fill=MUTED, anchor="rs")
-    font = _inter(30, 700)
+    font = next(
+        (f for n in range(30, 18, -1) if (f := _inter(n, 700)).getlength(value) <= _px(width - 36)), None
+    )
+    font = font or _inter(18, 700)
     base = _baseline(font, _px(ACT_TILES_TOP + 58))
     draw.text((_px(left + 18), base), value, font=font, fill=TEXT, anchor="ls")
 
 
-def _activity_bars(draw: ImageDraw.ImageDraw, buckets: Sequence[int], peak: int | None) -> None:
+def _activity_bars(draw: ImageDraw.ImageDraw, buckets: Sequence[int], peak: int) -> None:
     """Recessive gridlines with their values, one bar per hour (rounded top, square base), the
     busiest hour brighter with its count above it, and every third hour labelled below."""
     ticks = nice_ticks(max(buckets))
@@ -3529,7 +4185,7 @@ def _activity_bars(draw: ImageDraw.ImageDraw, buckets: Sequence[int], peak: int 
         y = y_of(v)
         line = (*BORDER, 255) if v == 0 else (*BORDER, 150)
         draw.line((_px(ACT_PLOT_L), y, _px(ACT_PLOT_R), y), fill=line, width=_px(1))
-        draw.text((_px(ACT_PLOT_L - 12), _baseline(small, y)), f"{v:,}", font=small, fill=DIM, anchor="rs")
+        draw.text((_px(ACT_PLOT_L - 12), _baseline(small, y)), f"{v:,}", font=small, fill=MUTED, anchor="rs")
 
     slot = (ACT_PLOT_R - ACT_PLOT_L) / 24
     bar_w = slot * ACT_BAR_FILL
@@ -3550,9 +4206,8 @@ def _activity_bars(draw: ImageDraw.ImageDraw, buckets: Sequence[int], peak: int 
             draw.text(
                 (_px(cx), _px(ACT_PLOT_BOTTOM + 28)), f"{h:02d}:00", font=label_font, fill=MUTED, anchor="ms"
             )
-    if peak is not None:
-        cx = ACT_PLOT_L + slot * (peak + 0.5)
-        font = _inter(15, 700)
-        draw.text(
-            (_px(cx), y_of(buckets[peak]) - _px(10)), f"{buckets[peak]:,}", font=font, fill=TEXT, anchor="ms"
-        )
+    cx = ACT_PLOT_L + slot * (peak + 0.5)
+    font = _inter(15, 700)
+    draw.text(
+        (_px(cx), y_of(buckets[peak]) - _px(10)), f"{buckets[peak]:,}", font=font, fill=TEXT, anchor="ms"
+    )

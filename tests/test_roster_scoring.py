@@ -439,11 +439,13 @@ async def test_legend_finishes_reads_only_the_latest_season(db):
     assert await S.legend_finishes(db, []) == {}
 
 
-async def test_clan_joins_latest_join_to_that_clan(db):
+async def test_clan_joins_is_the_start_of_the_stay_in_that_clan(db):
     events = [
         ("#CLAN", "#A", "join", "2026-09-01T00:00:00+00:00"),
         ("#CLAN", "#A", "leave", "2026-09-10T00:00:00+00:00"),
         ("#CLAN", "#A", "join", "2026-10-01T00:00:00+00:00"),
+        ("#CLAN", "#A", "leave", "2026-10-20T18:00:00+00:00"),  # out for an hour
+        ("#CLAN", "#A", "join", "2026-10-20T19:00:00+00:00"),
         ("#OTHER", "#A", "join", "2026-11-01T00:00:00+00:00"),  # another clan
         ("#OTHER", "#B", "join", "2026-11-01T00:00:00+00:00"),
     ]

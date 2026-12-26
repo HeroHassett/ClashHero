@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 
 import discord
-from discord.utils import escape_markdown
+from discord.utils import escape_markdown, escape_mentions
 
 from clashhero.constants import DEFAULT_EMBED_COLOR, ROLE_NAMES
 
@@ -30,9 +30,10 @@ def net_change(n: int) -> str:
     return signed(n) if n else "0"
 
 
-def defense_change(n: int) -> str:
-    """Trophies lost on defense: ``-175``, and ``-0`` when none were (a defense never gains)."""
-    return signed(n) if n else "-0"
+def defense_change(n: int, *, gains: bool = False) -> str:
+    """Trophies from defenses. In Legend League I they cost trophies: ``-175``, and ``-0`` when none
+    were lost. ``gains``: in the leagues below it they earn them: ``+95``, and ``+0`` when none were."""
+    return signed(n) if n or gains else "-0"
 
 
 def ts(dt: datetime | str | None, style: str = "R") -> str:
@@ -77,6 +78,8 @@ _NARROW_EMOJI = frozenset(
 )
 # Right-to-left and other direction controls: invisible, but they reverse the rest of the line.
 _BIDI_CONTROLS = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+_LEFT_TO_RIGHT = "\u200e"  # one of them, for the end of a name written from right to left
+_BLANK_LETTERS = frozenset("\u115f\u1160\u2800\u3164\uffa0")  # drawn as nothing, though not spaces
 
 
 def _is_skin_tone(cp: int) -> bool:
@@ -149,6 +152,42 @@ def clip(text: str, width: int, *, ellipsis: str = "…") -> str:
     return out + ellipsis if room >= 0 else ""
 
 
+def _shows_nothing(text: str) -> bool:
+    return all(ch.isspace() or ch in _BLANK_LETTERS or _zero_width(ch) for ch in text)
+
+
+def shown_name(name: str | None, fallback: str = MISSING) -> str:
+    """A player's or clan's name for a line of text that goes on after it. Direction controls are
+    removed (they turn the rest of the line around), and an invisible mark after an Arabic or Hebrew
+    name keeps a number that follows on its right. The letters stay as they are. ``fallback`` (the
+    tag, where it's known) stands in for a name that shows nothing."""
+    name = _BIDI_CONTROLS.sub("", name or "")
+    if _shows_nothing(name):
+        return fallback
+    right_to_left = any(unicodedata.bidirectional(ch) in ("R", "AL") for ch in name)
+    return name + _LEFT_TO_RIGHT if right_to_left else name
+
+
+def plain_name(name: str | None, fallback: str = MISSING) -> str:
+    """:func:`shown_name` for a message that pings people: no formatting, and a player who's called
+    "@everyone" is only named."""
+    shown = shown_name(name, "")
+    return escape_mentions(escape_markdown(shown)) if shown else fallback
+
+
+def name_and_tag(name: str | None, tag: str, *, escape: bool = True) -> str:
+    """``Alice (#2PP0)``, markdown escaped; the tag alone without a name to show. ``escape`` is False
+    for an author line or a footer: they show the signs of markdown as they are."""
+    shown = shown_name(name, tag)
+    return tag if shown == tag else f"{escape_markdown(shown) if escape else shown} ({tag})"
+
+
+def bold_name_and_tag(name: str | None, tag: str) -> str:
+    """``**Alpha** `#2PP0```: a clan in a sentence or a list; the tag alone without a name to show."""
+    shown = shown_name(name, tag)
+    return f"`{tag}`" if shown == tag else f"**{escape_markdown(shown)}** `{tag}`"
+
+
 def and_list(parts: Sequence[str]) -> str:
     """``a``, ``a and b`` or ``a, b and c``."""
     *most, last = parts
@@ -175,11 +214,13 @@ def cell_text(text: str | None, width: int | None = None) -> str:
     """A name made safe for a monospace table: fullwidth letters (Ｈ Ｉ Ｍ Ａ) and the
     mathematical "font" letters (𝓕𝓪𝓷𝓬𝔂, 𝐁𝐨𝐥𝐝) read as their plain letters, which the code
     font can draw at a predictable width; direction controls are removed (they reverse the rest
-    of the line); backticks become ' so they can't close the code block; clipped to ``width``
-    columns when given. Empty text becomes MISSING."""
-    s = (text or "").translate(_FULLWIDTH)
+    of the line); a line break becomes a space, and backticks ' so they can't close the code block;
+    clipped to ``width`` columns when given. Text that shows nothing becomes MISSING."""
+    s = " ".join((text or "").translate(_FULLWIDTH).splitlines())
     s = "".join(unicodedata.normalize("NFKC", ch) if 0x1D400 <= ord(ch) <= 0x1D7FF else ch for ch in s)
-    s = _BIDI_CONTROLS.sub("", s).replace("`", "'").strip() or MISSING
+    s = _BIDI_CONTROLS.sub("", s).replace("`", "'").strip()
+    if _shows_nothing(s):
+        return MISSING
     return clip(s, width) if width is not None else s
 
 
@@ -189,12 +230,10 @@ def pad(text: str, width: int, *, right: bool = False) -> str:
     return fill + text if right else text + fill
 
 
-def table(
-    rows: Sequence[Sequence[object]], headers: Sequence[str] | None = None, groups: Sequence[str] = ()
-) -> str:
+def table(rows: Sequence[Sequence[object]], headers: Sequence[str] | None = None) -> str:
     """Monospace table in a code block, column widths fitted to content (by display width, so
     names in Chinese, Japanese, Korean or with emoji stay aligned). A sentence without rows: bare
-    column heads look broken. ``groups``: each row's, named on a line above the group's first row."""
+    column heads look broken."""
     if not rows:
         return NO_ROWS
     data = [[str(c).replace("`", "'") for c in r] for r in rows]  # a ` would end the code block
@@ -202,9 +241,6 @@ def table(
         data.insert(0, list(headers))
     widths = [max(display_width(r[i]) for r in data if i < len(r)) for i in range(len(data[0]))]
     lines = [" ".join(pad(c, widths[i]) for i, c in enumerate(r)).rstrip() for r in data]
-    for i in reversed(range(len(groups))):
-        if i == 0 or groups[i] != groups[i - 1]:
-            lines.insert(i + bool(headers), groups[i])
     if headers:
         lines.insert(1, " ".join("-" * w for w in widths))
     return "```\n" + "\n".join(lines) + "\n```"
@@ -221,6 +257,24 @@ def chunk_lines(lines: Sequence[str], limit: int = 4000) -> list[str]:
     if cur:
         out.append(cur)
     return out or [""]
+
+
+def chunk_blocks(blocks: Sequence[str], limit: int, sep: str = "\n\n") -> list[list[str]]:
+    """The blocks in groups of at most ``limit`` chars each, joined with ``sep``: a list that's too long
+    for one text is only divided between two blocks. A block that's too long by itself is cut after
+    the last of its lines that fits."""
+    out: list[list[str]] = []
+    size = 0
+    for block in blocks:
+        if len(block) > limit:
+            block = block[: limit + 1].rpartition("\n")[0] or block[:limit]
+        if out and size + len(sep) + len(block) <= limit:
+            out[-1].append(block)
+            size += len(sep) + len(block)
+        else:
+            out.append([block])
+            size = len(block)
+    return out
 
 
 async def guild_color(client, guild_id: int | None) -> discord.Color:
@@ -245,12 +299,14 @@ def maintenance_notice(client) -> str | None:
     return f"🛠️ Clash of Clans API maintenance{when}: data is paused and may be out of date"
 
 
-STORED_NOTICE = "⚠️ The Clash of Clans API didn't answer: shown from the bot's records"
+NO_ANSWER = "⚠️ The Clash of Clans API didn't answer"
+STORED_NOTICE = f"{NO_ANSWER}: shown from the bot's records"
 
 
 def data_fresh(client, *loops: str) -> bool:
     """Whether the bot's stored data from these collector loops is current (see
-    ``Collector.fresh_for``): summaries and reminders wait for it after the API was down."""
+    ``Collector.fresh_for``): summaries, boards and reminders wait for it after the API or the bot was
+    down."""
     collector = getattr(client, "collector", None)
     fresh_for = getattr(collector, "fresh_for", None)
     if fresh_for is not None:
@@ -267,8 +323,8 @@ def stored_notice(client, stored: bool) -> str | None:
 def saved_line(client, at: datetime | str) -> str:
     """The first line of a page with what was saved at some time because the game can't be asked. While
     :func:`maintenance_notice` stands above it, that already says why."""
-    why = "" if maintenance_notice(client) else "; the Clash API couldn't be reached"
-    return f"-# Saved data from {ts(at)}{why}."
+    why = "" if maintenance_notice(client) else "The Clash of Clans API couldn't be reached. "
+    return f"-# {why}Saved data from {ts(at)}."
 
 
 async def make_embed(client, guild_id: int | None, **kwargs) -> discord.Embed:

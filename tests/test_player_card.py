@@ -1,12 +1,17 @@
 """The /player card as a whole: its buttons, the account menu, and who a click changes."""
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
+import coc
 import discord
 import pytest
+from test_api_outage import maintenance
+from test_info import command_interaction
 
 from clashhero.cogs._info_embeds import PLAYER_ACCOUNT_TEMPLATE, player_account_id
 from clashhero.cogs.info import (
+    Info,
     PlayerAccountSelect,
     PlayerPageButton,
     owns_message,
@@ -14,6 +19,8 @@ from clashhero.cogs.info import (
     render_player_page,
     show_player_page,
 )
+from clashhero.services.collector import ClashNotSignedIn
+from clashhero.utils.fmt import clan_link
 
 TAGS = [f"#{c}" for c in ("2PP", "8QQ", "9YY", "LLL", "CCC")]
 
@@ -57,7 +64,7 @@ async def test_account_menu_lists_the_owners_accounts(db):
     assert [o.value for o in select.options] == TAGS[:3]
     assert [o.value for o in select.options if o.default] == [TAGS[1]]  # the shown account ticked
     assert select.options[0].label == "Acc 0" and select.options[0].description == f"{TAGS[0]} · TH10"
-    assert [len(row["components"]) for row in view.to_components()] == [5, 1, 1]
+    assert [len(row["components"]) for row in view.to_components()] == [3, 3, 1]
 
 
 async def test_account_menu_hidden_when_unlinked_or_alone(db):
@@ -93,8 +100,78 @@ async def test_history_page(db):
     assert "**Nov 2 – Nov 30, 2026** [Alpha](" in e.description
     assert "Joined **Alpha** <t:1793664000:d>" in e.description  # linked once, above
     assert e.footer.text == "Clan History · TH18"
-    history = [c.item for c in view.children if isinstance(c, PlayerPageButton)][5]
+    history = [c.item for c in view.children if isinstance(c, PlayerPageButton)][4]
     assert history.label == "Clan History" and history.disabled
+
+
+async def clan_history(bot, tag="#2PP") -> dict:
+    """What /clan history answers."""
+    cog = Info(bot)
+    interaction, sent = command_interaction(bot.db)
+    await cog.clan_history.callback(cog, interaction, tag)
+    [answer] = sent
+    return answer
+
+
+async def test_clan_history_is_that_page_of_the_card(db):
+    """With the clan now, the seasons, the buttons and the menu of the owner's accounts."""
+    await link_accounts(db, 7, TAGS[:2])
+    await moved(db, 3)
+    bot = client(db, {"#2PP": card_player()})
+    answer = await clan_history(bot)
+    embeds, view = await render_player_page(bot, None, "#2PP", "history")
+    assert [(e.author, e.title, e.description, e.footer) for e in answer["embeds"]] == [
+        (e.author, e.title, e.description, e.footer) for e in embeds
+    ]
+    assert answer["view"].to_components() == view.to_components() and menu(answer["view"])
+
+
+async def moved(db, times: int) -> datetime:
+    """A player who joined and left the same clan, an hour apart each time; when the last one was."""
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#2J8', 'Best Clan', 'x')")
+    first = datetime(2026, 11, 1, tzinfo=UTC)
+    at = [first + timedelta(hours=i) for i in range(times)]
+    await db.executemany(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
+        "VALUES ('#2J8', '#2PP', ?, ?)",
+        [("leave" if i % 2 else "join", when.isoformat()) for i, when in enumerate(at)],
+    )
+    return at[-1]
+
+
+def no_profile(db, error: Exception, **collector):
+    """The bot while the game gives ``error`` instead of a profile."""
+
+    async def get_player(tag):
+        raise error
+
+    return NS(coc=NS(get_player=get_player), db=db, collector=NS(**collector) if collector else None)
+
+
+DELETED = coc.NotFound(NS(status=404, reason="nf"), {"reason": "notFound", "message": ""})
+
+
+@pytest.mark.parametrize("error", [DELETED, maintenance(), ClashNotSignedIn(), TimeoutError()], ids=repr)
+async def test_the_stored_joins_and_leaves_stay_when_the_profile_cant_be_read(db, error):
+    """Also of an account that the game has deleted or banned."""
+    await db.store_player_row("#2PP", {"name": "Al_ex"}, "x")
+    newest = int((await moved(db, 121)).timestamp())
+    embed = (await clan_history(no_profile(db, error)))["embed"]
+    lines = embed.description.splitlines()
+    assert embed.title == "Al\\_ex (#2PP)"
+    assert lines[:2] == [
+        f"▲ Joined **[Best Clan]({clan_link('#2J8')})** <t:{newest}:d>",
+        f"▼ Left **Best Clan** <t:{newest - 3600}:d>",
+    ]
+    assert len(lines) == 21 and lines[-1] == "-# and 101 earlier ones"
+
+
+async def test_the_stored_joins_and_leaves_come_with_the_maintenance_notice(db):
+    await db.store_player_row("#2PP", {"name": "Al_ex"}, "x")
+    bot = no_profile(db, maintenance(), in_maintenance=True, maintenance_since=None)
+    embed = (await clan_history(bot))["embed"]
+    assert embed.author.name.startswith("🛠️ Clash of Clans API maintenance")
+    assert embed.description == "No join/leave events recorded for this player."
 
 
 async def test_profile_page_has_no_dead_fields(db):
@@ -253,8 +330,6 @@ async def test_long_history_stays_within_discord_limits(db):
 
 async def test_profile_keeps_the_country_of_a_player_out_of_its_top_200(db):
     """/player shows the country (flag and name) once seen in its top 200, even after they drop out."""
-    from datetime import UTC, datetime, timedelta
-
     from clashhero.repos import ranks
 
     us = {"id": 32000249, "name": "United States", "countryCode": "US"}

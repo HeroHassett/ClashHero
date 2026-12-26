@@ -12,7 +12,8 @@ from discord.ext import commands
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import BaseCog, closed_channels, closed_lines, send_embeds
-from clashhero.cogs._log_embeds import clan_author, player_embed, player_ref, profile_view
+from clashhero.cogs._log_embeds import clan_author, found_late, player_embed, player_ref, profile_view
+from clashhero.cogs._options import NEEDED_PLAYER_OPTION
 from clashhero.cogs.logs import log_field_name
 from clashhero.constants import SERVER_LOG_TYPES
 from clashhero.events import MemberJoined
@@ -38,6 +39,7 @@ TYPE_CHOICES = [
 ]
 
 
+FLAG_CLANS_OPTION = "Only players in these clans now (default: everyone): tags or aliases"
 FLAG_ICONS = {"ban": "⛔", "strike": "⚠️"}
 ALERT_LOG = "flag_alert"  # the server log that says when a flagged player joins
 REASON_MAX = 1000  # letters of a reason
@@ -235,12 +237,15 @@ async def dm_users(bot, user_ids: Iterable[int], embed: discord.Embed) -> tuple[
 class Flags(BaseCog):
     flag = app_commands.Group(name="flag", description="Ban/strike flags for players", guild_only=True)
 
-    @flag.command(name="create", description="Flag a player (Flags Manager)")
+    @flag.command(name="create", description="Record a ban or a strike for a player")
     @app_commands.choices(flag_type=TYPE_CHOICES)
     @app_commands.describe(
-        expiry_days="Leave empty for a permanent flag",
-        weight="Strike weight 1-10 (strikes only, default 1)",
-        dm="DM the Discord user linked to this player with the reason",
+        flag_type="Ban or strike",
+        player=NEEDED_PLAYER_OPTION,
+        reason="Why, shown in /flag list and when the player joins (optional)",
+        expiry_days="Days until it ends (default: never)",
+        weight="How much a strike counts, 1-10 (default: 1)",
+        dm="Send the player's linked Discord user a DM with the reason (default: no)",
     )
     @app_commands.autocomplete(player=player_autocomplete)
     @manager("flags")
@@ -343,7 +348,7 @@ class Flags(BaseCog):
             )
         return "\n".join(parts)
 
-    @flag.command(name="delete", description="Delete a flag (Flags Manager)")
+    @flag.command(name="delete", description="Delete a ban or strike")
     @app_commands.describe(flag_id="Type a name, tag, reason or number and pick the flag")
     @app_commands.autocomplete(flag_id=flag_autocomplete)
     @manager("flags")
@@ -362,12 +367,14 @@ class Flags(BaseCog):
         deleted = f"{kind} deleted.\n\n{flag_line(flag, reason_chars=REASON_MAX)}"
         await interaction.response.send_message(embed=ok_embed(deleted), ephemeral=True)
 
-    @flag.command(name="list", description="List active flags")
+    @flag.command(name="list", description="List active bans and strikes")
     @app_commands.choices(flag_type=TYPE_CHOICES)
     @app_commands.describe(
-        clans="Only players currently in these clans (tags/aliases)",
-        include_expired="Also show expired flags",
-        min_strike_weight="Only players whose strike weight total is at least this",
+        flag_type="Only bans or only strikes (default: both)",
+        player="Only this player's flags: tag, or pick one from the list (default: everyone's)",
+        clans=FLAG_CLANS_OPTION,
+        include_expired="Also show expired flags (default: no)",
+        min_strike_weight="Only players whose strikes add up to at least this (default: everyone)",
     )
     @app_commands.autocomplete(player=player_autocomplete, clans=clans_autocomplete)
     async def list_(
@@ -402,8 +409,8 @@ class Flags(BaseCog):
 
     @flag.command(name="summary", description="Players' active strike totals, highest first")
     @app_commands.describe(
-        clans="Only players currently in these clans (tags/aliases)",
-        min_strike_weight="Only players whose strike weight total is at least this",
+        clans=FLAG_CLANS_OPTION,
+        min_strike_weight="Only players whose strikes add up to at least this (default: 1)",
     )
     @app_commands.autocomplete(clans=clans_autocomplete)
     async def summary(
@@ -450,6 +457,7 @@ class Flags(BaseCog):
             badge_url=clan["badge_url"] if clan else None,
             at=now,
         )
+        found_late(embed, event.since, now)
         await send_server_log(self.bot, guild_id, ALERT_LOG, embed, view=profile_view(event.member.tag))
 
 

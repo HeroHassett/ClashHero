@@ -40,13 +40,14 @@ async def test_another_clans_over_count_doesnt_stop_reminders(db):
     await seed(db, "#AAA", {"#X": 4000, "#Y": 1200})
     await seed(db, "#ZZZ", {"#Q": 4300})  # some other server's clan, over-counted
     event = await Reminders(NS(db=db))._active_event("games", "#AAA", DURING)
-    assert [(p.player_tag, p.detail) for p in event.pending] == [("#Y", "1,200/4,000")]  # #X is done
+    left = [(p.player_tag, p.detail) for p in await event.pending()]
+    assert left == [("#Y", "1,200/4,000")]  # #X is done
 
 
 async def test_reminders_stop_at_the_personal_goal(db):
     await seed(db, "#C", {"#A": 3900, "#B": 4000, "#D": 9000})
     event = await Reminders(NS(db=db))._active_event("games", "#C", DURING)
-    assert [(p.player_tag, p.detail) for p in event.pending] == [("#A", "3,900/4,000")]
+    assert [(p.player_tag, p.detail) for p in await event.pending()] == [("#A", "3,900/4,000")]
 
 
 async def test_the_log_shows_the_way_to_the_goal_and_then_the_points(db, monkeypatch):
@@ -71,20 +72,20 @@ async def test_the_clan_games_board_counts_each_player_up_to_10000(db):
     await seed(db, "#C", {"#A": 10450, "#B": 4000, "#D": 1500})
     body = await autoboards._clan_games(db, ["#C"], {"#C": "Main"}, DURING)
     head, row = body.split("```")[1].strip().split("\n")[:2]
-    assert head.split() == ["POINTS", "TIER", "PLR", "4K+", "CLAN"]
-    assert row.split() == ["15,500", "3/6", "3", "2", "Main"]  # two reached the goal
+    assert head.split() == ["POINTS", "TIER", "4K+", "CLAN"]
+    assert row.split() == ["15,500", "3/6", "2", "Main"]  # two reached the goal
 
 
 async def test_the_clan_games_summary_counts_each_player_up_to_10000(db, monkeypatch):
     monkeypatch.setattr("clashhero.utils.seasons.utcnow", lambda: DURING)
     await seed(db, "#C", {"#A": 10450, "#B": 4000, "#D": 1500})
-    await db.execute(  # a member who didn't play: PLR counts who took part
+    await db.execute(  # a member who didn't play
         "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES ('#E', 'Eve', '#C', 'x')"
     )
     e = await Summary(NS(db=db, coc=None))._page_clan_games(1, ["#C"], {"#C": "Main"}, None)
-    head, row = e.description.split("```")[1].strip().split("\n")[:2]
-    assert head.split() == ["POINTS", "TIER", "PLR", "4K+", "CLAN"]
-    assert row.split() == ["15,500", "3/6", "3", "2", "Main"]  # two reached the goal
+    totals, table = e.description.split("```")[:2]
+    assert totals == "**3** players took part\n"
+    assert table.split() == ["POINTS", "TIER", "4K+", "CLAN", "15,500", "3/6", "2", "Main"]
 
 
 # ------------------------------------------------------------------ collector

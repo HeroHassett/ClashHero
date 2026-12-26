@@ -53,6 +53,8 @@ BOT = 999
 class FakeGuild:
     """A server everyone is a member of, except ``without``."""
 
+    chunked = True  # and the bot knows them all
+
     def __init__(self, gid=1, roles=(), without=()):
         self.id = gid
         self.roles = {rid: NS(id=rid) for rid in roles}
@@ -1331,11 +1333,46 @@ async def test_the_roster_file_shows_names_in_any_script(db):
     assert header.startswith("player_tag,name,") and player.startswith("#A,Zoë 名前,16,300,")
 
 
-async def exported(db, rid, **guild) -> discord.File:
+async def export_answer(db, rid, **guild) -> dict:
     cog = cog_mod.Rosters(FakeBot(db))
     it = FakeInteraction(cog.bot, guild=FakeGuild(**guild))
     await cog.export.callback(cog, it, str(rid))
-    return it.response.last("send")["file"]
+    return it.response.last("send")
+
+
+async def exported(db, rid, **guild) -> discord.File:
+    return (await export_answer(db, rid, **guild))["file"]
+
+
+async def signed_up(db, rid, tag="#A", user=None):
+    await repo.add_member(
+        db, rid, tag, user_id=user, group_id=None, name=tag[1:], town_hall=16, heroes_total=300
+    )
+
+
+@pytest.mark.parametrize(("players", "count"), [("A", "**1** member"), ("AB", "**2** members")])
+async def test_the_answer_to_a_roster_export_is_the_one_of_the_other_exports(db, players, count):
+    rid = await make(db, "January *CWL*")
+    for name in players:
+        await signed_up(db, rid, f"#{name}")
+    answer = await export_answer(db, rid)
+    assert answer["embed"].description == f"✅ **January \\*CWL\\*** · {count}\n-# Times in UTC"
+    assert answer["ephemeral"]
+
+
+async def test_an_empty_roster_has_no_file(db):
+    answer = await export_answer(db, await make(db, "January CWL"))
+    assert "file" not in answer and answer["ephemeral"]
+    assert answer["embed"].description == "❌ **January CWL** has no signups."
+
+
+async def test_the_roster_file_has_ids_and_times_a_spreadsheet_takes(db):
+    rid = await make(db)
+    await signed_up(db, rid, user=710000000000007001)
+    await db.execute("UPDATE roster_members SET signed_up_at = '2026-12-24 09:08:07'")
+    [row] = csv.DictReader(io.StringIO((await exported(db, rid)).fp.read().decode("utf-8-sig")))
+    assert row["discord_user_id"] == "'710000000000007001"  # as a number it would lose its last digits
+    assert row["signed_up_at"] == "2026-12-24 09:08"
 
 
 async def test_the_roster_file_names_the_discord_users(db):
@@ -1366,7 +1403,9 @@ async def test_the_roster_file_names_the_discord_users(db):
     ],
 )
 async def test_the_roster_file_is_called_like_the_roster(db, name, file_name):
-    assert (await exported(db, await make(db, name))).filename == file_name
+    rid = await make(db, name)
+    await signed_up(db, rid)
+    assert (await exported(db, rid)).filename == file_name
 
 
 # ------------------------------------------------------------------ autoping (R7, R11)

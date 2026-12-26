@@ -486,8 +486,10 @@ async def test_war_pages_show_the_stored_war_while_the_api_is_down(db):
     assert e.title.startswith("War vs Rivals") and "maintenance" in e.author.name
     e, _ = await cog.render_page(1, "#2QQ", "attacks")
     assert "**1**/4 attacks used" in e.description
-    pings, e, _ = await cog.render_remaining(1, "#2QQ", mention=True)
-    assert pings == []  # the stored attacks may be behind: nobody is pinged on them
+    above, e, _ = await cog.render_remaining(1, "#2QQ", mention=True)
+    assert above == [
+        "Nobody was pinged: these are the last attacks the bot saw, so somebody may have attacked since."
+    ]
     assert "**3** attacks left" in e.description
 
 
@@ -527,7 +529,7 @@ async def test_the_stored_copy_of_a_war_that_ended_unseen(db):
     _, remaining, _ = await cog.render_remaining(1, "#2QQ", mention=False)
     for e in (attacks, remaining):
         text = "\n".join([e.description, *(f.value for f in e.fields)])
-        assert "⚔️ **1** attack seen · ★★★ **1**\n" in text and "used" not in text
+        assert "⚔️ **1** attack seen\n★★★ **1**\n" in text and "used" not in text
         assert "didn't see the end of this war, so it can't tell who missed" in text and "Bob" not in text
 
 
@@ -769,14 +771,14 @@ async def test_the_legend_one_ranking_waits_out_an_outage(setup, monkeypatch):  
 
 async def test_live_embeds_show_and_drop_the_notice_right_away(db):
     """They otherwise refresh on a war update or every 10-30 minutes: the notice would show late,
-    and stay up long after the API came back."""
+    and stay up long after the API came back. (What they wait for then: test_live_messages.py.)"""
     from clashhero import events as ev
     from clashhero.cogs.live import Live
 
     live = Live(NS(db=db))
     refreshed = []
 
-    async def refresh_kind(kind):
+    async def refresh_kind(kind, clan_tag=None):
         refreshed.append(kind)
 
     live.refresh_kind = refresh_kind

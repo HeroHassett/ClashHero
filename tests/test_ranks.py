@@ -9,6 +9,7 @@ import pytest
 from test_collector import FakeHttp, clock, restarted, setup  # noqa: F401
 
 from clashhero.repos import ranks
+from clashhero.utils.seasons import legend_day_id
 
 NOW = datetime(2026, 11, 8, 4, 40, tzinfo=UTC)  # legend day 2026-11-07 (resets at 05:00 UTC)
 
@@ -36,6 +37,34 @@ async def test_stale_or_empty_rankings(db):
     assert await ranks.store_rankings(db, [{"tag": "#X"}], "2026-11-07", NOW) == 0  # no rank: ignored
     assert await ranks.current_rank(db, "#A", NOW + timedelta(hours=3)) is None  # too old
     assert await ranks.current_rank(db, "#A") == 5
+
+
+async def test_last_seasons_ranking_after_the_reset(db):
+    """ClashHero reads the top 200 every half hour, and the game may still give out the old one: beside this
+    season's 5000 trophies stood last season's place."""
+    reset = datetime(2026, 11, 30, 5, tzinfo=UTC)  # a season begins
+
+    async def read(minutes, trophies):
+        now = reset + timedelta(minutes=minutes)
+        top = [{"tag": "#A", "rank": 3, "trophies": trophies}]
+        await ranks.store_rankings(db, top, legend_day_id(now), now)
+
+    async def known(minutes):
+        """The rank now, and what the rankings say of the day so far."""
+        now = reset + timedelta(minutes=minutes)
+        rank, day = await ranks.current_rank(db, "#A", now), legend_day_id(now)
+        return rank, await ranks.eod_rank(db, "#A", day), await ranks.eod_trophies(db, "#A", day)
+
+    await read(-15, 6120)
+    assert await known(-1) == (3, 3, 6120)
+    assert await known(1) == (None, None, None)
+    await read(12, 6120)
+    assert await known(13) == (None, None, None)
+    await read(42, 5320)  # eight attacks with three stars
+    assert await known(43) == (3, 3, 5320)
+    await read(26 * 60, 5400)
+    assert await known(26 * 60) == (3, 3, 5400)
+    assert await ranks.eod_rank(db, "#A", "2026-11-29") == 3
 
 
 async def test_collector_polls_the_global_ranking(setup):  # noqa: F811

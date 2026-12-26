@@ -1,10 +1,21 @@
 import io
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
+import pytest
 from PIL import Image
+from test_cards import open_png
 
 from clashhero.cogs import cwl as cwl_mod
-from clashhero.cogs.cwl import CWL, current_round, cwl_movement, projected_wins, season_title
+from clashhero.cogs.cwl import (
+    CWL,
+    RoundPlace,
+    current_round,
+    cwl_movement,
+    our_newest_round,
+    season_title,
+    wars_won,
+)
 from clashhero.repos import war as war_repo
 from clashhero.services import cards
 from clashhero.utils.cwl_leagues import place_medals
@@ -12,6 +23,7 @@ from clashhero.utils.fmt import player_link
 
 SIZE = 5
 A, B, C, D = "#2PP", "#2YY", "#2LL", "#2QQ"
+GROUP = (A, B, C, D, "#2CC", "#2GG", "#2JJ", "#2UU")  # the last four have no wars in these tests
 
 
 def war(a, b, a_stars, b_stars, a_dest, b_dest, state="warEnded", tag=None):
@@ -82,6 +94,15 @@ def test_current_round_and_season_title():
     assert season_title("soon") == "soon"
 
 
+def test_our_newest_round_is_the_one_being_fought():
+    """What "Round 3" under the standings opens: like /cwl round, no round in preparation if it can."""
+    assert our_newest_round([ROUND_1, ROUND_2, ROUND_3, ROUND_4], A) == 3
+    assert our_newest_round([ROUND_4], A) == 1  # none has begun yet
+    assert our_newest_round([ROUND_1, ROUND_2, []], A) == 2  # round 3 didn't load
+    assert our_newest_round([ROUND_1, [war(B, C, 3, 1, 90, 40)]], A) == 1  # a round without an opponent
+    assert our_newest_round([[], []], A) is None
+
+
 # ------------------------------------------------------------------ /cwl stats
 
 
@@ -121,7 +142,7 @@ class FakeCoc:
                     badge=NS(medium=f"https://api-assets.clashofclans.com/b/{t[1:]}.png"),
                     members=[NS(town_hall=th) for th in (17, 16, 16)],
                 )
-                for t in (A, B, C, D)
+                for t in GROUP
             ],
         )
 
@@ -197,19 +218,19 @@ async def test_stats_attaches_the_card(db, monkeypatch):
 
     assert msg["embed"].image.url == "attachment://cwl.png"
     assert msg["file"].filename == "cwl.png"
-    im = Image.open(io.BytesIO(msg["file"].fp.read()))
-    assert im.size == (1000, cards.card_height(4))
+    assert open_png(msg["file"].fp.read()).size == (1000, cards.card_height(8))
     e = msg["embed"]
     assert e.title == "CWL standings · November 2026"
     assert (e.author.name, e.author.icon_url) == (
         f"Clan {A}",
         "https://api-assets.clashofclans.com/b/2PP.png",
     )
-    head, ours = e.description.split("\n")[:2]
-    assert head == "**Crystal League I** · Round **3**/7"  # round 3 is on its battle day
-    # 3rd when round 2 ended
-    assert ours == f"▲ **Clan {A}** · **2nd** of 4 · ▲ promotion spot · ★ **17** stars"
-    assert seen["urls"] == [f"https://api-assets.clashofclans.com/b/{t[1:]}.png" for t in (A, B, C, D)]
+    assert e.description.split("\n")[:3] == [
+        "**Crystal League I** · Round **3**/7",  # round 3 is on its battle day
+        "🏆 **2nd** of 8 · ▲ promotion spot",
+        "★ **17** stars · moved up",  # 3rd when round 2 ended
+    ]
+    assert seen["urls"] == [f"https://api-assets.clashofclans.com/b/{t[1:]}.png" for t in GROUP]
 
     kw = seen["render"]
     assert (kw["season"], kw["round_label"], kw["league"], kw["highlight"]) == (
@@ -219,17 +240,38 @@ async def test_stats_attaches_the_card(db, monkeypatch):
         A,
     )
     assert [(r.rank, r.tag, r.zone) for r in kw["rows"]][:2] == [(1, C, "up"), (2, A, "up")]
-    assert [r.zone for r in kw["rows"]][2:] == ["down", "down"]  # a group of four: the bottom two go down
+    assert [r.zone for r in kw["rows"]][2:] == ["same"] * 4 + ["down", "down"]
     assert kw["final"] is False
     assert kw["medals"] == f"Medals projected: {place_medals('Crystal League I', 2):,}"
 
 
-async def test_stats_card_shows_the_league_badge(db, monkeypatch, tmp_path):
+@pytest.mark.parametrize(("clans", "league"), [(6, "Crystal League I"), (8, "Unranked")])
+async def test_the_card_has_no_zones_where_they_arent_known(db, monkeypatch, clans, league):
+    """In a group of fewer than eight clans, and in a league without rules of its own."""
+
+    async def no_badges(urls):
+        return dict.fromkeys(urls)
+
+    async def get_clan(tag):
+        return NS(war_league=NS(name=league))
+
+    rows = []
+    monkeypatch.setattr(cards, "fetch_badges", no_badges)
+    monkeypatch.setattr(cards, "render_cwl_standings", lambda **kw: rows.extend(kw["rows"]) or b"png")
+    interaction = fake_interaction(db)
+    interaction.client.coc.get_clan = get_clan
+    del interaction.client.coc.group.clans[clans:]
+    await CWL.stats.callback(CWL(interaction.client), interaction, A)
+    assert [(r.rank, r.zone) for r in rows] == [(place, None) for place in range(1, clans + 1)]
+
+
+async def test_stats_card_shows_the_league_badge_and_the_games_star(db, monkeypatch, tmp_path):
     from clashhero.services import icons
 
     badge = io.BytesIO()
     Image.new("RGBA", (64, 64), (200, 120, 40, 255)).save(badge, "PNG")
     (tmp_path / "cwl_crystal_i.png").write_bytes(badge.getvalue())
+    (tmp_path / "ui_cwl_star.png").write_bytes(b"star")
     monkeypatch.setenv(icons.ICON_DIR_ENV, str(tmp_path))
     monkeypatch.setattr(icons, "icon_cache", icons.IconCache())
     seen = {}
@@ -248,6 +290,7 @@ async def test_stats_card_shows_the_league_badge(db, monkeypatch, tmp_path):
 
     assert msg["file"].filename == "cwl.png"
     assert (seen["league"], seen["league_icon"]) == ("Crystal League I", badge.getvalue())
+    assert seen["star_icon"] == b"star"
 
 
 async def test_stats_falls_back_to_text_when_the_card_fails(db, monkeypatch, caplog):
@@ -315,10 +358,14 @@ async def test_history_titles_the_player(db):
     interaction = fake_interaction(db)
     await CWL.history.callback(CWL(interaction.client), interaction, "#2PQ", None, "2026-11")
     [msg] = interaction.response.sent
-    e = msg["embed"]
+    [e] = msg["embeds"]
     assert (e.title, e.url) == ("Pat (#2PQ)", player_link("#2PQ"))
-    assert e.description == "🏆 **CWL history** · November 2026"
-    assert e.fields[0].value.split("\n")[:2] == ["🏆 **Nov 2026**", "Heroes · TH17 · map position **1**"]
+    assert e.description.split("\n")[:4] == [
+        "🏆 **CWL history** · November 2026",
+        "",
+        "🏆 **Nov 2026**",
+        "Heroes · TH17 · map position **1**",
+    ]
 
 
 # ------------------------------------------------------------------ place after a round
@@ -342,50 +389,110 @@ class CountingCoc(FakeCoc):
             yield w
 
 
-def place_cog(coc_api):
-    return CWL(NS(db=None, coc=coc_api))
+def place_cog(coc_api, db):
+    return CWL(NS(db=db, coc=coc_api))
 
 
-async def test_place_after_round_counts_only_finished_rounds():
+async def place(cog, round_no) -> str:
+    return (await cog.place_after_round(A, round_no)).line
+
+
+async def test_place_after_round_counts_only_finished_rounds(db):
     # Round 3 ended, round 4 is under way with stars that must not count.
     r3 = [war(A, D, 3, 0, 100, 0), war(B, C, 0, 0, 0, 0)]
     r4 = [war(A, B, 3, 3, 100, 100, state="inWar"), war(C, D, 3, 0, 100, 0, state="inWar")]
-    cog = place_cog(CountingCoc([ROUND_1, ROUND_2, r3, r4]))
-    line = await cog.place_after_round(A, 3)
+    cog = place_cog(CountingCoc([ROUND_1, ROUND_2, r3, r4]), db)
+    line = await place(cog, 3)
     # A: 3+1+3 = 7 stars and wins in rounds 1 and 3 (+20) = 27; round 4's 3 stars aren't counted.
-    assert "**1st** of 4" in line and "**27** stars" in line
-    assert "**1st** of 4" in await cog.place_after_round(A, 3)
+    assert "**1st** of 8" in line and "**27** stars" in line
+    assert "**1st** of 8" in await place(cog, 3)
     # Round 4 isn't over: no place for it.
-    assert await cog.place_after_round(A, 4) == ""
+    assert await place(cog, 4) == ""
 
 
-async def test_place_after_round_waits_for_every_war_of_the_round():
+async def test_the_place_after_the_last_round_still_says_whether_the_clan_moved(db):
+    cog = place_cog(CountingCoc([ROUND_1, ROUND_2, [war(A, D, 3, 0, 100, 0), war(B, C, 0, 0, 0, 0)]]), db)
+    cog.coc.group.state, cog.coc.group.number_of_rounds = "ended", 3
+    place = await cog.place_after_round(A, 3)
+    assert place.line.split("\n")[0] == "🏆 **1st** of 8 · moved up"  # 3rd when round 2 ended
+
+
+async def test_place_after_round_waits_for_every_war_of_the_round(db):
     r3 = [war(A, D, 3, 0, 100, 0), war(B, C, 0, 0, 0, 0, state="inWar")]
-    cog = place_cog(CountingCoc([ROUND_1, ROUND_2, r3]))
-    assert await cog.place_after_round(A, 3) == ""
-    assert await cog.place_after_round(A, 2) != ""
-    assert await cog.place_after_round(A, 0) == ""
-    assert await cog.place_after_round(A, 9) == ""
+    cog = place_cog(CountingCoc([ROUND_1, ROUND_2, r3]), db)
+    assert await place(cog, 3) == ""
+    assert await place(cog, 2) != ""
+    assert await cog.place_after_round(A, 0) == RoundPlace()
+    assert await cog.place_after_round(A, 9) == RoundPlace()
 
 
-async def test_place_after_round_reuses_finished_wars():
+async def test_place_after_round_says_when_the_last_war_is_over(db):
+    api = CountingCoc([ROUND_1, ROUND_2, ROUND_3])
+    end = datetime(2026, 11, 5, 9, 12, tzinfo=UTC)
+    api.wars["#W20"].end_time = NS(time=end.replace(tzinfo=None))  # the game's times come without a zone
+    api.wars["#W21"].end_time = NS(time=(end + timedelta(minutes=5)).replace(tzinfo=None))
+    assert await place_cog(api, db).place_after_round(A, 3) == RoundPlace(over_at=end + timedelta(minutes=5))
+
+
+OVER = [war(A, D, 3, 0, 100, 0), war(B, C, 0, 0, 0, 0)]  # round 3: A is 1st with 27 stars
+
+
+@pytest.mark.parametrize(("rounds", "final"), [(3, True), (5, False), (7, False)])
+async def test_the_place_after_the_groups_last_round_is_final(db, rounds, final):
+    """Eight clans play seven rounds, six play five."""
+    api = CountingCoc([ROUND_1, ROUND_2, OVER])
+    api.group.number_of_rounds = rounds
+    cog = CWL(NS(db=db, coc=api))
+    place = await cog.place_after_round(A, 3)
+    assert place.final is final
+    # in lines of their own: beside the opponent's badge a phone has no room for both
+    assert place.line.split("\n")[1] == ("▲ promoted" if final else "▲ promotion spot")
+    first = await cog.place_after_round(A, 1)
+    assert first.final is False and first.line.split("\n")[1] == "▲ promotion spot"
+
+
+@pytest.mark.parametrize("page", ["stats", "members"])
+@pytest.mark.parametrize(
+    ("last", "rounds", "state", "over"),
+    [
+        (OVER, 3, "ended", True),
+        (OVER, 3, "inWar", True),  # the game calls the season over a while after its last war
+        (OVER, 7, "inWar", False),
+        ([OVER[0], {**OVER[1], "state": "inWar"}], 3, "inWar", False),
+    ],
+)
+async def test_the_pages_say_promoted_once_the_last_round_is_over(db, page, last, rounds, state, over):
+    await war_repo.record_season_league(db, A, "2026-11", "Crystal League I")
+    interaction = fake_interaction(db)
+    api = interaction.client.coc = CountingCoc([ROUND_1, ROUND_2, last])
+    api.group.number_of_rounds, api.group.state = rounds, state
+    await getattr(CWL, page).callback(CWL(interaction.client), interaction, A)
+    text = interaction.followup.sent[0]["embed"].description
+    assert ("▲ promoted" in text, "promotion spot" in text) == (over, not over)
+    assert ("Final standings" in text) == (over and page == "stats")
+
+
+async def test_place_after_round_reuses_finished_wars(db):
     api = CountingCoc([ROUND_1, ROUND_2, [war(A, D, 3, 0, 100, 0), war(B, C, 0, 0, 0, 0, state="inWar")]])
-    cog = place_cog(api)
-    assert await cog.place_after_round(A, 2) != ""
+    cog = place_cog(api, db)
+    assert await place(cog, 2) != ""
     assert sorted(api.fetched) == ["#W00", "#W01", "#W10", "#W11"]
     api.fetched.clear()
-    assert await cog.place_after_round(A, 2) != ""
+    assert await place(cog, 2) != ""
     assert api.fetched == []  # everything was remembered
-    assert await cog.place_after_round(A, 3) == ""
+    assert await place(cog, 3) == ""
     assert sorted(api.fetched) == ["#W20", "#W21"]  # only the new round
+    api.fetched.clear()
+    assert await place(cog, 3) == ""
+    assert api.fetched == ["#W21"]  # asked again: only the war that was still on
     assert cog._ended == {}  # the /cwl pages' cache isn't filled by group wars
 
 
-async def test_place_after_round_cache_is_an_lru_cleared_by_season():
+async def test_place_after_round_cache_is_an_lru_cleared_by_season(db):
     api = CountingCoc([ROUND_1, ROUND_2])
-    cog = place_cog(api)
+    cog = place_cog(api, db)
     cog.PLACE_CACHE_SIZE = 3
-    assert await cog.place_after_round(A, 2) != ""  # four wars needed, more than the cap
+    assert await place(cog, 2) != ""  # four wars needed, more than the cap
     assert len(cog._place_rows) == 3  # oldest evicted one by one, no wholesale clear
     assert list(cog._place_rows) == ["#W01", "#W10", "#W11"]
     api.group.season = "2027-01"
@@ -393,7 +500,7 @@ async def test_place_after_round_cache_is_an_lru_cleared_by_season():
     assert len(cog._place_rows) == 0
 
 
-async def test_place_after_round_never_raises():
+async def test_place_after_round_never_raises(db):
     import coc
 
     api = CountingCoc()
@@ -402,7 +509,7 @@ async def test_place_after_round_never_raises():
         raise coc.NotFound(type("R", (), {"status": 404, "reason": "x"})(), "x")
 
     api.get_league_group = not_found
-    assert await place_cog(api).place_after_round(A, 1) == ""
+    assert await place_cog(api, db).place_after_round(A, 1) == RoundPlace()
 
     async def broken(tags):
         raise RuntimeError("boom")
@@ -410,24 +517,24 @@ async def test_place_after_round_never_raises():
 
     api2 = CountingCoc()
     api2.get_league_wars = broken
-    assert await place_cog(api2).place_after_round(A, 1) == ""
+    assert await place_cog(api2, db).place_after_round(A, 1) == RoundPlace()
 
 
 # ------------------------------------------------------------------ zones, medals, final standings
 
 
-def test_projected_wins_counts_ended_wins_and_a_lead_in_the_current_round():
+def test_wars_won_keeps_the_one_still_on_apart():
     won = [[war(A, B, 3, 1, 90, 40)], [war(C, A, 0, 2, 0, 50)], [war(A, D, 3, 0, 100, 0)]]
     lost = [[war(A, B, 0, 3, 0, 90)]]
-    assert projected_wins([*won, *lost], A) == 3  # round 2: A is the opponent and won
+    assert wars_won([*won, *lost], A) == (3, False)  # round 2: A is the opponent and won
     ahead = [*won, [war(A, B, 2, 1, 60, 50, state="inWar")]]
-    assert projected_wins(ahead, A) == 4
-    assert projected_wins(ahead, B) == 0
+    assert wars_won(ahead, A) == (3, True)
+    assert wars_won(ahead, B) == (0, False)
     behind = [*won, [war(A, B, 1, 2, 60, 50, state="inWar")]]
-    assert projected_wins(behind, A) == 3
+    assert wars_won(behind, A) == (3, False)
     tied = [*won, [war(A, B, 2, 2, 50, 50, state="inWar")]]
-    assert projected_wins(tied, A) == 3
-    assert projected_wins([[war(A, B, 3, 0, 90, 0, state="preparation")]], A) == 0
+    assert wars_won(tied, A) == (3, False)
+    assert wars_won([[war(A, B, 3, 0, 90, 0, state="preparation")]], A) == (0, False)
 
 
 async def test_standings_use_the_league_the_season_was_played_in(db):

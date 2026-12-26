@@ -15,13 +15,19 @@ from test_cwl_bases_service import (
     LINEUP,
     LINK,
     NOW,
+    ODD_NAMES,
     SEASON,
+    SET_IT,
+    NoFilesChannel,
     add_bases,
     add_image,
+    due_time,
     event,
     labels,
     notices,
+    out_of,
     rows_by_tag,
+    summaries,
     war,
     world,
 )
@@ -32,15 +38,17 @@ from clashhero.cogs import _cwl_base_rounds as rounds
 from clashhero.cogs import bases as bases_cog
 from clashhero.cogs import cwl_bases as cwl_cog
 from clashhero.cogs._base_views import settings_embed
+from clashhero.cogs._war_embeds import cwl_season_label
 from clashhero.cogs.bases import MAX_IMAGE_BYTES, Bases, render_base_card
 from clashhero.constants import NEWEST_TOWN_HALL
 from clashhero.repos import bases as base_repo
 from clashhero.repos import cwl_bases
 from clashhero.services import privacy
 from clashhero.services.emojis import EMOJIS
+from clashhero.services.outbox import Undelivered
 from clashhero.utils import checks, seasons
 from clashhero.utils.checks import MissingManagerRole
-from clashhero.utils.fmt import ts
+from clashhero.utils.fmt import player_link, ts
 from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import cwl_season_id
 
@@ -116,7 +124,7 @@ async def test_base_set_by_owner_manager_and_refused_for_others(db, monkeypatch)
     assert alpha["status"] == "set" and alpha["set_at"] is not None
     edit = it.response.last("edit")
     text = edit["embed"].description
-    assert f"**Set ✅** {ts(alpha['set_at'], 'f')}" in text and "Set it before" not in text
+    assert f"**Set ✅** {ts(alpha['set_at'], 'f')}" in text and "🔒" not in text
     assert edit["embed"].title == alpha_dm.embed.title
     assert labels(edit["view"]) == ["Copy base", "Base set ✅"] and set_button(edit["view"]).disabled
     assert edit["attachments"] == []  # the base has no screenshot
@@ -168,6 +176,20 @@ async def test_base_set_refused_for_a_replaced_base(db, monkeypatch):
     await db.execute("DELETE FROM cwl_base_rounds WHERE id = ?", (w.rid,))
     it = await press(new.view, in_dm(w.bot, 101))
     assert "deleted" in refusal(it)
+
+
+async def test_the_button_of_a_deleted_base_says_so_until_there_is_a_newer_one(db, monkeypatch):
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    old = w.dms.to(101)[0]
+    await base_repo.delete_base(db, (await rows_by_tag(db, w.rid))["#P1"]["base_id"])
+    deleted = "❌ That base was deleted. Ask a leader for another one."
+    assert refusal(await press(old.view, in_dm(w.bot, 101))) == deleted
+    (spiral,) = await add_bases(db, "Spiral")
+    await press_round(await panel_view(w, w.rid), "repick", act(w.bot))  # not sent yet
+    assert refusal(await press(old.view, in_dm(w.bot, 101))) == deleted
+    await rounds.send_round(w.bot, w.rid, by=MANAGER)
+    assert REPLACED in refusal(await press(old.view, in_dm(w.bot, 101)))
 
 
 async def test_base_set_reattaches_the_screenshot(db, monkeypatch):
@@ -319,13 +341,13 @@ async def test_add_base_through_form_stores_image_and_cc_troops(db, monkeypatch)
     assert base["added_by"] == MANAGER
     assert await bases_cog.load_image(db, base["id"]) == ("base.png", SHOT)
     assert submit.response.last("defer") == {"ephemeral": True, "thinking": True}
-    _, reply = submit.followup.sent[-1]
+    reply = submit.original_edits[-1]
     ok, card = reply["embeds"]
-    assert reply["ephemeral"] is True and "Added base **Ring** (TH16)" in ok.description
+    assert "Added base **Ring** (TH16)" in ok.description
     assert card.title == "Ring" and card.image.url == "attachment://base.png"
-    assert reply["file"].filename == "base.png"
+    assert [f.filename for f in reply["attachments"]] == ["base.png"]
     assert "CC troops\n🏰 2 Ice Golems, 2 Witches" in text_of(card)
-    assert "Used by this clan this season\n**0×**" in text_of(card)
+    assert "Used by Alpha this season\n**0×**" in text_of(card)
     assert labels(reply["view"]) == ["Copy base", "Edit", "Delete", "Post"]
     # The panel's counts include it.
     assert "`1 base`" in header(opened.original_edits[-1]["embed"])["TH16"]
@@ -432,6 +454,254 @@ async def test_add_base_rejects_wrong_type_and_too_big(db, monkeypatch):
         await modal.on_submit(act(bot))
     assert [r["id"] for r in await base_repo.all_bases(db, 1)] == [ring]
     assert await db.fetchone("SELECT * FROM base_images") is None
+
+
+# ------------------------------------------------------------------ a form that was refused
+
+
+WRONG_LINK = "https://link.clashofclans.com/en?action=CopyArmy&army=u10x0"
+LINK_REFUSED = f"❌ {bases_cog.LINK_ERROR}"
+RING_EXISTS = "❌ A base named **Ring** already exists."
+
+
+def fill_in(modal, *, shot=None, **typed):
+    """Fill in the form; a field that isn't named keeps what it opened with, as in Discord."""
+    modal.upload._values = [shot] if shot else []
+    for field in ("base_name", "link", "cc_troops", "notes"):
+        item = getattr(modal, field)
+        item._value = typed.get(field, item.default or "")
+
+
+async def submit(modal, it):
+    """Send the form as discord.py does: an error goes to the form itself."""
+    try:
+        await modal.on_submit(it)
+    except Exception as e:
+        await modal.on_error(it, e)
+    return it
+
+
+async def again(answer, bot):
+    """Press **Fill in again** below a refusal; returns the form that opens."""
+    it = act(bot)
+    await button(answer.original_edits[-1]["view"], "Fill in again").callback(it)
+    return it.response.last("modal")["modal"]
+
+
+def shown_in(modal):
+    """What the form's text fields hold when it opens, and what it says about the screenshot."""
+    fields = (modal.base_name, modal.link, modal.cc_troops, modal.notes)
+    about_shot = next(i.description for i in modal.children if i.component is modal.upload)
+    return [f.default for f in fields], (modal.upload.required, modal.upload.min_values, about_shot)
+
+
+NEW_SHOT = (True, 1, "PNG, JPEG, WebP or GIF, at most 10 MB")
+KEEP_CHOSEN = (False, 0, "Leave empty to keep the one you chose")
+KEEP_CURRENT = (False, 0, "Leave empty to keep the current one")
+
+
+@pytest.mark.parametrize(
+    ("wrong", "refused"),
+    [
+        ({"link": WRONG_LINK}, LINK_REFUSED),
+        ({"base_name": "ring"}, "❌ A base named **ring** already exists."),
+        ({"base_name": "  "}, "❌ Give the base a name."),
+    ],
+)
+async def test_a_refused_form_opens_again_with_everything_in_it(db, monkeypatch, wrong, refused):
+    leaders(monkeypatch)
+    await clans(db)
+    await add_bases(db, "Ring", th=15)
+    bot = FakeBot(db)
+    panel, _ = await open_panel(bot)
+    typed = {"base_name": "Moat", "link": LINK, "cc_troops": "2 Witches", "notes": "Anti-root", **wrong}
+    modal = views.AddBaseModal(16, panel=panel)
+    fill_in(modal, shot=Upload(), **typed)
+    answer = await submit(modal, act(bot))
+    assert answer.response.last("defer") == {"ephemeral": True, "thinking": True}  # nobody else sees it
+    (edit,) = answer.original_edits
+    assert [e.description for e in edit["embeds"]] == [refused] and labels(edit["view"]) == ["Fill in again"]
+    second = await again(answer, bot)
+    assert second.title == "Add a TH16 base"
+    assert shown_in(second) == (list(typed.values()), KEEP_CHOSEN)
+
+
+async def test_the_second_try_adds_the_base_with_the_screenshot_of_the_first(db, monkeypatch):
+    """The refusal turns into the new base's card. The file is read once, while Discord still has it."""
+    leaders(monkeypatch)
+    await clans(db)
+    bot = FakeBot(db)
+    panel, opened = await open_panel(bot)
+    modal, shot = views.AddBaseModal(16, panel=panel), Upload()
+    fill_in(modal, shot=shot, base_name="Ring", link=WRONG_LINK, notes="Anti-root")
+    refused = await submit(modal, act(bot))
+    second = await again(refused, bot)
+    fill_in(second, link=LINK)
+    done = await submit(second, act(bot))
+    base = await base_repo.get_base_by_name(db, 1, "Ring")
+    assert (base["town_hall"], base["link"], base["notes"]) == (16, LINK, "Anti-root")
+    assert await bases_cog.load_image(db, base["id"]) == ("base.png", SHOT) and shot.downloads == 1
+    assert done.response.last("defer") == {} and done.followup.sent == []  # in place
+    (edit,) = done.original_edits
+    ok, card = edit["embeds"]
+    assert "Added base **Ring** (TH16)" in ok.description and card.title == "Ring"
+    assert [f.filename for f in edit["attachments"]] == ["base.png"]
+    assert labels(edit["view"]) == ["Copy base", "Edit", "Delete", "Post"]
+    assert refused.original_edits[-1]["view"].is_finished()  # its timeout won't grey out the card
+    assert "`1 base`" in header(opened.original_edits[-1]["embed"])["TH16"]
+
+
+async def test_a_new_screenshot_in_the_second_try_replaces_the_first(db, monkeypatch):
+    leaders(monkeypatch)
+    bot = FakeBot(db)
+    modal = views.AddBaseModal(16)
+    fill_in(modal, shot=Upload(), base_name="Ring", link=WRONG_LINK)
+    second = await again(await submit(modal, act(bot)), bot)
+    fill_in(second, shot=Upload("new.webp", b"webp"), link="")
+    await submit(second, act(bot))
+    ring = await base_repo.get_base_by_name(db, 1, "Ring")
+    assert await bases_cog.load_image(db, ring["id"]) == ("base.webp", b"webp")
+
+
+class LostUpload(Upload):
+    async def read(self):
+        raise discord.NotFound(NS(status=404, reason="Not Found"), "gone")
+
+
+@pytest.mark.parametrize(
+    ("shot", "refused"),
+    [
+        (Upload("ring.heic", content_type="image/heic"), "should be a PNG, JPEG, WebP or GIF"),
+        (Upload(size=MAX_IMAGE_BYTES + 1), "too big"),
+        (LostUpload(), "I couldn't get the screenshot from Discord. Please choose it again."),
+    ],
+)
+async def test_only_a_wrong_file_has_to_be_chosen_again(db, monkeypatch, shot, refused):
+    leaders(monkeypatch)
+    bot = FakeBot(db)
+    modal = views.AddBaseModal(16)
+    fill_in(modal, shot=shot, base_name="Ring", link=LINK, notes="Anti-root")
+    answer = await submit(modal, act(bot))
+    assert refused in answer.original_edits[-1]["embeds"][0].description
+    second = await again(answer, bot)
+    assert shown_in(second) == (["Ring", LINK, "", "Anti-root"], NEW_SHOT)
+
+
+async def test_a_form_that_is_refused_twice_keeps_everything(db, monkeypatch):
+    leaders(monkeypatch)
+    bot = FakeBot(db)
+    await add_bases(db, "Ring")
+    modal = views.AddBaseModal(16)
+    fill_in(modal, shot=Upload(), base_name="Moat", link=WRONG_LINK, cc_troops="2 Witches")
+    first = await submit(modal, act(bot))
+    second = await again(first, bot)
+    fill_in(second, base_name="Ring", link=LINK)
+    answer = await submit(second, act(bot))
+    (edit,) = answer.original_edits  # the same message, now with the other reason
+    assert [e.description for e in edit["embeds"]] == [RING_EXISTS]
+    assert first.original_edits[-1]["view"].is_finished() and not edit["view"].is_finished()
+    third = await again(answer, bot)
+    assert shown_in(third) == (["Ring", LINK, "2 Witches", ""], KEEP_CHOSEN)
+    fill_in(third, base_name="Moat")
+    await submit(third, act(bot))
+    moat = await base_repo.get_base_by_name(db, 1, "Moat")
+    assert await bases_cog.load_image(db, moat["id"]) == ("base.png", SHOT)
+
+
+async def edit_form(db, bot, base_id):
+    """**Edit** pressed on the base's card: the card's view and the form."""
+    pick, _ = await browse_to(bot, (await open_panel(bot))[0], 16, base_id)
+    card = pick.followup.sent[-1][1]["view"]
+    it = act(bot)
+    await button(card, "Edit").callback(it)
+    return card, it.response.last("modal")["modal"]
+
+
+async def test_a_refused_edit_can_be_filled_in_again(db, monkeypatch):
+    """The refusal stands above the card, which stays as it is until the base is saved."""
+    leaders(monkeypatch)
+    await clans(db)
+    ring, moat = await add_bases(db, "Ring", "Moat")
+    await add_image(db, moat)
+    bot = FakeBot(db)
+    card, modal = await edit_form(db, bot, moat)
+    fill_in(modal, base_name="Ring", cc_troops="2 Witches")
+    answer = await submit(modal, act(bot))
+    assert answer.response.last("defer") == {} and answer.followup.sent == []
+    (edit,) = answer.original_edits
+    assert [e.description or e.title for e in edit["embeds"][:1]] == [RING_EXISTS]
+    assert edit["embeds"][1].title == "Moat" and labels(edit["view"]) == ["Fill in again", "Cancel"]
+    second = await again(answer, bot)
+    assert second.title == "Edit Moat"
+    assert shown_in(second) == (["Ring", LINK, "2 Witches", ""], KEEP_CURRENT)
+    fill_in(second, base_name="Moat II")
+    done = await submit(second, act(bot))
+    row = await base_repo.get_base(db, moat)
+    assert (row["name"], row["cc_troops"]) == ("Moat II", "2 Witches")
+    assert await bases_cog.load_image(db, moat) == ("base.png", b"png")
+    (edit,) = done.original_edits
+    assert [e.title for e in edit["embeds"]] == ["Moat II"]
+    assert labels(edit["view"]) == ["Copy base", "Edit", "Delete", "Post"] and not edit["view"].is_finished()
+    assert card.is_finished()  # its timeout would have greyed out the refusal
+    assert (await base_repo.get_base(db, ring))["name"] == "Ring"
+
+
+async def test_a_new_screenshot_is_kept_when_an_edit_is_refused(db, monkeypatch):
+    leaders(monkeypatch)
+    await clans(db)
+    _, moat = await add_bases(db, "Ring", "Moat")
+    await add_image(db, moat)
+    bot = FakeBot(db)
+    _, modal = await edit_form(db, bot, moat)
+    fill_in(modal, shot=Upload("new.webp", b"webp"), base_name="Ring")
+    second = await again(await submit(modal, act(bot)), bot)
+    assert shown_in(second)[1] == KEEP_CHOSEN
+    fill_in(second, base_name="Moat")
+    await submit(second, act(bot))
+    assert await bases_cog.load_image(db, moat) == ("base.webp", b"webp")
+
+
+async def test_cancelling_a_refused_edit_goes_back_to_the_card(db, monkeypatch):
+    leaders(monkeypatch)
+    await clans(db)
+    (ring,) = await add_bases(db, "Ring")
+    bot = FakeBot(db)
+    _, modal = await edit_form(db, bot, ring)
+    fill_in(modal, base_name="Moat", link=WRONG_LINK)
+    answer = await submit(modal, act(bot))
+    refusal = answer.original_edits[-1]["view"]
+    it = act(bot)
+    await button(refusal, "Cancel").callback(it)
+    (back,) = it.original_edits
+    assert [e.title for e in back["embeds"]] == ["Ring"]
+    assert labels(back["view"]) == ["Copy base", "Edit", "Delete", "Post"]
+    assert refusal.is_finished() and (await base_repo.get_base(db, ring))["name"] == "Ring"
+
+
+async def test_a_form_that_cant_be_saved_anyway_isnt_offered_again(db, monkeypatch):
+    leaders(monkeypatch)
+    await clans(db)
+    (ring,) = await add_bases(db, "Ring")
+    bot = FakeBot(db)
+    _, modal = await edit_form(db, bot, ring)
+    fill_in(modal, base_name="Moat")
+    it = await submit(modal, act(bot, 555))  # they were a manager when they opened it
+    assert it.original_edits == [] and "manager" in it.response.last("send")["embed"].description.lower()
+    await base_repo.delete_base(db, ring)
+    it = await submit(modal, act(bot))
+    assert (
+        it.original_edits == [] and "This base was deleted" in it.response.last("send")["embed"].description
+    )
+
+
+async def test_only_managers_can_fill_in_again(db, monkeypatch):
+    leaders(monkeypatch)
+    bot = FakeBot(db)
+    modal = views.AddBaseModal(16)
+    fill_in(modal, shot=Upload(), base_name="Ring", link=WRONG_LINK)
+    answer = await submit(modal, act(bot))
+    with pytest.raises(MissingManagerRole):
+        await button(answer.original_edits[-1]["view"], "Fill in again").callback(act(bot, 555))
 
 
 async def test_library_header_counts_fresh_per_clan(db, monkeypatch):
@@ -543,6 +813,97 @@ async def test_panel_fresh_count_matches_the_draft(db, monkeypatch):
     assert drafted == fresh | {None} and farm not in drafted
 
 
+CWL_OFF = (
+    "🏆 **CWL bases: off** · turn them on under **Settings**, and I pick every player a base for each round"
+)
+CWL_ON = f"🏆 **CWL bases: on** · each round's bases come to <#{CLAN_CHANNEL}> when its preparation starts"
+
+
+def about_cwl(embed):
+    (line,) = [x for x in embed.description.split("\n") if "**CWL bases" in x]
+    return line
+
+
+async def test_the_panel_says_whether_a_clan_gets_cwl_bases(db, monkeypatch):
+    w = await world(db, monkeypatch, clan=ALPHA)
+    leaders(monkeypatch)
+    await clans(db)
+    await add_bases(db, "Ring")
+    panel, it = await open_panel(w.bot)
+    lines = it.response.last("send")["embed"].description.split("\n")
+    assert lines[-4:-1] == ["", CWL_ON, ""] and lines[-1].startswith("-# Fresh: ")
+    pick = act(w.bot)
+    panel.children[0]._values = [BRAVO]
+    await panel.children[0].callback(pick)
+    assert about_cwl(pick.response.last("edit")["embed"]) == CWL_OFF
+
+
+async def test_the_panel_says_that_another_server_hands_out_the_cwl_bases(db, monkeypatch):
+    """Not which one: its leaders decide who knows."""
+    w = await world(db, monkeypatch, clan=ALPHA, guild=2)
+    leaders(monkeypatch)
+    await clans(db)
+    await add_bases(db, "Ring")
+    await rounds.prepare_round(w.bot, event(1, clan=ALPHA))
+    panel, _ = await open_panel(w.bot)
+    assert about_cwl(panel.embed()) == "🏆 **CWL bases** for this clan are handed out in another server."
+
+
+async def test_during_a_round_the_panel_leads_to_its_bases(db, monkeypatch):
+    w = await world(db, monkeypatch, clan=ALPHA)
+    leaders(monkeypatch)
+    await clans(db)
+    await add_bases(db, "Ring", "Moat", "Spiral", "Tower")
+    for round_no in (1, 2):
+        rid = await rounds.prepare_round(w.bot, event(round_no, clan=ALPHA))
+        post = (await cwl_bases.get_round(db, rid))["panel_message_id"]
+        link = f"https://discord.com/channels/1/{CLAN_CHANNEL}/{post}"
+        panel, _ = await open_panel(w.bot)
+        assert about_cwl(panel.embed()) == f"🏆 **CWL bases: on** · [Round {round_no}'s bases]({link})"
+    # Its battle day has started: nothing can be changed any more.
+    await db.execute("UPDATE cwl_base_rounds SET locks_at = ?", ((NOW - timedelta(minutes=1)).isoformat(),))
+    await panel.reload()
+    assert about_cwl(panel.embed()) == CWL_ON
+
+
+async def test_a_deleted_round_panel_isnt_linked(db, monkeypatch):
+    w = await world(db, monkeypatch, clan=ALPHA)
+    leaders(monkeypatch)
+    await clans(db)
+    rid = await rounds.prepare_round(w.bot, event(1, clan=ALPHA))
+    await db.execute("UPDATE cwl_base_rounds SET panel_message_id = NULL WHERE id = ?", (rid,))
+    panel, _ = await open_panel(w.bot)
+    assert about_cwl(panel.embed()) == CWL_ON
+
+
+async def test_an_empty_library_says_what_it_is_for(db, monkeypatch):
+    leaders(monkeypatch)
+    await clans(db)
+    panel, _ = await open_panel(FakeBot(db))
+    first, *rest = panel.embed().description.split("\n")
+    assert first.startswith("No bases yet.") and rest == ["", CWL_OFF]
+
+
+async def test_the_panel_follows_the_settings_opened_from_it(db, monkeypatch):
+    w = await world(db, monkeypatch, clan=ALPHA, channel=PostChannel(CLAN_CHANNEL))
+    w.bot.channels[61] = PostChannel(61)
+    leaders(monkeypatch)
+    await clans(db)
+    panel, opened = await open_panel(w.bot)
+    it = act(w.bot)
+    await button(panel, "Settings").callback(it)
+    view = it.response.last("send")["view"]
+
+    async def shown(control, *values):
+        control._values = list(values)
+        await control.callback(act(w.bot, guild=ServerGuild()))
+        return about_cwl(opened.original_edits[-1]["embed"])
+
+    assert await shown(view.channel_select, NS(id=61)) == CWL_ON.replace(f"{CLAN_CHANNEL}", "61")
+    assert await shown(view.toggles["enabled"]) == CWL_OFF
+    assert await shown(view.toggles["enabled"]) == CWL_ON.replace(f"{CLAN_CHANNEL}", "61")
+
+
 async def browse_to(bot, panel, th, base_id, *, label="Browse"):
     """Open the browser from the panel, pick the Town Hall then the base; returns the interaction
     that picked the base and the browser."""
@@ -594,7 +955,7 @@ async def test_browse_edit_and_delete_confirm(db, monkeypatch):
     _, kw = pick.followup.sent[-1]
     assert kw["ephemeral"] is True
     (card,) = kw["embeds"]
-    assert card.title == "Ring" and "Used by this clan this season\n**2×**" in text_of(card)
+    assert card.title == "Ring" and "Used by Alpha this season\n**2×**" in text_of(card)
     assert "2 Witches" in text_of(card) and kw["file"].filename == "base.png"
     view = kw["view"]
     assert labels(view) == ["Copy base", "Edit", "Delete", "Post"]
@@ -668,6 +1029,95 @@ async def test_browse_edit_and_delete_confirm(db, monkeypatch):
         await button(view, "Edit").callback(act(bot))
 
 
+def page(select):
+    """The bases a menu offers now, and what its option for the other ones says."""
+    names = [o.label for o in select.options if o.label != "More bases"]
+    return names, next((o.description for o in select.options if o.label == "More bases"), None)
+
+
+async def next_page(bot, select):
+    select._values = [next(o.value for o in select.options if o.label == "More bases")]
+    it = act(bot)
+    await select.callback(it)
+    return it
+
+
+async def base_menu(db, monkeypatch, where, count):
+    """A menu of ``count`` bases of a Town Hall, the first ten of them used by now: the one for a round's
+    player, or the one of the panel. Returns the bot, the menu, and the ids in the order to offer them."""
+    w = await world(db, monkeypatch, clan=ALPHA)
+    leaders(monkeypatch)
+    names = [f"Pack | {n} | box" for n in range(1, count + 1)]
+    ids = dict(zip(names, await add_bases(db, *names), strict=True))
+    for name in names[:10]:
+        await base_repo.record_usage(db, ids[name], cwl_season_id(), 1, None, ALPHA)
+    if where == "round":
+        rnd = event(1, (("#P1", "Alpha", 16),), clan=ALPHA, season=cwl_season_id())
+        rid = await rounds.prepare_round(w.bot, rnd)
+        flow = await open_change(w, rid)
+        await pick_player(flow, (await rows_by_tag(db, rid))["#P1"]["id"], w.bot)
+        select = flow.base_select
+    else:
+        panel, _ = await open_panel(w.bot, ALPHA)
+        _, browser = await browse_to(w.bot, panel, 16, ids[names[0]])
+        select = browser.base_select
+    return w, select, [*names[10:], *names[:10]], ids
+
+
+@pytest.mark.parametrize("where", ["round", "panel"])
+async def test_every_base_of_a_town_hall_can_be_picked(db, monkeypatch, where):
+    w, select, names, ids = await base_menu(db, monkeypatch, where, 61)
+    assert select.placeholder == "Base (61)"
+    assert page(select) == (names[:24], "Shown now: 1 to 24 of 61")
+    await next_page(w.bot, select)
+    assert page(select) == (names[24:48], "Shown now: 25 to 48 of 61")
+    turned = await next_page(w.bot, select)
+    assert page(select) == (names[48:], "Shown now: 49 to 61 of 61")
+    assert turned.response.last("edit")["view"] is select.view
+    assert [int(o.value) for o in select.options[:-1]] == [ids[n] for n in names[48:]]
+    await next_page(w.bot, select)
+    assert page(select) == (names[:24], "Shown now: 1 to 24 of 61")
+
+
+@pytest.mark.parametrize("where", ["round", "panel"])
+async def test_a_menu_that_holds_every_base_has_one_page(db, monkeypatch, where):
+    w, select, names, _ = await base_menu(db, monkeypatch, where, 25)
+    assert select.placeholder == "Base" and page(select) == (names, None)
+
+
+async def test_a_last_page_with_one_base_gives_its_number_once(db, monkeypatch):
+    w, select, names, _ = await base_menu(db, monkeypatch, "round", 49)
+    await next_page(w.bot, select)
+    await next_page(w.bot, select)
+    assert page(select) == (names[48:], "Shown now: 49 of 49")
+
+
+async def test_a_base_from_a_later_page_is_given_to_the_player(db, monkeypatch):
+    w, select, names, ids = await base_menu(db, monkeypatch, "round", 61)
+    await next_page(w.bot, select)
+    select._values = [str(ids[names[30]])]
+    await select.callback(act(w.bot))
+    (row,) = await cwl_bases.assignments(db, 1)
+    assert (row["base_id"], row["reason"]) == (ids[names[30]], "leader")
+
+
+async def test_the_menu_starts_at_its_first_page_for_the_next_player(db, monkeypatch):
+    w, select, names, _ = await base_menu(db, monkeypatch, "round", 61)
+    flow = select.view
+    await next_page(w.bot, select)
+    await pick_player(flow, flow.row["id"], w.bot)
+    assert page(select)[1] == "Shown now: 1 to 24 of 61"
+
+
+async def test_the_menu_keeps_working_when_bases_are_deleted_meanwhile(db, monkeypatch):
+    w, select, names, ids = await base_menu(db, monkeypatch, "round", 61)
+    await next_page(w.bot, select)
+    for name in names[30:]:
+        await base_repo.delete_base(db, ids[name])
+    await next_page(w.bot, select)
+    assert page(select) == (names[:24], "Shown now: 1 to 24 of 30")
+
+
 async def test_delete_warns_who_holds_the_base_in_an_open_round(db, monkeypatch):
     """Deleting a base handed out in a round that hasn't started its battle day names the players
     who have it, who would lose it; once the round's use is recorded, nobody is named."""
@@ -692,6 +1142,102 @@ async def test_delete_warns_who_holds_the_base_in_an_open_round(db, monkeypatch)
     assert "open CWL round" not in await warning(spiral)  # nobody has Spiral
     await rounds.record_round_usage(w.bot, war(1))  # round 1's battle day started
     assert "open CWL round" not in await warning(ring)
+
+
+async def slash_delete(bot, name):
+    """``/bases delete``: what it answers."""
+    it = act(bot)
+    await Bases.delete.callback(Bases(bot), it, name)
+    return it.response.last("send")
+
+
+async def test_slash_delete_asks_first_and_says_what_goes_with_the_base(db, monkeypatch):
+    monkeypatch.setattr(checks, "has_permission", managers)
+    (ring,) = await add_bases(db, "Ring")
+    await add_image(db, ring)
+    bot = FakeBot(db)
+    asked = await slash_delete(bot, "Ring")
+    question, card = asked["embeds"]
+    assert question.description == (
+        "⚠️ Delete **Ring**? Its usage history goes with it, and this can't be undone."
+    )
+    assert card.title == "Ring" and asked["file"].filename == "base.png" and asked["ephemeral"] is True
+    assert labels(asked["view"]) == ["Delete", "Cancel"]
+    assert await base_repo.get_base(db, ring) is not None
+    yes = act(bot)
+    await button(asked["view"], "Delete").callback(yes)
+    assert await base_repo.get_base(db, ring) is None
+    [done] = yes.response.last("edit")["embeds"]
+    assert done.description == "✅ Deleted base **Ring** and its usage history."
+
+
+async def test_slash_delete_can_be_cancelled(db, monkeypatch):
+    monkeypatch.setattr(checks, "has_permission", managers)
+    (ring,) = await add_bases(db, "Ring")
+    bot = FakeBot(db)
+    asked, no = await slash_delete(bot, "Ring"), act(bot)
+    await button(asked["view"], "Cancel").callback(no)
+    back = no.response.last("edit")
+    assert [e.title for e in back["embeds"]] == ["Ring"]
+    assert labels(back["view"]) == ["Copy base", "Edit", "Delete", "Post"]
+    assert await base_repo.get_base(db, ring) is not None
+
+
+async def test_slash_delete_names_who_would_lose_the_base(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring", "Moat")
+    await rounds.prepare_round(w.bot, event(1))
+    question = (await slash_delete(w.bot, "Ring"))["embeds"][0].description
+    assert "**Alpha** (round 1) has it in an open CWL round and will lose it." in question
+
+
+async def test_the_question_before_deleting_says_that_the_post_stays(db, monkeypatch):
+    ring, _ = await add_bases(db, "Ring", "Moat")
+    await base_repo.update_base(db, ring, channel_id=CHANNEL, message_id=5)
+    bot = FakeBot(db)
+    question = (await slash_delete(bot, "Ring"))["embeds"][0].description
+    assert question.endswith(f"this can't be undone. Its post in <#{CHANNEL}> stays.")
+    assert "post" not in (await slash_delete(bot, "Moat"))["embeds"][0].description
+
+
+@pytest.mark.parametrize(("name", "shown"), ODD_NAMES)
+async def test_the_question_before_deleting_shows_odd_names_plainly(db, monkeypatch, name, shown):
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring")
+    await rounds.prepare_round(w.bot, event(1, [("#P1", name, 16)]))
+    question = (await slash_delete(w.bot, "Ring"))["embeds"][0].description
+    assert question.endswith(f"\n**{shown}** (round 1) has it in an open CWL round and will lose it.")
+
+
+@pytest.mark.parametrize("where", ["panel", "slash"])
+async def test_deleting_a_base_redraws_the_round_in_which_somebody_has_it(db, monkeypatch, where):
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    await db.add_guild_clan(1, "#C")
+    if where == "slash":
+        asked = await slash_delete(w.bot, "Ring")
+    else:
+        panel, _ = await open_panel(w.bot)
+        ring = (await base_repo.get_base_by_name(db, 1, "Ring"))["id"]
+        pick, _ = await browse_to(w.bot, panel, 16, ring)
+        it = act(w.bot)
+        await button(pick.followup.sent[-1][1]["view"], "Delete").callback(it)
+        asked = it.response.last("edit")
+    await button(asked["view"], "Delete").callback(act(w.bot))
+    text = await panel_text(w, w.rid)
+    assert "2 players · 1 no base · 1 sent" in text and "`TH16` ⚠️ `—   ` Alpha" in text
+
+
+async def test_deleting_a_base_leaves_the_panel_of_a_locked_round_alone(db, monkeypatch):
+    """It's the record of who had which base."""
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    started = (NOW - timedelta(minutes=5)).isoformat()
+    await db.execute("UPDATE cwl_base_rounds SET locks_at = ? WHERE id = ?", (started, w.rid))
+    before = await panel_text(w, w.rid)
+    asked = await slash_delete(w.bot, "Ring")
+    await button(asked["view"], "Delete").callback(act(w.bot))
+    assert await panel_text(w, w.rid) == before and "`Ring` Alpha" in before
 
 
 async def test_post_from_the_panel_checks_the_channel(db, monkeypatch):
@@ -733,6 +1279,15 @@ async def test_post_from_the_panel_checks_the_channel(db, monkeypatch):
     assert isinstance(press.response.last("send")["view"], views.PostPicker)
 
 
+async def test_an_edit_that_names_nothing_to_change_says_so(db, monkeypatch):
+    leaders(monkeypatch)
+    await add_bases(db, "Ring")
+    it = act(FakeBot(db))
+    with pytest.raises(ResolveError, match=r"^Nothing changed\. Fill in at least one option\.$"):
+        await Bases.edit.callback(Bases(it.client), it, "Ring")
+    assert it.followup.sent == []
+
+
 def test_base_card_shows_cc_troops_and_clan_uses():
     base = {
         "town_hall": 16,
@@ -743,14 +1298,14 @@ def test_base_card_shows_cc_troops_and_clan_uses():
         "added_by": 9,
         "cc_troops": "2 Ice Golems",
     }
-    card = render_base_card(base, discord.Color.blue(), clan_uses=2)
+    card = render_base_card(base, discord.Color.blue(), clan_uses=("Alpha_1", 2))
     assert [(f.name, f.value) for f in card.fields] == [
-        ("Used by this clan this season", "**2×**"),
+        ("Used by Alpha\\_1 this season", "**2×**"),
         ("CC troops", "🏰 2 Ice Golems"),
         ("Notes", "Anti-root"),
         ("Added by", "<@9>"),
     ]
-    assert "**0×**" in text_of(render_base_card(base, discord.Color.blue(), clan_uses=0))
+    assert "**0×**" in text_of(render_base_card(base, discord.Color.blue(), clan_uses=("Alpha", 0)))
     # Older rows have no CC troops, and outside a clan there are no clan uses.
     old = {k: v for k, v in base.items() if k != "cc_troops"}
     assert [f.name for f in render_base_card(old, discord.Color.blue()).fields] == ["Notes", "Added by"]
@@ -915,7 +1470,8 @@ async def test_change_base_after_send_resends_and_withdraws(db, monkeypatch):
     assert alpha["set_at"] is None and alpha["reminded_at"] is None and alpha["sent_at"] is not None
     assert len(w.dms.to(101)) == 2
     new = w.dms.to(101)[-1]
-    assert new.embed.title == "Spiral" and "Your leader picked this base for you." in new.embed.description
+    assert new.embed.title == "Spiral"
+    assert new.embed.description.split("\n")[2:] == [instead_of("Ring"), SET_IT]
     assert "Sent **Spiral** to **Alpha** by DM" in reply(done)
     assert done.response.last("defer") == {}  # the flow's message is updated with the result
     # The old base is withdrawn: its message's button refuses; the new one works.
@@ -930,6 +1486,86 @@ async def test_change_base_after_send_resends_and_withdraws(db, monkeypatch):
     bravo = (await rows_by_tag(db, w.rid))["#P2"]
     assert (bravo["base_id"], bravo["status"], bravo["reason"]) == (tower, "draft", "leader")
     assert "reached nobody" in reply(done) and "Send now" in reply(done)
+
+
+def instead_of(base):
+    return f"Your leader changed your base: set this one instead of **{base}**."
+
+
+def last_why(w, user_id=101):
+    """Why the player's newest message says that they get the base."""
+    return w.dms.to(user_id)[-1].embed.description.split("\n")[2]
+
+
+@pytest.mark.parametrize(("swap_every", "reason"), [(2, "kept"), (1, "paused")])
+async def test_a_changed_base_replaces_the_one_from_an_earlier_round(db, monkeypatch, swap_every, reason):
+    """They still have it in the game: no new one was due, or there was none (Charlie got the last)."""
+    w = await sent_round(db, monkeypatch, swap_every=swap_every)
+    leaders(monkeypatch)
+    await add_bases(db, "Spiral")
+    rid = await rounds.prepare_round(w.bot, event(2, (*LINEUP, ("#P3", "Charlie", 16))))
+    await rounds.send_round(w.bot, rid, by=7)
+    assert (await rows_by_tag(db, rid))["#P1"]["reason"] == reason
+    tower, box = await add_bases(db, "*Tower*", "Box")
+    await change_to(w, rid, "#P1", tower)
+    assert last_why(w) == instead_of("Ring")
+    await change_to(w, rid, "#P1", box)
+    assert last_why(w) == instead_of("\\*Tower\\*")
+
+
+async def test_a_change_after_a_deleted_base_says_so(db, monkeypatch):
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    await base_repo.delete_base(db, (await rows_by_tag(db, w.rid))["#P1"]["base_id"])
+    (spiral,) = await add_bases(db, "Spiral")
+    await change_to(w, w.rid, "#P1", spiral)
+    assert last_why(w) == "Your earlier base was deleted: set this one instead."
+
+
+async def test_a_first_base_picked_after_the_round_went_out_replaces_nothing(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring")
+    rid = await rounds.prepare_round(w.bot, event(1, [("#P2", "Bravo", 16), ("#P1", "Alpha", 16)]))
+    await rounds.send_round(w.bot, rid, by=7)
+    assert w.dms.to(101) == []
+    (moat,) = await add_bases(db, "Moat")
+    await change_to(w, rid, "#P1", moat)
+    assert last_why(w) == "Your leader picked this base for you."
+
+
+async def test_a_message_marked_as_set_still_says_how_long_the_base_is_for(db, monkeypatch):
+    w = await sent_round(db, monkeypatch, swap_every=0)
+    assert last_why(w) == "You keep this base for the whole CWL."
+    it = await press(w.dms.to(101)[0].view, in_dm(w.bot, 101))
+    *_, why, when = it.response.last("edit")["embed"].description.split("\n")
+    assert why == "You keep this base for the whole CWL." and when.startswith("**Set ✅**")
+
+
+@pytest.mark.parametrize(("name", "shown"), ODD_NAMES)
+async def test_leaders_see_odd_names_plainly(db, monkeypatch, name, shown):
+    """Formatting shows in a menu as it is; a name that shows nothing gives way to the tag."""
+    typed = shown.replace("\\", "").replace("\u200b", "")
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    ring, moat = await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(1, [("#P1", name, 16), ("#P2", "Bravo", 16)]))
+    lines = w.channel.sent[0][1]["embed"].description.split("\n")
+    in_panel = next(x for x in lines if "Ring" in x).replace("\\#", "#")
+    assert in_panel.endswith(f" {shown}".replace("\u200b", ""))
+    flow = await open_change(w, rid)
+    bravo, alpha = sorted(flow.player_selects[0].options, key=lambda o: o.label != "Bravo")
+    assert alpha.label == typed
+    it = await pick_player(flow, int(alpha.value), w.bot)
+    assert it.response.last("edit")["embed"].description.startswith(f"**{shown}** (TH16) has **Ring**.")
+    await pick_player(flow, int(bravo.value), w.bot)
+    assert flow.base_select.options[-1].description == f"Fresh · {typed} has it this round"
+    await base_repo.delete_base(db, ring)
+    it = await press_round(await panel_view(w, rid), "repick", act(w.bot))
+    assert f"**{shown}**: — → Moat" in reply(it)
+    it = await change_to(w, rid, "#P1", moat)
+    assert reply(it) == f"✅ **{shown}** already has **Moat**: nothing changed."
 
 
 async def test_repick_touches_only_drafts(db, monkeypatch):
@@ -999,8 +1635,8 @@ async def test_repick_fills_a_swap_paused_for_lack_of_fresh_bases(db, monkeypatc
         "#P1": ("kept", "paused", ring),
         "#P2": ("kept", "paused", moat),
     }
-    (notice,) = notices(w.channel)
-    assert "Add TH16 war or CWL bases to the library, then press **Re-pick** on the round panel." in notice
+    panel = (await cwl_bases.get_round(db, rid))["panel_message_id"]
+    assert notices(w.channel) == [out_of("**TH16**, so 2 players keep the base they have", 2, panel)]
     panel = w.channel.sent[(await cwl_bases.get_round(db, rid))["panel_message_id"] - 5000][1]["embed"]
     line = next(x for x in panel.description.splitlines() if x.endswith(" Alpha"))
     assert "⏸️" in line and "swap paused" in panel.description  # the panel shows the paused swap
@@ -1019,6 +1655,139 @@ async def test_repick_fills_a_swap_paused_for_lack_of_fresh_bases(db, monkeypatc
     await rounds.send_round(w.bot, rid, by=MANAGER)
     (dm,) = w.dms.calls
     assert dm.user_id == 101 and dm.embed.title == "Spiral" and "Time to swap" in dm.embed.description
+
+
+async def out_of_bases(db, monkeypatch, *newcomers):
+    """Round 3 with nothing fresh left: Alpha has had their base since round 2, Bravo since round 1.
+    Returns the world, the round and the leader's press on Re-pick."""
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await add_bases(db, "Ring", "Moat", "Spiral")
+    for n in (1, 2):
+        await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(n)), by=MANAGER)
+    w.rid = await rounds.prepare_round(w.bot, event(3, (*LINEUP, *newcomers)))
+
+    async def repick():
+        return reply(await press_round(await panel_view(w, w.rid), "repick", act(w.bot)))
+
+    return w, repick
+
+
+async def test_repick_serves_the_player_without_a_base_first(db, monkeypatch):
+    w, repick = await out_of_bases(db, monkeypatch, ("#P3", "Charlie", 16))
+    (tower,) = await add_bases(db, "Tower")
+    assert "**Charlie**: — → Tower" in await repick()
+    rows = await rows_by_tag(db, w.rid)
+    assert rows["#P3"]["base_id"] == tower
+    assert (rows["#P1"]["reason"], rows["#P2"]["reason"]) == ("paused", "paused")
+
+
+async def test_repick_serves_whoever_has_had_their_base_the_longest_first(db, monkeypatch):
+    w, repick = await out_of_bases(db, monkeypatch)
+    (tower,) = await add_bases(db, "Tower")
+    await repick()
+    rows = await rows_by_tag(db, w.rid)
+    assert (rows["#P1"]["reason"], rows["#P2"]["base_id"]) == ("paused", tower)
+
+
+async def test_repick_answers_in_the_order_of_the_lineup(db, monkeypatch):
+    """Bravo is served first, but is still listed below Alpha."""
+    _, repick = await out_of_bases(db, monkeypatch)
+    await add_bases(db, "Tower", "Box")
+    text = await repick()
+    assert text.index("**Alpha**: Spiral → Box") < text.index("**Bravo**: Moat → Tower")
+
+
+async def test_repick_replaces_a_base_that_was_deleted_after_it_went_out(db, monkeypatch):
+    """Even one that the player has set already. They hear why there's another one."""
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    await press(w.dms.to(101)[0].view, in_dm(w.bot, 101))
+    before = await rows_by_tag(db, w.rid)
+    assert before["#P1"]["status"] == "set"
+    await base_repo.delete_base(db, before["#P1"]["base_id"])
+    (spiral,) = await add_bases(db, "Spiral")
+    text = reply(await press_round(await panel_view(w, w.rid), "repick", act(w.bot)))
+    assert "**Alpha**: — → Spiral\nPress **Send now** to send them." in text and "Bravo" not in text
+    alpha, bravo = (await rows_by_tag(db, w.rid)).values()
+    assert (alpha["base_id"], alpha["status"], alpha["set_at"]) == (spiral, "draft", None)
+    assert dict(bravo) == dict(before["#P2"])
+    await rounds.send_round(w.bot, w.rid, by=MANAGER)
+    new = w.dms.to(101)[-1]
+    assert new.embed.title == "Spiral"
+    assert "Your earlier base was deleted: set this one instead." in new.embed.description
+
+
+async def test_repick_serves_whoever_lost_a_deleted_base_first(db, monkeypatch):
+    """Before the swaps that are paused, though Alpha has had a base in every round."""
+    w, repick = await out_of_bases(db, monkeypatch)
+    rows = await rows_by_tag(db, w.rid)
+    await base_repo.delete_base(db, rows["#P1"]["base_id"])
+    (tower,) = await add_bases(db, "Tower")
+    assert "**Alpha**: — → Tower" in await repick()
+    assert (await rows_by_tag(db, w.rid))["#P2"]["reason"] == "paused"
+
+
+async def test_repick_without_a_base_for_a_deleted_one_changes_nothing(db, monkeypatch):
+    """Alpha doesn't get the base back that this one was sent instead of."""
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    await add_bases(db, "Spiral", "Tower")
+    rid = await rounds.prepare_round(w.bot, event(2))
+    await rounds.send_round(w.bot, rid, by=MANAGER)
+    await base_repo.delete_base(db, (await rows_by_tag(db, rid))["#P1"]["base_id"])
+    before = {tag: dict(r) for tag, r in (await rows_by_tag(db, rid)).items()}
+    text = reply(await press_round(await panel_view(w, rid), "repick", act(w.bot)))
+    assert text == NO_BASES.format("1 player")
+    assert {tag: dict(r) for tag, r in (await rows_by_tag(db, rid)).items()} == before
+
+
+async def test_repick_replaces_a_leaders_pick_that_was_deleted(db, monkeypatch):
+    """The panel says to press Re-pick for players without a base."""
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await db.link_player("#P1", 101)
+    ring, _, spiral = await add_bases(db, "Ring", "Moat", "Spiral")
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await change_to(w, rid, "#P1", spiral)
+    await base_repo.delete_base(db, spiral)
+    text = reply(await press_round(await panel_view(w, rid), "repick", act(w.bot)))
+    assert "**Alpha**: — → Ring" in text
+    await rounds.send_round(w.bot, rid, by=MANAGER)
+    [dm] = w.dms.to(101)
+    assert dm.embed.title == "Ring" and "leader" not in dm.embed.description
+
+
+async def test_send_now_names_whoever_has_no_base_though_there_is_one(db, monkeypatch):
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    await base_repo.delete_base(db, (await rows_by_tag(db, w.rid))["#P1"]["base_id"])
+    await add_bases(db, "Spiral")
+    it = await press_round(await panel_view(w, w.rid), "send", act(w.bot))
+    assert reply(it) == "❌ No base: Alpha. Give them one with **Re-pick** or **Change a base**."
+
+
+@pytest.mark.parametrize(
+    ("added", "answer"),
+    [
+        (1, "There's a base for 1 of the 5 players without one: press **Re-pick**, or add more with"),
+        (3, "There are bases for 3 of the 5 players without one: press **Re-pick**, or add more with"),
+        (9, "There are bases for all 5 players without one: press **Re-pick**."),
+    ],
+)
+async def test_send_now_says_how_many_can_get_a_base_by_now(db, monkeypatch, added, answer):
+    """There was none for the round; a leader added some since. Re-pick does what the answer says."""
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    names = ("Alpha", "Bravo", "Charlie", "Delta", "Echo")
+    lineup = [(f"#P{n}", name, 16) for n, name in enumerate(names, 1)]
+    rid = await rounds.prepare_round(w.bot, event(1, lineup))
+    await add_bases(db, *(f"Base {n}" for n in range(added)))
+    text = reply(await press_round(await panel_view(w, rid), "send", act(w.bot)))
+    assert text.startswith(f"❌ {answer}") and "\n" not in text
+    await press_round(await panel_view(w, rid), "repick", act(w.bot))
+    got = [r["base_id"] for r in (await rows_by_tag(db, rid)).values() if r["base_id"] is not None]
+    assert len(got) == min(added, 5)
 
 
 async def test_send_button_requires_manager(db, monkeypatch):
@@ -1050,7 +1819,8 @@ async def test_send_button_requires_manager(db, monkeypatch):
 
     it = await press_round(view, "send", act(w.bot))
     assert it.response.last("defer") == {"ephemeral": True, "thinking": True}
-    assert "bases sent to 2 players" in reply(it) and f"<@{MANAGER}>" in reply(it)
+    assert reply(it) == f"✅ Round **1** went out. Who got what is in <#{CLAN_CHANNEL}>."
+    assert f"bases sent to 2 players · by <@{MANAGER}>" in summaries(w.channel)[0]
     assert sorted(c.user_id for c in w.dms.calls) == [101, 102]
     assert {r["status"] for r in (await rows_by_tag(db, rid)).values()} == {"sent"}
 
@@ -1078,8 +1848,183 @@ async def test_send_after_an_earlier_send_sends_the_remaining_draft(db, monkeypa
     it = await press_round(view, "send", act(w.bot))
     bravo = (await rows_by_tag(db, rid))["#P2"]
     assert (bravo["status"], bravo["delivered_via"]) == ("sent", "channel")
-    assert "bases sent to 1 player" in reply(it)
+    assert "went out" in reply(it) and "bases sent to 1 player" in summaries(w.channel)[-1]
     assert len(w.dms.to(101)) == 1  # Alpha isn't sent theirs again
+
+
+async def test_send_now_names_whose_base_reached_nobody(db, monkeypatch):
+    """Bravo's DMs are closed and the channel takes no pictures; Discord can't take Charlie's now."""
+    w = await world(db, monkeypatch, closed={102}, channel=NoFilesChannel(CLAN_CHANNEL))
+    leaders(monkeypatch)
+    for tag, user in (("#P1", 101), ("#P2", 102), ("#P3", 103)):
+        await db.link_player(tag, user)
+    for base_id in await add_bases(db, "Ring", "Moat", "Spiral"):
+        await add_image(db, base_id)
+    dms = w.dms
+
+    async def busy(bot, user_id, **kw):
+        if user_id == 103:
+            raise Undelivered([user_id])
+        return await dms(bot, user_id, **kw)
+
+    monkeypatch.setattr(rounds, "send_dm", busy)
+    rid = await rounds.prepare_round(w.bot, event(1, (*LINEUP, ("#P3", "Charlie", 16))))
+    it = await press_round(await panel_view(w, rid), "send", act(w.bot))
+    out, still, later = reply(it).split("\n")
+    assert out == f"✅ Round **1** went out. Who got what is in <#{CLAN_CHANNEL}>."
+    assert "Still to send" in still and "Bravo" in still
+    assert "keep trying" in later and "Charlie" in later
+
+
+async def test_send_now_says_it_all_when_the_channel_has_no_summary(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(1))
+    view = await panel_view(w, rid)
+    w.bot.channels.clear()
+    head, still = reply(await press_round(view, "send", act(w.bot))).split("\n")
+    assert head == f"📨 Round **1** bases sent to 1 player · by <@{MANAGER}>"
+    assert "Still to send" in still and "Bravo" in still
+
+
+async def test_a_change_for_a_player_nobody_can_message_is_posted_in_the_channel(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, rid, by=MANAGER)
+    (spiral,) = await add_bases(db, "Spiral")
+    assert reply(await change_to(w, rid, "#P1", spiral)) == (
+        "✅ **Alpha** now has **Spiral**. I can't message them, so I posted it in the clan's channel."
+    )
+
+
+async def test_send_now_without_any_base_leaves_the_round_to_the_auto_send(db, monkeypatch):
+    """There was nothing to send, so the round hasn't gone out: bases added and picked afterwards go
+    out by themselves."""
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102)
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await press_round(await panel_view(w, rid), "send", act(w.bot))
+    assert (await cwl_bases.get_round(db, rid))["sent_at"] is None
+    await add_bases(db, "Ring", "Moat")
+    await press_round(await panel_view(w, rid), "repick", act(w.bot))
+    await rounds.tick(w.bot, await due_time(db, rid))
+    assert sorted(c.user_id for c in w.dms.calls) == [101, 102]
+    assert (await cwl_bases.get_round(db, rid))["sent_at"] is not None
+
+
+NO_BASES = "❌ There are no bases for {}. Add some with `/bases panel`, then press **Re-pick**."
+
+
+@pytest.mark.parametrize("action", ["send", "repick"])
+async def test_leaders_hear_that_there_are_no_bases(db, monkeypatch, action):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    rid = await rounds.prepare_round(w.bot, event(1))
+    it = await press_round(await panel_view(w, rid), action, act(w.bot))
+    assert reply(it) == NO_BASES.format("2 players")
+
+
+async def test_send_now_after_the_round_went_out_says_who_is_left_without_a_base(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Ring")  # one base for two players
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, rid, by=None)
+    it = await press_round(await panel_view(w, rid), "send", act(w.bot))
+    assert reply(it) == NO_BASES.format("1 player")
+
+
+async def test_repick_leaves_out_what_the_names_of_a_pack_have_in_common(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    ring, _ = await add_bases(db, "Oak December CWL | 1 | ring", "Oak December CWL | 2 | box")
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await base_repo.update_base(db, ring, type="farming")  # not one for CWL any more
+    await add_bases(db, "Oak December CWL | 3 | spread")
+    text = reply(await press_round(await panel_view(w, rid), "repick", act(w.bot)))
+    assert "**Alpha**: 1 \\| ring → 2 \\| box\n**Bravo**: 2 \\| box → 3 \\| spread" in text
+
+
+async def test_repick_says_how_many_still_have_no_base(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    rid = await rounds.prepare_round(w.bot, event(1, (*LINEUP, ("#P3", "Charlie", 16))))
+    text = await repicked(w, rid)
+    assert "**Alpha**: — → Ring" in text
+    assert "⚠️ No base for 2 players: add some with `/bases panel`, then press **Re-pick**." in text
+
+
+async def test_send_now_with_nothing_left_keeps_when_the_round_went_out(db, monkeypatch):
+    w = await sent_round(db, monkeypatch)
+    leaders(monkeypatch)
+    earlier = (NOW - timedelta(hours=1)).isoformat()
+    await db.execute("UPDATE cwl_base_rounds SET sent_at = ? WHERE id = ?", (earlier, w.rid))
+    await press_round(await panel_view(w, w.rid), "send", act(w.bot))
+    assert (await cwl_bases.get_round(db, w.rid))["sent_at"] == earlier
+
+
+async def repicked(w, rid):
+    """The answer to **Re-pick** after a base was added for a round that had none."""
+    await add_bases(w.bot.db, "Ring")
+    return reply(await press_round(await panel_view(w, rid), "repick", act(w.bot)))
+
+
+async def test_repick_says_when_the_new_picks_go_out(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    rid = await rounds.prepare_round(w.bot, event(1))
+    due = await due_time(db, rid)
+    assert f"They go out at {ts(due, 't')}, or now with **Send now**." in await repicked(w, rid)
+
+
+async def test_repick_after_the_auto_send_time_says_that_they_go_out_now(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    rid = await rounds.prepare_round(w.bot, event(1))
+    drafted = (NOW - timedelta(hours=4)).isoformat()
+    await db.execute("UPDATE cwl_base_rounds SET prepared_at = ? WHERE id = ?", (drafted, rid))
+    text = await repicked(w, rid)
+    assert "They go out within a minute." in text and "Send now" not in text
+
+
+@pytest.mark.parametrize("off", ["auto_send", "enabled"])
+async def test_repick_without_auto_send_leaves_the_sending_to_leaders(db, monkeypatch, off):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    rid = await rounds.prepare_round(w.bot, event(1))
+    settings = await cwl_bases.get_settings(db, 1, "#C")
+    await cwl_bases.save_settings(db, 1, "#C", replace(settings, **{off: False}), by=7)
+    assert "They go out when a leader presses **Send now**." in await repicked(w, rid)
+
+
+async def test_repick_after_the_round_went_out_says_to_send_them(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    await db.link_player("#P1", 101)
+    await add_bases(db, "Moat")  # one base for two players
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await press_round(await panel_view(w, rid), "send", act(w.bot))
+    assert "Press **Send now** to send them." in await repicked(w, rid)
+
+
+async def test_repick_that_finds_no_new_base_promises_no_sending(db, monkeypatch):
+    """The only base left for Alpha's swap was deleted: they keep theirs, so nothing goes out."""
+    w = await world(db, monkeypatch)
+    leaders(monkeypatch)
+    lineup = LINEUP[:1]
+    ring, moat = await add_bases(db, "Ring", "Moat")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(1, lineup)), by=MANAGER)
+    rid = await rounds.prepare_round(w.bot, event(2, lineup))
+    await base_repo.delete_base(db, moat)
+    text = reply(await press_round(await panel_view(w, rid), "repick", act(w.bot)))
+    assert "keeps Ring (no fresh base left)" in text and "go out" not in text
 
 
 async def test_change_refused_after_lock(db, monkeypatch):
@@ -1116,6 +2061,50 @@ async def test_change_refused_after_lock(db, monkeypatch):
     assert report.locked and report.sent == 0 and w.dms.calls == []
 
 
+async def pressable(w, rid):
+    """Which of the round panel's buttons can be pressed."""
+    return [a for a, b in round_buttons(await panel_view(w, rid)).items() if not b.item.disabled]
+
+
+async def test_send_now_and_repick_grey_out_once_everybody_has_their_base(db, monkeypatch):
+    """They come back by themselves when there is something to do again."""
+    w = await world(db, monkeypatch)
+    ring, _ = await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(1))
+    assert await pressable(w, rid) == ["change", "repick", "send", "settings"]
+    await rounds.send_round(w.bot, rid, by=MANAGER)
+    assert await pressable(w, rid) == ["change", "settings"]
+    await base_repo.delete_base(db, ring)
+    await rounds.refresh_open_panels(w.bot, [rid])
+    assert await pressable(w, rid) == ["change", "repick", "send", "settings"]
+
+
+async def test_send_now_and_repick_stay_while_somebody_has_no_base(db, monkeypatch):
+    """They say how to get one: leaders press Re-pick after they added bases."""
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring")  # one for two players
+    rid = await rounds.prepare_round(w.bot, event(1))
+    await rounds.send_round(w.bot, rid, by=MANAGER)
+    assert await pressable(w, rid) == ["change", "repick", "send", "settings"]
+
+
+async def test_repick_stays_while_a_swap_is_paused(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring", "Moat")
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(1)), by=MANAGER)
+    rid = await rounds.prepare_round(w.bot, event(2))  # no fresh base: both keep theirs
+    assert await pressable(w, rid) == ["change", "repick", "settings"]
+
+
+async def test_repick_greys_out_when_only_a_leaders_picks_wait(db, monkeypatch):
+    w = await world(db, monkeypatch)
+    _, moat = await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(1, LINEUP[:1]))
+    row = (await rows_by_tag(db, rid))["#P1"]
+    await rounds.change_base(w.bot, rid, row["id"], moat)
+    assert await pressable(w, rid) == ["change", "send", "settings"]
+
+
 async def test_settings_save_each_toggle(db, monkeypatch):
     """The settings view: every switch and menu saves at once (by whoever changed it) and the
     private reply says what changed; a channel the bot can't post in is refused. It opens from the
@@ -1139,6 +2128,11 @@ async def test_settings_save_each_toggle(db, monkeypatch):
         "Auto-send: on",
         "Reuse when out: off",
     ]
+    # The page above them calls each setting the same.
+    assert view.channel_select.placeholder == "Channel for CWL bases"  # short enough for a phone
+    menus = (view.delivery_select, view.swap_select)
+    for label in [i.label for i in view.toggles.values()] + [m.options[0].label for m in menus]:
+        assert f"{label.partition(': ')[0]}: **" in kw["embed"].description
     expected = await cwl_bases.get_settings(db, 1, "#C")
 
     async def change(control, value=None):
@@ -1201,7 +2195,7 @@ async def test_settings_save_each_toggle(db, monkeypatch):
     expected = replace(expected, enabled=True)
     it = await change(view.toggles["enabled"])
     assert (await cwl_bases.get_settings(db, 1, "#C")).enabled and w.bot.fetched == ["#C"]
-    assert "CWL bases: **off** → **on**" in it.original_edits[-1]["embeds"][0].description
+    assert it.original_edits[-1]["embeds"][0].description.startswith("✅ CWL bases are **on**. ")
     assert view.toggles["enabled"].label == "CWL bases: on"
 
     # Only managers.
@@ -1215,6 +2209,30 @@ async def test_settings_save_each_toggle(db, monkeypatch):
     it = act(w.bot)
     await button(panel, "Settings").callback(it)
     assert isinstance(it.response.last("send")["view"], views.SettingsView)
+
+
+@pytest.mark.parametrize(
+    ("settings", "then"),
+    [
+        ({}, "**3 hours** later they go out by themselves."),
+        ({"auto_send_after_minutes": 60}, "**1 hour** later they go out by themselves."),
+        ({"auto_send": False}, "They go out when a leader presses **Send now**."),
+    ],
+)
+async def test_turning_cwl_bases_on_says_what_happens_next(db, monkeypatch, settings, then):
+    leaders(monkeypatch)
+    await clans(db)
+    ready = replace(cwl_bases.CwlBaseSettings(), channel_id=CLAN_CHANNEL, **settings)
+    await cwl_bases.save_settings(db, 1, ALPHA, ready, by=7)
+    bot = FakeBot(db)
+    it = act(bot)
+    await views.SettingsView.show(it, bot, 1, ALPHA)
+    turn_on = act(bot)
+    await it.response.last("send")["view"].toggles["enabled"].callback(turn_on)
+    assert turn_on.original_edits[-1]["embeds"][0].description == (
+        "✅ CWL bases are **on**. When a round's preparation starts, I post who gets which base in "
+        f"<#{CLAN_CHANNEL}>, for you to change. {then}"
+    )
 
 
 async def test_settings_refuse_second_server(db, monkeypatch):
@@ -1337,30 +2355,247 @@ async def test_usage_report_filters_clan_and_shows_stars_conceded(db, monkeypatc
     }
 
     bot = FakeBot(db)
+    await db.execute("UPDATE base_usages SET used_at = '2026-12-07 08:00:00'")
+    day = f" · {ts('2026-12-07 08:00:00', 'd')}"
+    [alpha] = await usage_lists(bot, clan=ALPHA)  # only Alpha's
+    assert alpha.text.splitlines() == ["**Round 2**" + day, "`TH16` Spiral · " + tagged("#P3")]
+    page = (await pick_round(bot, alpha, 1)).original_edits[-1]["embeds"][0].description
+    assert page.splitlines() == [
+        "**Round 1**" + day,
+        "`TH16` Moat · " + tagged("#P2") + " · not attacked",
+        "`TH16` ★★★ Ring · " + tagged("#P1"),
+        "-# ★ stars against",
+    ]
+
+
+def tagged(tag):
+    """A player without a name to show, linked to their profile."""
+    return rf"[\{tag}]({player_link(tag)})"
+
+
+async def usage_lists(bot, **options):
+    """What ``/bases usage`` answers: the title, the text and the menu of each message."""
     it = act(bot)
-    await Bases.usage.callback(Bases(bot), it, ALPHA)
-    lines = {
-        name: line
-        for embed in it.response.last("send")["embeds"]
-        for line in embed.description.splitlines()
-        for name in ("Ring", "Moat", "Spiral", "Wall")
-        if f"**{name}**" in line
-    }
-    assert set(lines) == {"Ring", "Moat", "Spiral"}  # clan filter: Alpha's usages only
-    assert "conceded" in lines["Ring"] and "**3**" in lines["Ring"]
-    assert "not attacked" in lines["Moat"]
-    assert "conceded" not in lines["Spiral"] and "attacked" not in lines["Spiral"]
+    await Bases.usage.callback(Bases(bot), it, **options)
+    first = it.response.last("send")
+    return [
+        NS(
+            title=kw["embeds"][0].title,
+            text="\n".join(e.description for e in kw["embeds"]),
+            embeds=kw["embeds"],
+            menu=next(iter(kw["view"].children), None) if kw.get("view") else None,
+        )
+        for kw in [first, *(kw for _, kw in it.followup.sent)]
+    ]
 
-    it = act(bot)  # no clan: every row, as before
-    await Bases.usage.callback(Bases(bot), it)
-    text = "\n".join(e.description for e in it.response.last("send")["embeds"])
-    assert text.count("**Wall**") == 2
 
-    it = act(bot)  # /bases list with a clan: that clan's uses per base
-    await Bases.list_.callback(Bases(bot), it, None, None, False, ALPHA)
-    text = "\n".join(e.description for e in it.response.last("send")["embeds"])
-    line = {n: next(ln for ln in text.splitlines() if f"**{n}**" in ln) for n in ("Ring", "Wall")}
-    assert "used **1×**" in line["Ring"] and "used **1×**" in line["Wall"]  # Wall: the no-clan use counts
+async def pick_round(bot, shown, value, *, it=None):
+    """Pick a round in the menu of a usage list the way discord.py does: rebuilt from its custom id."""
+    match = views.UsageRoundSelect.__discord_ui_compiled_template__.fullmatch(shown.menu.custom_id)
+    it = it or act(bot)
+    menu = await views.UsageRoundSelect.from_custom_id(it, shown.menu.item, match)
+    menu.item._values = [str(value)]
+    await menu.callback(it)
+    return it
+
+
+def choices(menu):
+    return [(o.label, o.description, o.default) for o in menu.item.options]
+
+
+async def test_usage_is_one_list_per_clan(db, monkeypatch):
+    await clans(db)
+    ring, moat, wall = await add_bases(db, "Ring", "Moat", "Wall")
+    season, label = cwl_season_id(), cwl_season_label(cwl_season_id())
+    await base_repo.record_usage(db, moat, season, 1, "#P2", BRAVO)
+    await base_repo.record_usage(db, wall, season, 1, None, None)  # marked by hand, without a clan
+    await base_repo.record_usage(db, ring, season, 1, "#P1", ALPHA)
+    lists = await usage_lists(FakeBot(db))
+    assert [x.title for x in lists] == [
+        f"Base usage · Alpha · CWL {label}",
+        f"Base usage · Bravo · CWL {label}",
+        f"Base usage · No clan · CWL {label}",
+    ]
+    assert [[n for n in ("Ring", "Moat", "Wall") if n in x.text] for x in lists] == [
+        ["Ring"],
+        ["Moat"],
+        ["Wall"],
+    ]
+
+
+async def played(db, *rounds, clan=ALPHA):
+    """These rounds of the clan's CWL, each with the bases "Pack | 1 | box", "Pack | 2 | box" … used."""
+    await clans(db)
+    for n, count in rounds:
+        for base in range(1, count + 1):
+            name = f"Pack December CWL | {base} | box"
+            row = await base_repo.get_base_by_name(db, 1, name)
+            base_id = row["id"] if row else (await add_bases(db, name))[0]
+            await base_repo.record_usage(db, base_id, cwl_season_id(), n, f"#P{base}", clan)
+
+
+async def test_usage_shows_the_newest_round_and_a_menu_of_the_others(db, monkeypatch):
+    await played(db, (1, 12), (3, 1), (2, 2))
+    bot = FakeBot(db)
+    [shown] = await usage_lists(bot)
+    assert shown.text.startswith("**Round 3** · <t:") and shown.text.count("TH16") == 1
+    assert shown.menu.item.placeholder == "Pick a round"
+    assert choices(shown.menu) == [
+        ("Round 1", "12 bases", False),
+        ("Round 2", "2 bases", False),
+        ("Round 3", "1 base", True),
+    ]
+    edit = (await pick_round(bot, shown, 1)).original_edits[-1]
+    heading, *rows = edit["embeds"][0].description.splitlines()
+    assert heading.startswith("**Round 1** · <t:") and "<t:" not in "".join(rows)
+    assert [row.split(" · ")[0] for row in rows] == [f"`TH16` {n} \\| box" for n in range(1, 13)]
+    assert [o.default for o in edit["view"].children[0].item.options] == [True, False, False]
+
+
+async def test_a_round_is_dated_by_the_first_base_used_in_it(db, monkeypatch):
+    """A leader marked another one the day after."""
+    await played(db, (1, 2))
+    await db.execute("UPDATE base_usages SET used_at = '2026-12-07 08:00:00' WHERE player_tag = '#P2'")
+    [shown] = await usage_lists(FakeBot(db))
+    assert shown.text.startswith(f"**Round 1** · {ts('2026-12-07 08:00:00', 'd')}\n")
+
+
+async def test_usage_of_one_round_needs_no_menu(db, monkeypatch):
+    await played(db, (2, 3))
+    [shown] = await usage_lists(FakeBot(db))
+    assert shown.menu is None
+
+
+async def test_another_member_gets_the_round_in_private(db, monkeypatch):
+    """The list stays as whoever asked for it sees it."""
+    await played(db, (1, 2), (2, 3))
+    bot = FakeBot(db)
+    [shown] = await usage_lists(bot)
+    public = NS(flags=NS(ephemeral=False), interaction_metadata=NS(user=NS(id=MANAGER)))
+    it = await pick_round(bot, shown, 1, it=act(bot, 555, message=public))
+    assert it.original_edits == []
+    [(_, kw)] = it.followup.sent
+    assert kw["ephemeral"] is True and kw["embeds"][0].description.startswith("**Round 1**")
+
+
+async def test_uses_without_a_round_have_a_page_with_their_dates(db, monkeypatch):
+    await played(db, (1, 1))
+    (ring,) = await add_bases(db, "Ring")
+    await base_repo.record_usage(db, ring, cwl_season_id(), None, None, ALPHA)
+    bot = FakeBot(db)
+    [shown] = await usage_lists(bot)
+    assert choices(shown.menu) == [("Round 1", "1 base", True), ("Without a round", "1 base", False)]
+    text = (await pick_round(bot, shown, 0)).original_edits[-1]["embeds"][0].description
+    assert text.startswith("**Without a round**\n`TH16` Ring · <t:")
+
+
+async def test_a_round_whose_bases_were_deleted_shows_the_newest_one(db, monkeypatch):
+    await played(db, (1, 2), (2, 1))
+    bot = FakeBot(db)
+    [shown] = await usage_lists(bot)
+    await db.execute("DELETE FROM base_usages WHERE war_round = 1")
+    edit = (await pick_round(bot, shown, 1)).original_edits[-1]
+    assert edit["embeds"][0].description.startswith("**Round 2**") and edit["view"].children == []
+    await db.execute("DELETE FROM war_bases")
+    edit = (await pick_round(bot, shown, 1)).original_edits[-1]
+    assert edit["embeds"][0].description == "No bases used yet this CWL." and edit["view"].children == []
+
+
+async def test_usage_names_players_whose_names_are_odd(db, monkeypatch):
+    await played(db, (1, 3))
+    for tag, name in (("#P1", "\u3164"), ("#P2", "\u202ecilA"), ("#P3", "*A*")):
+        await db.execute("INSERT INTO players (player_tag, name, updated_at) VALUES (?, ?, 'x')", (tag, name))
+    [shown] = await usage_lists(FakeBot(db))
+    who = [line.split(" · ")[1] for line in shown.text.splitlines()[1:]]
+    assert who == [tagged("#P1"), f"[cilA]({player_link('#P2')})", rf"[\*A\*]({player_link('#P3')})"]
+
+
+def game_icons(monkeypatch):
+    """Uploaded icons: what they are in a text counts, and that's long."""
+    ids = {name: f"<:{name}:1300000000000000000>" for name in ("th16", "ui_star_new", "ui_star_none")}
+    monkeypatch.setattr(EMOJIS, "_by_name", ids)
+
+
+async def test_a_round_of_thirty_is_one_message(db, monkeypatch):
+    """With the game's icons a row is long: the links to the profiles give way first."""
+    game_icons(monkeypatch)
+    await played(db, (1, 30), (2, 15))
+    hits = [(f"#X{n}", f"#P{n}", 2, True) for n in range(1, 31)]
+    for round_no in (1, 2):
+        await add_cwl_war(db, ALPHA, round_no, "warEnded", hits)
+    bot = FakeBot(db)
+    [shown] = await usage_lists(bot)
+    assert len(shown.embeds) == 1 and shown.text.count("OpenPlayerProfile") == 15
+    embeds = (await pick_round(bot, shown, 1)).original_edits[-1]["embeds"]
+    assert sum(len(e) for e in embeds) <= 6000 and all(len(e.description) <= 4096 for e in embeds)
+    text = "\n".join(e.description for e in embeds)
+    assert [f" {n} \\| box · \\#P{n}\n" in text for n in range(1, 31)] == [True] * 30
+    assert "OpenPlayerProfile" not in text and [e.title for e in embeds[1:]] == [None]
+
+
+async def test_more_uses_than_a_message_holds_are_counted(db, monkeypatch):
+    """Marked by hand, without a round."""
+    game_icons(monkeypatch)
+    await played(db, (None, 120))
+    [shown] = await usage_lists(FakeBot(db))
+    rows = shown.text.count("<:th16")
+    assert sum(len(e) for e in shown.embeds) <= 6000 and 60 < rows < 120
+    assert shown.text.endswith(f"… {120 - rows} more")
+
+
+async def base_list(bot, **options):
+    """What ``/bases list`` answers: the title and the lines."""
+    it = act(bot)
+    await Bases.list_.callback(Bases(bot), it, **options)
+    [e] = it.response.last("send")["embeds"]
+    return e.title, e.description.splitlines()
+
+
+async def test_an_empty_list_says_why_it_is_empty(db, monkeypatch):
+    bot = FakeBot(db)
+    none = ["No bases yet. Add them with `/bases panel`."]
+    assert (await base_list(bot))[1] == none and (await base_list(bot, town_hall=17))[1] == none
+    await add_bases(db, "Ring")
+    assert (await base_list(bot, town_hall=17))[1] == ["No bases match these filters."]
+
+
+async def test_the_list_has_a_heading_for_each_town_hall_and_what_was_used(db, monkeypatch):
+    await clans(db)
+    ring, moat, wall, spiral = await add_bases(db, "Ring", "Moat", "Wall", "Spiral")
+    (box,) = await add_bases(db, "Box", th=15)
+    for base_id in (ring, moat, wall, box):
+        await base_repo.update_base(db, base_id, type="cwl")
+    await base_repo.update_base(db, moat, link=None)
+    season = cwl_season_id()
+    for base_id, clan in ((ring, ALPHA), (ring, None), (spiral, ALPHA), (wall, BRAVO)):
+        await base_repo.record_usage(db, base_id, season, 1, None, clan)
+    bot, label = FakeBot(db), cwl_season_label(season)
+    title, lines = await base_list(bot)
+    assert title == f"War bases · CWL {label}"
+    assert lines == [
+        "**Town Hall 16 · 1 not used yet**",
+        "Moat",
+        "",
+        "**Town Hall 16 · 3 used**",
+        f"[Spiral]({LINK}) · ⚔️ War",
+        f"[Wall]({LINK})",
+        f"[Ring]({LINK}) · used **2×**",
+        "",
+        "**Town Hall 15 · 1 not used yet**",
+        f"[Box]({LINK})",
+    ]
+    title, lines = await base_list(bot, clan=ALPHA)  # the clan's own uses, and those without a clan
+    assert title == f"War bases · Alpha · CWL {label}"
+    assert lines[:3] == ["**Town Hall 16 · 2 not used yet**", "Moat", f"[Wall]({LINK})"]
+
+
+async def test_the_list_doesnt_tell_which_bases_are_in_the_next_round(db, monkeypatch):
+    """Everybody in the server can ask for it."""
+    w = await world(db, monkeypatch)
+    await add_bases(db, "Ring", "Moat", "Wall")
+    before = await base_list(w.bot)
+    await rounds.send_round(w.bot, await rounds.prepare_round(w.bot, event(1)), by=None)
+    assert await base_list(w.bot) == before
 
 
 async def new_year_usage(db, monkeypatch):
@@ -1384,15 +2619,15 @@ async def new_year_usage(db, monkeypatch):
 async def test_usage_shows_the_last_cwl_with_bases_until_the_new_one_has_some(db, monkeypatch):
     usage = await new_year_usage(db, monkeypatch)
     title, text = await usage()
-    assert title == "Base usage · CWL Dec 2026"
-    assert text.startswith("January's CWL has no bases yet.\n") and "**Ring**" in text
+    assert title == "Base usage · Alpha · CWL Dec 2026"
+    assert text.startswith("January's CWL has no bases yet.\n\n**Round 1**") and "Ring" in text
     title, text = await usage(clan=BRAVO)  # that clan's last one
-    assert title == "Base usage · CWL Nov 2026"
-    assert text.startswith("January's CWL has no bases for **Bravo** yet.\n") and "**Moat**" in text
+    assert title == "Base usage · Bravo · CWL Nov 2026"
+    assert text.startswith("January's CWL has no bases for **Bravo** yet.\n") and "Moat" in text
     moat = await db.fetchval("SELECT id FROM war_bases WHERE name = 'Moat'")
     await base_repo.record_usage(db, moat, "2027-01", 1, "#P1", ALPHA)
     title, text = await usage()
-    assert title == "Base usage · CWL Jan 2027" and "no bases" not in text
+    assert title == "Base usage · Alpha · CWL Jan 2027" and "no bases" not in text
 
 
 async def test_another_servers_bases_dont_choose_the_season_shown(db, monkeypatch):
@@ -1402,17 +2637,28 @@ async def test_another_servers_bases_dont_choose_the_season_shown(db, monkeypatc
     await base_repo.record_usage(db, theirs, "2027-01", 1, "#P1", ALPHA)
     for options in ({}, {"clan": ALPHA}):
         title, text = await usage(**options)
-        assert title == "Base usage · CWL Dec 2026" and "Theirs" not in text
+        assert title == "Base usage · Alpha · CWL Dec 2026" and "Theirs" not in text
 
 
 async def test_usage_of_a_picked_season(db, monkeypatch):
     usage = await new_year_usage(db, monkeypatch)
     title, text = await usage(season="November 2026")
-    assert title == "Base usage · CWL Nov 2026" and "**Moat**" in text and "January" not in text
+    assert title == "Base usage · Bravo · CWL Nov 2026" and "Moat" in text and "January" not in text
     assert await usage(season="2027-01") == ("Base usage · CWL Jan 2027", "No bases used yet this CWL.")
     assert await usage(season="2026-10") == ("Base usage · CWL Oct 2026", "No bases used in that CWL.")
+    title, _ = await usage(clan=BRAVO, season="2026-10")
+    assert title == "Base usage · Bravo · CWL Oct 2026"
     with pytest.raises(ResolveError, match="Season must look like"):
         await usage(season="last winter")
+
+
+async def test_marking_a_base_as_used_is_answered_privately(db, monkeypatch):
+    """Like everything else that changes the library: which bases a clan has used is its own business."""
+    leaders(monkeypatch)
+    await add_bases(db, "Ring")
+    it = act(FakeBot(db))
+    await Bases.use.callback(Bases(it.client), it, "Ring", 1)
+    assert it.response.last("send")["ephemeral"] is True
 
 
 async def test_use_records_the_clan_and_unuse_removes_only_that_clans_use(db, monkeypatch):
@@ -1479,17 +2725,61 @@ def test_three_star_switch_and_setting_use_the_game_star(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"ui_war_star": star})
     assert views._Toggle("only_three_starred").emoji.id == 1316567890123456789
     text = settings_embed(cwl_bases.CwlBaseSettings(), clan_name="Alpha", color=None).description
-    assert f"{star} only after a 3-star" in text
+    assert f"{star} Only if 3-starred: **off**" in text
     monkeypatch.setattr(EMOJIS, "_by_name", {})
     assert str(views._Toggle("only_three_starred").emoji) == "⭐"
+
+
+def test_every_switch_has_a_settings_line_of_its_own():
+    """Two on one line: a phone broke "Only if 3-starred" in the middle."""
+    text = settings_embed(cwl_bases.CwlBaseSettings(), clan_name="Alpha", color=None).description
+    names = [line.partition(" ")[2].partition(":")[0] for line in text.split("\n")]  # after the icon
+    assert {name for name, _ in views.TOGGLES.values()} <= set(names)
+
+
+def settings_lines(**settings):
+    s = replace(cwl_bases.CwlBaseSettings(), **settings)
+    return settings_embed(s, clan_name="Alpha", color=None).description.split("\n")
+
+
+def test_settings_start_with_what_the_bot_does():
+    assert settings_lines()[:3] == [
+        "Before each CWL round I post who gets which base. You can change any of them before they go out.",
+        "",
+        "🏆 CWL bases: **off**",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("delivery", "label", "gets"),
+    [
+        ("dm", "DM", "round panels, and the bases of players I can't message"),
+        ("channel", "channel", "round panels and everybody's base"),
+        ("both", "DM and channel", "round panels and everybody's base"),
+    ],
+)
+def test_settings_say_what_the_channel_gets(delivery, label, gets):
+    lines = settings_lines(delivery=delivery, channel_id=5)
+    assert lines[3:5] == [f"📨 Delivery: **{label}**", f"💬 Channel: <#5> ({gets})"]
+
+
+def test_settings_say_that_no_channel_is_set():
+    assert "💬 Channel: **not set** (" in settings_lines()[4]
+    assert views.SettingsView._change_text("channel_id", None, 5) == "Channel: **not set** → **<#5>**"
+
+
+def test_settings_say_what_reuse_when_out_does():
+    text = settings_embed(cwl_bases.CwlBaseSettings(), clan_name="Alpha", color=None).description
+    assert "Reuse when out: **off** · sends a used base again when no fresh one is left" in text
 
 
 def test_settings_say_the_three_star_switch_needs_a_swap_schedule():
     """ "Only if 3-starred" picks who is swapped on a swap round, so with "New bases: never" it
     does nothing: the settings say so."""
     never = replace(cwl_bases.CwlBaseSettings(), swap_every=0, only_three_starred=True)
-    text = settings_embed(never, clan_name="Alpha", color=None).description
-    assert "Only if 3-starred has no effect until a swap schedule is chosen" in text
+    lines = settings_embed(never, clan_name="Alpha", color=None).description.split("\n")
+    (at,) = [i for i, line in enumerate(lines) if "Only if 3-starred: **on**" in line]
+    assert "Only if 3-starred has no effect until a swap schedule is chosen" in lines[at + 1]
     for other in (replace(never, swap_every=1), replace(never, only_three_starred=False)):
         assert "no effect" not in settings_embed(other, clan_name="Alpha", color=None).description
 

@@ -1,6 +1,7 @@
 """Player pages (/player info, units, upgrades, rushed) and their page buttons."""
 
 import re
+from dataclasses import replace
 from types import SimpleNamespace as NS
 
 import discord
@@ -17,6 +18,7 @@ from coc import (
 from clashhero.cogs._info_embeds import (
     MORE_NOT_SHOWN,
     UnitLevel,
+    UpgradeCost,
     chip_grid,
     group_units,
     pack_blocks,
@@ -77,19 +79,19 @@ async def test_page_buttons_highlight_current():
         "Units",
         "Upgrades",
         "Rushed",
-        "🔄",  # an emoji: a "↻" label is drawn tiny
         "Clan History",
+        "🔄",  # an emoji: a "↻" label is drawn tiny
     ]
-    assert [child.row for child in view.children] == [0, 0, 0, 0, 0, 1]  # 5 a row at most
+    assert [child.row for child in view.children] == [0, 0, 0, 1, 1, 1]  # a phone has room for three
     assert len({b.custom_id for b in buttons}) == 6  # unique within the message
     current = buttons[1]
     assert current.disabled and current.style is discord.ButtonStyle.primary
     assert not any(b.disabled for i, b in enumerate(buttons) if i != 1)
-    assert buttons[4].custom_id == "pl:units:2PP0JCCL:r"
-    assert buttons[5].custom_id == "pl:history:2PP0JCCL"
+    assert buttons[4].custom_id == "pl:history:2PP0JCCL"
+    assert buttons[5].custom_id == "pl:units:2PP0JCCL:r"
     assert view.timeout is None and view.is_persistent()
     history = [child.item for child in player_page_view("history", "#2PP0JCCL").children]
-    assert history[5].disabled and history[4].custom_id == "pl:history:2PP0JCCL:r"
+    assert history[4].disabled and history[5].custom_id == "pl:history:2PP0JCCL:r"
 
 
 # ------------------------------------------------------------------ grids and grouping
@@ -167,17 +169,32 @@ def test_units_page():
 
 
 def test_upgrades_page():
-    blocks = upgrades_blocks(sample(), 17)
-    text = "\n".join(line for block in blocks for line in block)
-    assert "Barbarian" not in text and "Rage" not in text  # maxed units are left out
-    assert "`Archer          10/13` `R`" in text
-    assert "`Minion 12/13`\n" in text  # not rushed: no R
-    assert "`Giant Gauntlet 5/27`\n" in text  # equipment: no R
-    assert "`Brand New Troop  2/~5`\n⏱️ 2 upgrades · 6 levels · 80% done" in text  # 25/31 levels
-    assert blocks[-2] == ["▰▰▰▰▰▰▰▰▱▱▱▱ **72.3%** of max levels"]  # overall % at the bottom
-    assert "`R` rushed: below the TH16 max" in blocks[-1][0]
+    top, *sections = upgrades_blocks(sample(), 17)
+    # The total first, as on the Units page.
+    assert top[:3] == [
+        "⬆️ **Upgrades left** at TH17",
+        "▰▰▰▰▰▰▰▰▱▱▱▱ **72.3%** of max levels",
+        "**5** upgrades · **49** levels",
+    ]
+    assert "-# `R` rushed: below the TH16 max" in top
+    assert sections == [  # maxed units are left out, and so are sections without an upgrade
+        # 25 of 31 levels. No icon is uploaded in a test, so it's a line for each name.
+        ["🟣 **Troops** · 80% done", "`Archer          10/13 R`", "`Brand New Troop  2/~5  `"],
+        ["⚫ **Dark Troops** · 92% done", "`Minion 12/13`"],  # not rushed: no R
+        ["👑 **Heroes** · 80% done", "`Archer Queen 80/100 R`"],
+        ["🛡️ **Hero Equipment** · 18% done", "`Giant Gauntlet 5/27`"],  # never rushed
+    ]
     maxed = upgrades_blocks([UnitLevel("Barbarian", "troops", 13, 13, 12)], 17)
     assert "Everything is maxed for TH17" in maxed[0][1]
+
+
+def test_siege_machines_stand_with_the_army_and_equipment_comes_last():
+    """Equipment is the longest section, and its ores have nothing to do with the others."""
+    units = full_account()
+    for blocks in (units_blocks(units, 17), upgrades_blocks(units, 17)):
+        text = "\n".join(line for block in blocks for line in block)
+        titles = re.findall(r"^\S+ \*\*([\w ]+)\*\* · \d", text, re.M)
+        assert titles[-3:] == ["Pets", "Siege Machines", "Hero Equipment"]
 
 
 def test_rush_report_percentages():
@@ -195,6 +212,27 @@ def test_rush_report_percentages():
     assert fine[0][0] == "✅ **Not rushed** 🎉" and len(fine) == 1
 
 
+def test_the_overall_rushed_share_can_be_followed_from_the_lines_above_it():
+    """With only the Lab's and the Heroes' share above it, rushed pets come out of nowhere."""
+    units = [
+        UnitLevel("Archer", "troops", 10, 13, 10),
+        UnitLevel("Archer Queen", "heroes", 90, 100, 90),
+        UnitLevel("L.A.S.S.I", "pets", 5, 15, 10),
+        UnitLevel("Diggy", "pets", 10, 15, 10),
+    ]
+    r = rush_report(units)
+    assert (r.pets.done, r.pets.total) == (5, 20)
+    assert rushed_blocks(units, 17)[0][1:5] == [
+        "🧪 Lab **0.0%**",
+        "👑 Heroes **0.0%**",
+        "🐾 Pets **25.0%**",
+        "📊 Overall **4.2%**",  # 5 of 120 levels
+    ]
+    # Pets come with Town Hall 14: there's nothing to be behind in yet.
+    units[2:] = [UnitLevel("L.A.S.S.I", "pets", 5, 10, None)]
+    assert "Pets" not in "\n".join(rushed_blocks([UnitLevel("Giant", "troops", 1, 3, 2), *units], 14)[0])
+
+
 def test_page_headers_use_town_hall_icon(monkeypatch):
     from clashhero.services.emojis import EMOJIS
 
@@ -202,8 +240,9 @@ def test_page_headers_use_town_hall_icon(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"th17": "<:th17:1>", "ui_heroes": "<:ui_heroes:2>"})
     assert units_blocks(sample(), 17)[0][0].startswith("<:th17:1> **Units** at TH17")
     upgrades = upgrades_blocks(sample(), 17)[0]
-    assert upgrades[:2] == ["<:th17:1> **Upgrades left** at TH17", "**5** upgrades · **49** levels"]
-    assert upgrades[3] == "<:ui_heroes:2> **Heroes** unknown"  # sample units carry no cost data
+    assert upgrades[0] == "<:th17:1> **Upgrades left** at TH17"
+    # The sample's units carry no cost data.
+    assert "<:ui_heroes:2> **Heroes** 20\xa0newer\xa0levels" in upgrades
     assert rushed_blocks(sample(), 17)[0][2:4] == [
         "<:ui_heroes:2> Heroes **15.8%**",
         "<:th17:1> Overall **12.5%**",
@@ -285,6 +324,31 @@ def test_units_page_shows_every_unit_once_all_icons_are_uploaded(monkeypatch):
     assert all(len(p) <= 4096 for p in pages) and sum(len(p) for p in pages) <= 5600
 
 
+def test_upgrades_page_shows_every_upgrade_once_with_its_icon(monkeypatch):
+    """Also for the account with the most to say: everything unlocked, rushed, and at a cost."""
+    cost = UpgradeCost(9 * 86400, (("Elixir", 1_500_000), ("Dark Elixir", 50_000)), unknown=2)
+    units = [replace(u, cost=cost) for u in newest_account(8, 115)]
+    maxed = UnitLevel("Super Unit", "troops", 9, 9, 9)
+    upload_icons(monkeypatch, [*units, maxed])
+    pages = pack_blocks(upgrades_blocks([*units, maxed], 19))
+    text = "\n".join(pages)
+    assert "not shown" not in text
+    numbers = [number for _, number in ICON.findall(text)]
+    assert sorted(numbers) == sorted(EMOJIS.unit(u.name)[-20:-1] for u in units)
+    for u in units:
+        assert f"{u.name} " not in text, u.name  # the icon stands in for the name
+    assert text.count("8/115 R`") == sum(u.category not in ("squads", "equipment") for u in units)
+    assert all(len(p) <= 4096 for p in pages) and sum(len(p) for p in pages) <= 5600
+
+
+def test_no_page_calls_anything_unknown():
+    """The word says nothing to a player. What isn't known is "newer" than the bot's game data."""
+    units = [*sample(), UnitLevel("Brand New Hero", "heroes", 1, 9, None, known=False)]
+    for builder in (units_blocks, upgrades_blocks, rushed_blocks):
+        text = "\n".join(line for block in builder(units, 17) for line in block)
+        assert "unknown" not in text.lower(), builder.__name__
+
+
 def test_icon_names_are_cut_only_as_far_as_the_page_needs(monkeypatch):
     units = newest_account()
     upload_icons(monkeypatch, units)
@@ -326,11 +390,22 @@ def test_no_row_of_icons_is_wider_than_a_phone(monkeypatch, level, max_level):
     units = newest_account(level, max_level)
     upload_icons(monkeypatch, units)
     rushed = [UnitLevel(u.name, u.category, level, max_level, max_level + 1) for u in units]
-    for blocks in (units_blocks(units, 19), rushed_blocks(rushed, 19)):
+    to_upgrade = [UnitLevel(u.name, u.category, level, max_level + 1, max_level + 1) for u in units]
+    pages = (units_blocks(units, 19), rushed_blocks(rushed, 19), upgrades_blocks(to_upgrade, 19))
+    for blocks in pages:
         rows = [line for block in blocks for line in block if line.startswith("<")]
         assert rows
         for row in rows:
             assert points(row) <= 244, row
+
+
+def test_upgrades_without_uploaded_icons_have_a_line_each():
+    """Two names in a row are too wide for a phone: the second one's level stood on the next line."""
+    units = newest_account(105, 115)
+    rows = [line for block in upgrades_blocks(units, 19) for line in block if line.startswith("`")]
+    assert len(rows) == len(units)
+    for row in rows:
+        assert points(row) <= 244, row
 
 
 def test_short_levels_still_take_four_icons_a_row(monkeypatch):
@@ -425,6 +500,22 @@ def test_profile_one_stat_per_line():
     assert max(len(line) for line in plain if not line.startswith("**Heroes")) <= 45
 
 
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("\u3164", "#2QQ"),  # letters that show nothing: the line was empty, with nothing to tap on
+        ("\u0642\u0644\u0639\u0629", "\u0642\u0644\u0639\u0629\u200e"),  # the role stays on its right
+    ],
+    ids=["invisible", "Arabic"],
+)
+def test_profile_names_the_clan_as_the_history_page_does(name, shown):
+    from clashhero.utils.fmt import clan_link
+
+    lines = profile_text(profile_player(clan=NS(name=name, tag="#2QQ"))).splitlines()
+    [line] = [line for line in lines if clan_link("#2QQ") in line]
+    assert f"[{shown}]({clan_link('#2QQ')})" in line and "(Elder)" in line
+
+
 def test_profile_uses_game_symbols_once_uploaded(monkeypatch):
     from clashhero.services.emojis import EMOJIS
 
@@ -459,6 +550,9 @@ def test_profile_shows_country_flag():
     assert desc.splitlines()[1].endswith("🇺🇸 United States")
     assert "#57" not in desc  # the flag only; ranks shown are global
     assert "🇺🇸" not in profile_text(profile_player())
+    # Among the game's countries there's one with a code that has no flag: it showed as two letters.
+    asia = profile_text(profile_player(), country=CountryRank(57, "AP", "Asia"))
+    assert asia.splitlines()[1].endswith(" · Asia")
 
 
 def test_profile_best_finish():

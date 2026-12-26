@@ -255,3 +255,171 @@ def test_reuse_never_hands_out_a_base_someone_currently_holds():
     )
     assert [(p.base_id, p.reason, p.reused) for p in alone.picks] == [(1, "paused", False)]
     assert alone.out_of_fresh == frozenset({16})
+
+
+def test_a_later_draft_leaves_the_bases_of_the_others_in_the_round_alone():
+    """A player who comes into the lineup is drafted alone: what the others have isn't free."""
+    library = _lib((1, 16, "a"), (2, 16, "b"), (3, 16, "c"))
+    draft = _draft(_players("#P3"), library, others={1, 2})
+    assert [p.base_id for p in draft.picks] == [3]
+    draft = _draft(_players("#P3"), library, others={1, 2, 3})
+    assert [p.base_id for p in draft.picks] == [None] and draft.out_of_fresh == {16}
+
+
+def test_a_base_a_clanmate_was_given_in_this_round_is_swapped():
+    """#P1 kept base 1 until they were taken out; a clanmate got it, and #P1 is back."""
+    library = _lib((1, 16, "a"), (2, 16, "b"))
+    kw = dict(round_no=2, swap_every=2, previous={"#P1": 1}, previous_th={1: 16}, others={1})
+    draft = _draft(_players("#P1"), library, given={1}, **kw)
+    assert [(p.base_id, p.reason) for p in draft.picks] == [(2, "schedule")]
+    draft = _draft(_players("#P1"), library[:1], given={1}, **kw)  # no other one is left
+    assert [(p.base_id, p.reason) for p in draft.picks] == [(1, "paused")]
+    draft = _draft(_players("#P1"), library, **kw)  # the clanmate has had it since an earlier round
+    assert [(p.base_id, p.reason) for p in draft.picks] == [(1, "kept")]
+
+
+def test_a_base_to_avoid_is_picked_only_when_there_is_no_other():
+    library = _lib((1, 16, "a"), (2, 16, "b"))
+    draft = _draft(_players("#P3", "#P4"), library, avoid={1})
+    assert [p.base_id for p in draft.picks] == [2, 1]
+
+
+def test_a_base_to_avoid_is_reused_last():
+    library = _lib((1, 16, "a"), (2, 16, "b"))
+    draft = _draft(
+        _players("#P3", "#P4"),
+        library,
+        used={1, 2},
+        last_used={1: "2026-01-01", 2: "2026-02-01"},
+        reuse_when_out=True,
+        avoid={1},
+    )
+    assert [p.base_id for p in draft.picks] == [2, 1]
+
+
+# ------------------------------------------------------------------ who comes first
+
+
+def _picks(draft):
+    return [(p.player_tag, p.base_id, p.reason) for p in draft.picks]
+
+
+def test_the_last_fresh_base_goes_to_the_player_who_has_none():
+    """A swap can wait, a player new in the lineup can't; the picks stay in the lineup's order."""
+    library = _lib((1, 16, "a"), (2, 16, "b"), (3, 16, "c"))
+    draft = _draft(
+        _players("#P1", "#P2", "#P3"),
+        library,
+        round_no=2,
+        previous={"#P1": 1, "#P2": 2},
+        previous_th={1: 16, 2: 16},
+        used={1, 2},
+    )
+    assert _picks(draft) == [("#P1", 1, "paused"), ("#P2", 2, "paused"), ("#P3", 3, "initial")]
+
+
+def test_a_new_town_hall_comes_before_the_swaps():
+    library = _lib((1, 16, "a"), (2, 15, "b"), (3, 16, "c"))
+    draft = _draft(
+        _players("#P1", "#P2"),
+        library,
+        round_no=2,
+        previous={"#P1": 1, "#P2": 2},
+        previous_th={1: 16, 2: 15},
+        used={1, 2},
+    )
+    assert _picks(draft) == [("#P1", 1, "paused"), ("#P2", 3, "schedule")]
+
+
+def test_whoever_lost_their_base_to_a_clanmate_comes_before_the_swaps():
+    library = _lib((1, 16, "a"), (2, 16, "b"), (3, 16, "c"))
+    draft = _draft(
+        _players("#P1", "#P2"),
+        library,
+        round_no=2,
+        previous={"#P1": 1, "#P2": 2},
+        previous_th={1: 16, 2: 16},
+        used={1, 2},
+        given={2},
+    )
+    assert _picks(draft) == [("#P1", 1, "paused"), ("#P2", 3, "schedule")]
+
+
+def test_whoever_lost_their_base_while_they_sat_out_comes_before_the_swaps_too():
+    """In an earlier round, that is: #P3 has it now."""
+    library = _lib((1, 16, "a"), (2, 16, "b"), (3, 16, "c"))
+    draft = _draft(
+        _players("#P1", "#P2", "#P3"),
+        library,
+        round_no=3,
+        previous={"#P1": 1, "#P2": 2, "#P3": 2},
+        previous_th={1: 16, 2: 16},
+        used={1, 2},
+        given_away={"#P2"},
+    )
+    assert _picks(draft) == [("#P1", 1, "paused"), ("#P2", 3, "schedule"), ("#P3", 2, "paused")]
+
+
+def test_whoever_has_had_their_base_the_longest_is_swapped_first():
+    library = _lib((1, 16, "a"), (2, 16, "b"), (3, 16, "c"))
+    draft = _draft(
+        _players("#P1", "#P2"),
+        library,
+        round_no=3,
+        previous={"#P1": 1, "#P2": 2},
+        previous_th={1: 16, 2: 16},
+        used={1, 2},
+        held_since={"#P1": 2, "#P2": 1},
+    )
+    assert _picks(draft) == [("#P1", 1, "paused"), ("#P2", 3, "schedule")]
+
+
+def test_everybody_gets_a_new_base_while_there_are_enough():
+    library = _lib((1, 16, "a"), (2, 15, "b"), (3, 16, "c"), (4, 16, "d"), (5, 16, "e"))
+    draft = _draft(
+        _players("#P1", "#P2", "#P3"),
+        library,
+        round_no=2,
+        previous={"#P1": 1, "#P2": 2},
+        previous_th={1: 16, 2: 15},
+        used={1, 2},
+        held_since={"#P1": 1, "#P2": 1},
+    )
+    assert {p.base_id for p in draft.picks} == {3, 4, 5} and not draft.out_of_fresh
+
+
+def _season(players, bases):
+    """Seven rounds with Reuse on in which everybody plays: who has which base in each."""
+    library = _lib(*((n, 16, f"{n:03d}") for n in range(1, bases + 1)))
+    held, since, last_used, rounds = {}, {}, {}, []
+    for number in range(1, 8):
+        draft = _draft(
+            _players(*(f"#P{n}" for n in range(players))),
+            library,
+            round_no=number,
+            previous=held,
+            previous_th={b.id: 16 for b in library},
+            used=set(last_used),
+            last_used=last_used,
+            held_since=since,
+            reuse_when_out=True,
+        )
+        since = since | {p.player_tag: number for p in draft.picks if p.reason != "paused"}
+        held = {p.player_tag: p.base_id for p in draft.picks}
+        last_used = last_used | dict.fromkeys(held.values(), f"round {number}")
+        rounds.append(held)
+    return rounds
+
+
+def test_reused_bases_go_round_the_whole_clan():
+    """14 players and 20 bases: the few that are free don't go to the same few players each time."""
+    rounds = _season(14, 20)
+    assert min(len({held[tag] for held in rounds}) for tag in rounds[0]) >= 3
+
+
+def test_nobody_is_given_a_base_that_a_clanmate_has_or_just_had():
+    rounds = _season(14, 20)
+    for before, now in zip([{}, *rounds], rounds, strict=False):
+        assert len(set(now.values())) == 14
+        swapped = {tag: base for tag, base in now.items() if base != before.get(tag)}
+        assert not set(swapped.values()) & set(before.values())

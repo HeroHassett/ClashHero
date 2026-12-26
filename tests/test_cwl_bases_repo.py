@@ -95,6 +95,19 @@ async def test_assignment_upsert_keeps_one_row_per_player(db):
     assert (row["status"], row["three_starred"]) == ("set", 1)
 
 
+async def test_players_are_sorted_without_regard_to_capital_letters(db):
+    r = (await cwl_bases.get_or_create_round(db, 1, "#C", "2026-12", 1, None, None))["id"]
+    ring = await bases.add_base(db, 1, "Ring", 16, added_by=7)
+    for i, (name, th) in enumerate((("Zed", 16), ("amy", 16), ("Bob", 16), ("carl", 17))):
+        await cwl_bases.save_assignment(
+            db, r, f"#P{i}", player_name=name, town_hall=th, base_id=ring, status="sent"
+        )
+    rows = await cwl_bases.assignments(db, r)
+    assert [a["player_name"] for a in rows] == ["carl", "amy", "Bob", "Zed"]  # the highest Town Hall first
+    holders = await cwl_bases.open_round_holders(db, ring)
+    assert [h["player_name"] for h in holders] == ["amy", "Bob", "carl", "Zed"]
+
+
 async def test_deleting_base_nulls_assignment_and_deleting_round_cascades(db):
     r = await cwl_bases.get_or_create_round(db, 1, "#C", "2026-12", 1, None, None)
     a = await bases.add_base(db, 1, "Ring", 16, added_by=7)

@@ -5,14 +5,15 @@
 -- per full 9% above; 0 stars (below Legend I) 8% of the destruction. Re-applied to stored battles
 -- so rows saved under an older rule are corrected.
 
--- Below Legend I (battle_type 'ranked'): the attacker's gain; the defender gains what's left of 40.
+-- Below Legend I (battle_type 'ranked'): the attacker's gain; the defender gains what's left of 40,
+-- and all 40 when the base held (0 stars), whatever the attacker earned.
 UPDATE legend_events
 SET trophies = CASE WHEN kind = 'attack' THEN 0 ELSE 40 END + (CASE WHEN kind = 'attack' THEN 1 ELSE -1 END) * (
     CASE stars
         WHEN 3 THEN 40
         WHEN 2 THEN 16 + MAX(CAST(destruction AS INTEGER) - 50, 0) / 3
         WHEN 1 THEN 5 + MAX(CAST(destruction AS INTEGER) - 1, 0) / 9
-        ELSE CAST(destruction * 0.08 + 0.5 AS INTEGER)
+        ELSE CASE WHEN kind = 'attack' THEN CAST(destruction * 0.08 + 0.5 AS INTEGER) ELSE 0 END
     END)
 WHERE battle_type = 'ranked' AND stars BETWEEN 0 AND 3 AND destruction IS NOT NULL;
 

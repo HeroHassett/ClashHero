@@ -243,7 +243,8 @@ async def test_a_direct_message_offers_nothing_that_only_asks_for_a_clan(bot):
     for name in offered:
         if not any(p.required for p in commands[name].parameters):  # those Discord itself asks for
             assert "Pick a clan" not in await answer(name), name
-    assert "war remaining" not in offered and "Pick a clan" in await answer("war remaining")
+    assert "war remaining" not in offered
+    assert await answer("war remaining") == "Pick a clan: type its tag in the `clan` option."
 
 
 # ------------------------------------------------------------------ the topics
@@ -259,7 +260,7 @@ async def test_what_belongs_together_is_one_topic(bot):
     topics = {title: [c.qualified_name for c in cmds] for title, cmds in doc.sections(bot).items()}
     about = ["about", "help", "privacy delete", "privacy mydata", "status"]
     assert topics["About, status and privacy"] == about
-    assert topics["Armies and super troops"] == ["army link", "boosts"]
+    assert topics["Armies and Super Troops"] == ["army link", "boosts"]
 
 
 async def test_the_commands_picked_by_hand_exist(bot):

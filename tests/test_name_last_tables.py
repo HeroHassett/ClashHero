@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 
 import discord
 import pytest
+from test_autoboards import tracked_since
 
 from clashhero.cogs import _live_embeds as L
 from clashhero.cogs import _war_embeds as W
@@ -73,8 +74,8 @@ def test_cwl_standings_clan_last():
         for i, n in enumerate(FANCY)
     ]
     text = W.standings_table(rows)
-    assert assert_names_last(text, "CLAN") == len(FANCY)
-    assert code_blocks(text)[0][1] == "1  130  900%  3-1-0  Bo✨Butter"  # stars with the win bonus
+    assert assert_names_last(text, "CLAN", gap=1) == len(FANCY)
+    assert code_blocks(text)[0][1] == "1 130   900 3-1 Bo✨Butter"  # stars with the win bonus
 
 
 def _member(i: int, name: str, th: int) -> NS:
@@ -129,11 +130,13 @@ def test_war_lineup_fits_with_fifty_long_names(heroes):
 def test_stats_and_cwl_tables_names_last():
     names = {f"#{i}": n for i, n in enumerate(FANCY)}
     rows = [(f"#{i}", AttackSummary(attacks=4, triples=i % 4, town_hall=16)) for i in range(len(FANCY))]
-    assert assert_names_last(W.attack_rank_table(rows, names), "NAME") == len(FANCY)
+    assert assert_names_last(W.attack_rank_table(rows, names), "NAME", gap=1) == len(FANCY)
     members = [
-        CWLMemberStats(f"#{i}", n, town_hall=17, rounds=7, attacks=7, stars=20) for i, n in enumerate(FANCY)
+        CWLMemberStats(f"#{i}", n, town_hall=17, rounds=7, attacks=6, missed=1, stars=20)
+        for i, n in enumerate(FANCY)
     ]
-    assert assert_names_last(W.cwl_member_table(members, missed=True), "NAME") == len(FANCY)
+    for stat in W.CWL_STAT_TITLES:
+        assert assert_names_last(W.cwl_stat_page(members, stat)[0], "NAME", gap=1) == len(FANCY)
 
 
 def test_capital_tables_names_last(monkeypatch):
@@ -143,35 +146,28 @@ def test_capital_tables_names_last(monkeypatch):
         "start_time": "2026-11-27T07:00:00+00:00",
         "end_time": "2026-11-30T07:00:00+00:00",
     }
-    members = [{"name": n, "attacks": 6, "attack_limit": 6, "loot": 30000 - i} for i, n in enumerate(FANCY)]
-    assert assert_names_last(raid_weekend_text(summary, members), "PLAYER") == len(FANCY)
-    rows = [
-        {
-            "start_time": f"2026-11-{27 - i:02d}T07:00:00+00:00",
-            "name": n,
-            "attacks": 5,
-            "attack_limit": 6,
-            "loot": 1,
-        }
-        for i, n in enumerate(FANCY)
-    ]
+    raided = {"attacks": 6, "attack_limit": 6}
+    members = [{**raided, "player_tag": f"#P{i}", "name": n, "loot": 30000 - i} for i, n in enumerate(FANCY)]
+    assert assert_names_last(raid_weekend_text(summary, members), "NAME") == len(FANCY)
+    raided = {"start_time": "2026-11-27T07:00:00+00:00", "attacks": 5, "attack_limit": 6, "loot": 1}
+    rows = [{**raided, "name": n, "player_tag": f"#P{i}"} for i, n in enumerate(FANCY)]
     several = history_text(rows, one_player=False)
-    assert assert_names_last(several, "PLAYER") == len(FANCY)
-    assert code_blocks(several)[0][1].startswith("Nov 27  ")  # a date label, not 2026-11-27
-    monkeypatch.setattr(capital, "utcnow", lambda: datetime(2027, 1, 1, tzinfo=UTC))
-    assert code_blocks(history_text(rows, one_player=False))[0][1].startswith("Nov 27 2026  ")
+    assert several.count("\nNov 27 – 30\n") == 1  # the weekend, on a line above its rows
+    assert assert_names_last(several.replace("\nNov 27 – 30\n", "\n"), "NAME") == len(FANCY)
 
 
 def test_capital_raid_fits_fifty_raiders():
     summary = {"state": "ongoing", "end_time": "2026-11-30T07:00:00+00:00"}
-    members = [{"name": "江" * 30, "attacks": 6, "attack_limit": 6, "loot": 99999} for _ in range(50)]
-    assert len(raid_weekend_text(summary, members)) <= 4096
+    member = {"name": "江" * 30, "attacks": 6, "attack_limit": 6, "loot": 99999}
+    members = [{**member, "player_tag": f"#2PPLLQQ{n}"} for n in range(10, 60)]
+    everybody = {m["player_tag"] for m in members}  # they all have the same name
+    assert len(raid_weekend_text(summary, members, everybody)) <= 4096
 
 
 def test_clan_games_and_last_seen_names_last():
     rows = [{"player_tag": f"#P{i}", "name": n, "points": 4000 - 100 * i} for i, n in enumerate(FANCY)]
     games = L.clan_games_embed("Clan", rows, clan_games_by_id("2026-12"))
-    assert assert_names_last(games.description, "PLAYER") == len(FANCY)
+    assert assert_names_last(games.description, "NAME") == len(FANCY)
     assert "Bo✨Butter ✅" in games.description  # the cap mark after the name, nothing after it
     seen = [{"name": n, "last_seen": None, "day": 1, "week": 2} for n in FANCY]
     assert assert_names_last(L.last_seen_embed("Clan", seen).description, "NAME") == len(FANCY)
@@ -214,6 +210,7 @@ async def _seed_family(db, clans: int, players: int, season_id: str) -> tuple[li
                 "capital_gold, activity) VALUES (?, ?, ?, ?, 10, 5, 3)",
                 (season_id, ptag, tag, 100 + p),
             )
+    await tracked_since(db, datetime(2026, 1, 5, tzinfo=UTC), *tags)
     return tags, names
 
 
@@ -225,7 +222,8 @@ async def test_board_tables_put_the_name_last(db, board):
     for head, *_ in code_blocks(body):
         assert head.rstrip().endswith(("CLAN", "NAME")), (board, head)
     rows = body.replace("\nLegend League I\n", "\n")  # the line above the players of the league
-    assert_names_last(rows.replace("CLAN\n", "NAME\n"), "NAME", list(names.values()) + FANCY)
+    rows = re.sub(r" #P\dX\d$", "", rows, flags=re.M)  # the tag behind a name that several players have
+    assert_names_last(rows.replace("CLAN\n", "NAME\n"), "NAME", list(names.values()) + FANCY, gap=1)
     assert "Legend day 20" not in body  # a "Nov 30" label, not an ISO date
 
 
@@ -237,65 +235,6 @@ async def test_boards_fit_with_many_clans(db):
         assert len(body) <= 4096 and body.count("```") % 2 == 0, board
     label = boards.clans_label(list(names.values()))
     assert len(label) <= boards.FOOTER_CLANS and label.endswith("more")
-
-
-async def _seed_big_clans(db) -> tuple[list[str], dict[str, str]]:
-    """Two clans with 15-letter names, seven-digit raid loot and 120,000 Clan Games points."""
-    now = datetime.now(UTC)
-    tags, _ = await _seed_family(db, 2, 12, game_season(now).id)
-    await db.execute("UPDATE clans SET name = 'Fifteen Letters'")
-    await db.executemany(
-        "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
-        "SELECT ?, player_tag, clan_tag, 10000, 'x' FROM players WHERE clan_tag = ?",
-        [(latest_clan_games(now).id, tag) for tag in tags],
-    )
-    await db.executemany(
-        "INSERT INTO raid_seasons (clan_tag, start_time, end_time, state, total_loot, attack_count, "
-        "districts_destroyed) VALUES (?, '2026-12-18T07:00:00+00:00', '2026-12-21T07:00:00+00:00', "
-        "'ended', 1234567, 300, 96)",
-        [(tag,) for tag in tags],
-    )
-    return tags, dict.fromkeys(tags, "Fifteen Letters")
-
-
-def _widest_line(text: str) -> int:
-    return max(display_width(line) for block in code_blocks(text) for line in block)
-
-
-async def test_clan_tables_fit_a_phone(db):
-    from clashhero.cogs.summary import Summary
-
-    tags, names = await _seed_big_clans(db)
-    names[tags[1]] = "江" * 8  # drawn two columns wide each
-    pages = Summary(NS(db=db, coc=None))
-    raids = (await pages._page_capital(1, tags, names, None)).description
-    games = (await pages._page_clan_games(1, tags, names, None)).description
-    board = await boards.render_body(db, "clan_games", tags, names, datetime.now(UTC))
-    assert "1,234,567" in raids and "120,000" in games and "120,000" in board
-    assert _widest_line(games) == _widest_line(board) == W.PHONE_WIDTH
-    # As long as the game allows: a clan's name is never cut, even where that takes a wider line.
-    assert all("Fifteen Letters" in text for text in (raids, games, board))
-    assert _widest_line(raids) == W.PHONE_WIDTH + 2
-
-
-async def test_clan_tables_have_short_headings(db):
-    from clashhero.cogs.summary import Summary
-
-    tags, names = await _seed_big_clans(db)
-    pages = Summary(NS(db=db, coc=None))
-    raids = (await pages._page_capital(1, tags, names, None)).description
-    games = (await pages._page_clan_games(1, tags, names, None)).description
-    # Not MEM: these count the players who took part, not the clan's members.
-    assert code_blocks(raids)[0][0].split() == ["LOOT", "ATK", "PLR", "DIST", "CLAN"]
-    assert code_blocks(games)[0][0].split() == ["POINTS", "TIER", "PLR", "4K+", "CLAN"]
-
-
-def test_player_tables_never_cut_a_players_name():
-    from clashhero.cogs import summary
-
-    row = (20, "100%", "12/14", "2.50", 10, "Fifteen Letters")  # as long as the game allows
-    for cog in (boards, summary):
-        assert "Fifteen Letters" in cog.player_table([row], ["#", "HIT%", "3★", "AVG★", "MISS"])
 
 
 class _Reply:
@@ -339,7 +278,7 @@ async def test_summaries_put_the_clan_last_and_fit(db):
     assert reply.sent[0]["embed"].footer.text == f"Season {season_label(game_season(now))}"
     games = reply.sent[-1]["embed"]
     assert re.search(r"Clan Games · [A-Z][a-z]{2} 20\d\d$", games.title)  # "Nov 2026", not 2026-11
-    assert "up to **10,000** count per player" in games.description
+    assert "Up to **10,000** points count per player" in games.description
     for msg in reply.sent:
         e = msg["embed"]
         assert len(e.description) <= 4096 and len(e) <= 6000

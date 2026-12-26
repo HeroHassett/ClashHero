@@ -11,12 +11,13 @@ from test_collector import FakeCoc
 from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs import logs as logs_mod
+from clashhero.cogs.cwl import RoundPlace
 from clashhero.cogs.logs import Logs, merge_unit_changes
 from clashhero.repos.war import TopAttacker, WarSummary, summarize_war
 from clashhero.services.collector import Collector
 from clashhero.services.snapshots import MemberSnap
 from clashhero.utils.fmt import player_link
-from clashhero.utils.seasons import Window
+from clashhero.utils.seasons import Window, day_range
 
 M = MemberSnap(
     tag="#A",
@@ -69,8 +70,13 @@ def test_missed_attacks():
     missed = E.missed_attacks(members, attacks, 2)
     assert [(m["player_tag"], used) for m, used in missed] == [("#B", 1), ("#C", 0)]
     embed = E.missed_attacks_embed(WAR, missed, 2)
-    assert [f.name for f in embed.fields] == ["▼ 2 attacks missed", "▼ 1 attack missed"]
-    assert embed.fields[0].value == f"**3.** [C]({player_link('#C')})"
+    assert embed.description.split("\n") == [
+        "▼ **2 attacks missed**",
+        f"**3.** [C]({player_link('#C')})",
+        "",
+        "▼ **1 attack missed**",
+        f"**2.** [B]({player_link('#B')})",
+    ]
     assert "Everyone used all their attacks" in E.missed_attacks_embed(WAR, [], 2).description
 
 
@@ -98,7 +104,7 @@ def test_war_attack_post(monkeypatch):
     from clashhero.services.emojis import EMOJIS
 
     icons = {
-        n: f"<:{n}:1>" for n in ("ui_sword", "ui_star_old", "ui_star_new", "ui_star_empty", "ui_war_star")
+        n: f"<:{n}:1>" for n in ("ui_sword", "ui_star_old", "ui_star_new", "ui_star_none", "ui_war_star")
     }
     monkeypatch.setattr(EMOJIS, "_by_name", {**icons, "th18": "<:th18:1>"})
     attack = {
@@ -121,16 +127,20 @@ def test_war_attack_post(monkeypatch):
         f"<:ui_sword:1> **15.** [Ann]({player_link('#ANN')}) <:th18:1>"
         f"  →  **13.** [Carol]({player_link('#CAR')}) <:th18:1>"
     )
-    assert result == "<:ui_star_old:1><:ui_star_new:1><:ui_star_empty:1> **88%**"  # 1 old, 1 new, 1 missed
+    assert result == "<:ui_star_old:1><:ui_star_new:1><:ui_star_none:1> **88%**"  # 1 old, 1 new, 1 missed
     assert (e.author.name, e.author.icon_url) == ("Meadow", "https://badge/ours.png")
     assert [(f.name, f.value) for f in e.fields] == [
         ("Meadow", "<:ui_war_star:1> **42** · 95.33%"),  # ours first, named
         ("Red\\_Rocks", "<:ui_war_star:1> **39** · 90.10%"),
     ]
-    assert e.footer.text == "vs Red_Rocks · CWL round 7 · 14/15 attacks"
+    assert e.footer.text == "vs Red_Rocks · CWL round 7 · our attack 14 of 15"
     assert (e.footer.icon_url, e.timestamp, e.color) == ("https://badge/theirs.png", at, E.GREEN)
-    fresh = E.war_attack_embed(CWL_WAR, {**attack, "is_fresh": 1, "is_opponent": 1}, "Carol", "Ann")
+    theirs = {**attack, "is_fresh": 1, "is_opponent": 1}
+    fresh = E.war_attack_embed({**CWL_WAR, "opponent_attacks": 13}, theirs, "Carol", "Ann")
     assert fresh.description.endswith("· first hit on this base") and fresh.color == E.RED
+    assert fresh.footer.text == "vs Red_Rocks · CWL round 7 · their attack 13 of 15"
+    uncounted = E.war_attack_embed({**CWL_WAR, "opponent_attacks": None}, theirs, "Carol", "Ann")
+    assert uncounted.footer.text == "vs Red_Rocks · CWL round 7"
 
 
 def test_war_state_posts():
@@ -144,6 +154,47 @@ def test_war_state_posts():
     assert "**Round 7 won**" in won.description and won.color == E.GREEN
     lost = E.war_state_embed({**CWL_WAR, "result": "lose"}, "warEnded")
     assert "**Round 7 lost**" in lost.description and lost.color == E.RED
+
+
+def test_the_posts_of_a_wars_start_say_when_it_goes_on():
+    """The time of day, for a phone: the footer has the date, and it's about a day until then."""
+
+    def clock(at: str) -> str:
+        n = int(datetime.fromisoformat(at).timestamp())
+        return f"<t:{n}:t> (<t:{n}:R>)"
+
+    prepared = prepared_event(2, [A, B, D])
+    posts = [E.cwl_prep_embed(prepared, clan_name="C", clan_badge_url=None, added=[], removed=[])]
+    posts += [E.war_state_embed(war, day) for war in (WAR, CWL_WAR) for day in ("preparation", "inWar")]
+    assert [post.description.split("\n")[1] for post in posts] == [
+        f"Battle day starts {clock(prepared.locks_at.isoformat())}",
+        *[f"Battle day starts {clock(WAR['start_time'])}", f"Ends {clock(WAR['end_time'])}"] * 2,
+    ]
+
+
+def test_a_battle_day_begins_without_scores():
+    """Two zeros say nothing. A battle day found late has the score by then, and a result always."""
+    quiet = {**WAR, "clan_stars": 0, "opponent_stars": 0, "clan_attacks": 0, "opponent_attacks": 0}
+    assert not E.war_state_embed(quiet, "inWar").fields
+    for side in ("clan", "opponent"):
+        assert len(E.war_state_embed({**quiet, f"{side}_attacks": 1}, "inWar").fields) == 2
+    assert len(E.war_state_embed(quiet, "warEnded").fields) == 2
+
+
+async def test_a_regular_wars_preparation_shows_both_lineups(cog, sent, db):
+    """As a CWL round's does. Nothing stands there while the members aren't stored."""
+    await db.set_clan_log(1, "#C", "war_state", 100)
+    war = await stored_war(db, ended_ago=timedelta(hours=-47))  # its preparation has just begun
+    began = ev.WarStateChanged("#C", {**war, "state": "preparation", "result": None}, None, "preparation")
+    await cog.on_clash_war_state(began)
+    await db.execute("DELETE FROM war_members")
+    await cog.on_clash_war_state(began)
+    with_members, without = [c[3] for c in sent]
+    assert [(f.name, f.value) for f in with_members.fields] == [
+        ("Our lineup", "TH16 **1**  TH15 **1**  TH14 **1**"),
+        ("Their lineup", "TH16 **1**"),
+    ]
+    assert not without.fields
 
 
 def test_only_fresh_war_days_are_announced():
@@ -174,9 +225,12 @@ def test_lineup_post():
     )
     assert e.title == "CWL round 2 lineup"
     assert e.author.name == "Meadow" and e.author.icon_url == "https://badge"
-    assert [(f.name, f.value) for f in e.fields] == [
-        ("▲ Added", f"TH16 [Alice]({player_link('#A')})"),
-        ("▼ Removed", f"[Bob]({player_link('#B')})"),
+    assert e.description.split("\n") == [
+        "▲ **Added**",
+        f"TH16 [Alice]({player_link('#A')})",
+        "",
+        "▼ **Removed**",
+        f"[Bob]({player_link('#B')})",
     ]
 
 
@@ -202,7 +256,7 @@ def test_embed_builders_smoke():
         E.name_change_embed("#A", "Old", "New"),
         E.town_hall_embed("Alice", "#A", 15, 16),
         E.war_preference_embed("Alice", "#A", False),
-        E.league_change_embed("Alice", "#A", None, "Legend League", 5000),
+        E.league_change_embed("Alice", "#A", None, "Legend League"),
         E.donations_embed("Clan", "#C", [E.Donation("Alice", 20, 0), E.Donation("Bob", 0, 15)]),
         E.clan_games_progress_embed("Clan", [E.GamesProgress("Alice", "#A", 200, 1200)]),
         E.war_attack_embed(WAR, attack, "Alice", "Xeno"),
@@ -287,7 +341,7 @@ def test_arrows_are_coloured_emojis_when_uploaded(monkeypatch):
     )
     assert E._arrow("up") == "<:ui_arrow_up:1>" and E._arrow("up", "blue") == "▲"
     leave = E.member_leave_embed("Clan", M, 39, 74, 0)
-    assert "**74** <:ui_arrow_up:1> **0** <:ui_arrow_down:2>" in leave.description
+    assert "**74**\xa0<:ui_arrow_up:1> **0**\xa0<:ui_arrow_down:2>" in leave.description
     assert E.role_change_embed("C", "A", "#A", "admin", "member").description.startswith(
         "<:ui_arrow_down:2> Demoted"
     )
@@ -452,32 +506,36 @@ def test_player_posts(monkeypatch):
     assert "<:th17:1>" in renamed.description  # Town Hall and trophies from the stored profile
     assert (renamed.footer.text, renamed.footer.icon_url, renamed.timestamp) == ("Meadow", "b", at)
     th = E.town_hall_embed("Al", "#A", 17, 18, ctx)
-    assert th.description.split("\n")[:2] == [
-        "<:up:3> Upgraded to **Town Hall 18** · was 17",
-        "<:th17:1> → <:th18:2>",
+    assert th.description.split("\n") == [  # as the league post says it, and once
+        "<:up:3> Upgraded to <:th18:2> **Town Hall 18**",
+        "was <:th17:1> Town Hall 17",
     ]
-    assert th.description.count("<:th17:1>") == 1  # the profile line doesn't repeat the old Town Hall
     assert E.war_preference_embed("Al", "#A", True, ctx).description.startswith("<:up:3> Opted **in**")
     out = E.war_preference_embed("Al", "#A", False)
     assert (
         out.description == "<:down:4> Opted **out** of war" and out.color == E.RED and out.footer.text is None
     )
-    up = E.league_change_embed("Al", "#A", "Legend II", "Legend I", 5000, ctx)
-    assert up.description.startswith("<:up:3> Promoted to **Legend I**") and up.color == E.GREEN
-    assert "was Legend II" in up.description and "**5,000**" in up.description
-    down = E.league_change_embed("Al", "#A", "Legend I", "Legend II", 4800)
+    up = E.league_change_embed("Al", "#A", "Legend II", "Legend I", ctx)
+    assert up.color == E.GREEN and up.description.split("\n") == [
+        "<:up:3> Promoted to **Legend I**",
+        "was Legend II",
+        "<:th17:1>\u2060**17**",  # no trophies: after the weekly change they're 0 for everybody
+    ]
+    down = E.league_change_embed("Al", "#A", "Legend I", "Legend II")
     assert down.description.startswith("<:down:4> Dropped to") and down.color == E.RED
-    assert E.league_change_embed("Al", "#A", None, "Legend I", 5000).description.startswith("Now in")
+    assert E.league_change_embed("Al", "#A", None, "Legend I").description.startswith("Now in")
 
 
 async def test_player_logs_post_with_context_and_a_profile_button(cog, sent, db):
     await cog.on_clash_name_change(ev.NameChanged("#C", "#A", "Old", "New"))
+    await cog.flush_now()
     assert sent == []  # nobody follows the log
     await db.set_clan_log(1, "#C", "name_change", 100)
     await db.set_clan_log(1, "#C", "town_hall", 100)
     await cog.on_clash_name_change(ev.NameChanged("#C", "#A", "Old", "New"))
     await cog.on_clash_town_hall_upgrade(ev.TownHallUpgraded("#C", "#A", "New", 16, 17))
     await cog.on_clash_war_preference(ev.WarPreferenceChanged("#C", "#A", "New", True))  # not followed
+    await cog.flush_now()
     assert [(c[2], c[3].title, c[4].children[0].url) for c in sent] == [
         ("name_change", "New (#A)", player_link("#A")),
         ("town_hall", "New (#A)", player_link("#A")),
@@ -533,6 +591,33 @@ async def test_a_raid_weekend_found_over_long_after_its_end_isnt_posted(
         await getattr(cog, f"on_{e.event_name}")(e)
     assert [c[2] for c in sent] == posts
     assert await db.fetchval("SELECT attacks FROM raid_members WHERE player_tag = '#A'") == last_hits
+
+
+async def test_the_raid_summary_shows_the_raiders_town_halls(cog, sent, db, monkeypatch):
+    from clashhero.services.emojis import EMOJIS
+
+    monkeypatch.setattr(EMOJIS, "_by_name", {"th16": "<:th16:6>"})
+    await db.execute(
+        "INSERT INTO players (player_tag, name, town_hall, updated_at) VALUES ('#A', 'Alice', 16, 'x')"
+    )
+    end = datetime.now(UTC) - timedelta(minutes=2)
+    *_, over = await raid_events(db, raid_weekend(end, 3), raid_weekend(end, 5))
+    await cog.on_clash_raid_end(over)
+    [(*_, post)] = [c[:4] for c in sent]
+    assert post.description.endswith(f"\n**1.** <:th16:6> [Alice]({player_link('#A')}) · **9,000**")
+
+
+@pytest.mark.parametrize(("ago", "late"), [(timedelta(minutes=13), False), (timedelta(hours=5), True)])
+async def test_the_raid_summary_says_which_weekend_it_was(cog, sent, db, ago, late):
+    """The bot was off as it ended; the raid log is only read every ten minutes, so some minutes are as usual.
+    The time in the footer is the end's, not the one it was found at."""
+    end = (datetime.now(UTC) - ago).replace(microsecond=0)
+    *_, over = await raid_events(db, raid_weekend(end, 3), raid_weekend(end, 5))
+    await cog.on_clash_raid_end(over)
+    [post] = [c[3] for c in sent]
+    dates, ended, *_ = post.description.split("\n")
+    assert dates == day_range(end - timedelta(days=3), end) and post.timestamp == end
+    assert (ended == f"Ended <t:{int(end.timestamp())}:R>") is late
 
 
 async def read_raids(db, log) -> tuple[list, list[int]]:
@@ -666,7 +751,17 @@ def test_clan_posts(monkeypatch):
             "offensive_reward": 216,  # for each attack
             "defensive_reward": 350,
         },
-        [{"name": "Al", "loot": 24_000, "attacks": 6, "attack_limit": 6}],
+        [
+            {
+                "player_tag": "#A",
+                "name": "Al",
+                "loot": 24_000,
+                "attacks": 6,
+                "attack_limit": 6,
+                "town_hall": 16,
+            },
+            {"player_tag": "#B", "name": "Bo", "loot": 24_100, "attacks": 5, "attack_limit": 6},
+        ],
         clan_tag="#C",
     )
     assert summary.description.split("\n") == [
@@ -674,8 +769,12 @@ def test_clan_posts(monkeypatch):
         "**150** attacks · **50** districts destroyed",
         "<:medal:8> **216** medals per attack · **350** for defense",
         "<:medal:8> **1,646** with all 6 attacks",
+        "<:down:2> **1** of 2 raiders left attacks unused",
+        "",
+        "**Raiders**",
+        f"**1.** [Bo]({player_link('#B')}) · **24,100** · <:down:2> 5/6",
+        f"**2.** <:th16:6> [Al]({player_link('#A')}) · **24,000**",
     ]
-    assert summary.fields[0].value == "**1.** Al · <:gold:7> **24,000** · 6/6"
 
 
 def test_clan_settings_embed():
@@ -759,10 +858,13 @@ async def cog(db):
 def sent(monkeypatch):
     calls = []
 
-    async def fake_send_clan_log(bot, clan_tag, log_type, embed, *, content=None, view=None):
+    async def fake_send_clan_log(
+        bot, clan_tag, log_type, embed, *, content=None, view=None, only=None, ping=True
+    ):
         calls.append(("clan_log", clan_tag, log_type, embed, view))
         targets = await bot.db.clan_log_targets(clan_tag, log_type)
-        return [(t, FakeMessage(calls, t["channel_id"]), embed.copy()) for t in targets]
+        reached = [t for t in targets if only is None or t["channel_id"] in only]
+        return [(t, FakeMessage(calls, t["channel_id"]), embed.copy()) for t in reached]
 
     async def fake_send_to_channel(bot, channel_id, *, content=None, embed=None, view=None, **kw):
         calls.append(("channel", channel_id, content, embed, view))
@@ -848,23 +950,29 @@ async def stored_war(db, *, ended_ago: timedelta, war_type: str = "random") -> d
     return dict(await db.fetchone("SELECT * FROM wars WHERE id = ?", (war_id,)))
 
 
-async def test_missed_attacks_post_from_stored_rows(cog, sent, db):
+@pytest.fixture
+async def war_logs(db):
+    """The logs of a war's result and of missed attacks, on in one channel."""
+    for log_type in ("war_state", "war_missed", "cwl_missed"):
+        await db.set_clan_log(1, "#C", log_type, 100)
+
+
+async def test_missed_attacks_post_from_stored_rows(cog, sent, db, war_logs):
     # The listener reads the members and attacks from the database: rows, not dicts.
     war = await stored_war(db, ended_ago=timedelta(minutes=2))
     await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
     posts = {c[2]: c[3] for c in sent}
     assert set(posts) == {"war_state", "war_missed"}
     attacks = {f.name: f.value for f in posts["war_state"].fields}["Attacks"]
-    assert "**3**/6 used" in attacks
+    assert "**3**/6 · ▼ **3** missed" in attacks
     missed = posts["war_missed"]
     assert missed.title == "Missed attacks"
-    fields = {f.name: f.value for f in missed.fields}
-    assert list(fields) == ["▼ 2 attacks missed", "▼ 1 attack missed"]
-    assert "Cara" in fields["▼ 2 attacks missed"] and "Bob" in fields["▼ 1 attack missed"]
-    assert "Alice" not in "".join(fields.values())
+    two, cara, gap, one, bob = missed.description.split("\n")
+    assert (two, gap, one) == ("▼ **2 attacks missed**", "", "▼ **1 attack missed**")
+    assert "[Cara]" in cara and "[Bob]" in bob
 
 
-async def test_missed_attacks_post_marks_who_had_left_the_clan(cog, sent, db):
+async def test_missed_attacks_post_marks_who_had_left_the_clan(cog, sent, db, war_logs):
     await db.add_guild_clan(1, "#C")
     war = await stored_war(db, ended_ago=timedelta(minutes=2))
     end = datetime.fromisoformat(war["end_time"])
@@ -882,13 +990,13 @@ async def test_missed_attacks_post_marks_who_had_left_the_clan(cog, sent, db):
     )
     await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
     missed = {c[2]: c[3] for c in sent}["war_missed"]
-    fields = {f.name: f.value for f in missed.fields}
-    assert fields["▼ 2 attacks missed"].endswith(" · left the clan")  # Cara
-    assert "the clan" not in fields["▼ 1 attack missed"]  # Bob
-    assert missed.description == "▼ **3** attacks missed · **2** players (**1** had left the clan)"
+    head, _, _, cara, _, _, bob = missed.description.split("\n")
+    assert head == "▼ **3** attacks missed · **2** players (**1** had left the clan)"
+    assert "[Cara]" in cara and cara.endswith(" · left the clan")
+    assert "[Bob]" in bob and "the clan" not in bob
 
 
-async def test_result_post_survives_a_failing_summary(cog, sent, db, monkeypatch):
+async def test_result_post_survives_a_failing_summary(cog, sent, db, war_logs, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("bad rows")
 
@@ -901,7 +1009,19 @@ async def test_result_post_survives_a_failing_summary(cog, sent, db, monkeypatch
     assert "Attacks" not in [f.name for f in posts["war_state"].fields]
 
 
-async def test_no_missed_attacks_post_when_the_reads_failed(cog, sent, db, monkeypatch):
+async def test_result_post_survives_a_failing_missed_attacks_post(
+    cog, sent, db, war_logs, monkeypatch, caplog
+):
+    def boom(*a, **k):
+        raise RuntimeError("embed failed")
+
+    monkeypatch.setattr(E, "missed_attacks_embed", boom)
+    war = await stored_war(db, ended_ago=timedelta(minutes=2))
+    await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
+    assert [c[2] for c in sent] == ["war_state"] and "embed failed" in caplog.text
+
+
+async def test_no_missed_attacks_post_when_the_reads_failed(cog, sent, db, war_logs, monkeypatch):
     war = await stored_war(db, ended_ago=timedelta(minutes=2))
     real = db.fetchall
 
@@ -916,41 +1036,53 @@ async def test_no_missed_attacks_post_when_the_reads_failed(cog, sent, db, monke
 
 
 class StubCWL:
-    def __init__(self, place=None, error=None, delay=0.0):
-        self.place, self.error, self.delay, self.calls = place, error, delay, []
+    def __init__(self, place="", error=None, delay=0.0, final=False):
+        self.place, self.error, self.delay, self.final, self.calls = place, error, delay, final, []
 
     async def place_after_round(self, clan_tag, round_no):
         self.calls.append((clan_tag, round_no))
         await asyncio.sleep(self.delay)
         if self.error:
             raise self.error
-        return self.place
+        return RoundPlace(self.place, final=self.final)
+
+
+async def cwl_result(cog, db, stub) -> None:
+    """The end of the clan's CWL round 3, with ``stub`` for the CWL cog."""
+    cog.bot.cogs["CWL"] = stub
+    war = {**await stored_war(db, ended_ago=timedelta(minutes=2), war_type="cwl"), "cwl_round": 3}
+    await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
 
 
 async def test_cwl_result_post_gets_the_place(cog, sent, db):
     await db.set_clan_log(1, "#C", "war_state", 100)
-    war = {**await stored_war(db, ended_ago=timedelta(minutes=2), war_type="cwl"), "cwl_round": 3}
-    stub = cog.bot.cogs["CWL"] = StubCWL("🏆 **2nd** of 8")
-    await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
-    embed = next(c[3] for c in sent if c[2] == "war_state")
-    assert {f.name: f.value for f in embed.fields}["Standing"] == "🏆 **2nd** of 8"
+    stub = StubCWL("🏆 **2nd** of 8")
+    await cwl_result(cog, db, stub)
+    [post, edit] = sent
+    assert "Standing" not in [f.name for f in post[3].fields]
+    assert edit[:2] == ("edit", 100)
+    assert {f.name: f.value for f in edit[3].fields}["Standing"] == "🏆 **2nd** of 8"
     assert stub.calls == [("#C", 3)]
-    sent.clear()
-    cog.bot.cogs["CWL"] = StubCWL(error=RuntimeError("api down"))
-    await cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded"))
-    embed = next(c[3] for c in sent if c[2] == "war_state")
-    assert "Standing" not in [f.name for f in embed.fields]
-    assert "Attacks" in [f.name for f in embed.fields]
+
+
+async def test_after_the_last_round_the_place_is_the_final_one(cog, sent, db):
+    await db.set_clan_log(1, "#C", "war_state", 100)
+    await cwl_result(cog, db, StubCWL("🏆 **2nd** of 8", final=True))
+    [_, edit] = sent
+    assert (edit[3].fields[-1].name, edit[3].fields[-1].value) == ("Final standing", "🏆 **2nd** of 8")
+
+
+async def test_cwl_result_post_without_a_place_stays_as_it_is(cog, sent, db):
+    await db.set_clan_log(1, "#C", "war_state", 100)
+    await cwl_result(cog, db, StubCWL(error=RuntimeError("api down")))
+    assert [c[0] for c in sent] == ["clan_log"]
 
 
 async def test_a_slow_cwl_place_doesnt_hold_up_the_post(cog, sent, db, monkeypatch):
     monkeypatch.setattr(logs_mod, "PLACE_TIMEOUT", 0.05)
     await db.set_clan_log(1, "#C", "war_state", 100)
-    war = {**await stored_war(db, ended_ago=timedelta(minutes=2), war_type="cwl"), "cwl_round": 3}
-    cog.bot.cogs["CWL"] = StubCWL("🏆 **2nd** of 8", delay=5)
-    await asyncio.wait_for(cog.on_clash_war_state(ev.WarStateChanged("#C", war, "inWar", "warEnded")), 2)
-    names = [f.name for f in next(c[3] for c in sent if c[2] == "war_state").fields]
-    assert "Attacks" in names and "Standing" not in names
+    await asyncio.wait_for(cwl_result(cog, db, StubCWL("🏆 **2nd** of 8", delay=5)), 2)
+    assert [c[0] for c in sent] == ["clan_log"]
 
 
 async def test_no_place_lookup_without_a_war_state_log(cog, sent, db):
@@ -983,23 +1115,21 @@ async def test_result_post_summary_regular(db):
     assert [f.name for f in embed.fields][2:] == ["Attacks", "Triples", "Top attackers"]
     assert len(embed.fields) == 5
     fields = {f.name: f.value for f in embed.fields}
-    assert "**3**/6 used" in fields["Attacks"] and "**3** missed" in fields["Attacks"]
+    assert fields["Attacks"] == "⚔️ **3**/6 · ▼ **3** missed\nTheirs **1**/2"  # short, for a phone
     top = fields["Top attackers"].splitlines()
     assert top[0].startswith("1. ") and "Alice" in top[0]
     assert top[1].startswith("2. ") and "Bob" in top[1]
     assert "**Victory**" in embed.description
 
 
-def test_result_post_cwl_round_won_with_bonus_and_place():
+def test_result_post_cwl_round_won_with_bonus():
     summary = war_summary(
         used=14, possible=15, missed=1, opp_used=15, opp_possible=15, triples=5, top=(top_attacker(),)
     )
-    place = "🏆 **2nd** of 8 · 12 stars"
-    won = E.war_state_embed(CWL_WAR, "warEnded", summary=summary, place=place)
+    won = E.war_state_embed(CWL_WAR, "warEnded", summary=summary)
     assert "**Round 7 won**" in won.description
     assert "+ 10 bonus" in won.fields[0].value and "+ 10 bonus" not in won.fields[1].value
     fields = {f.name: f.value for f in won.fields}
-    assert fields["Standing"] == place
     assert "theirs" not in fields["Triples"]
     assert "**100%**" in fields["Top attackers"]  # one attack each: destruction, not triples
     lost = E.war_state_embed({**CWL_WAR, "result": "lose"}, "warEnded", summary=summary)
@@ -1029,16 +1159,33 @@ def test_top_attackers_show_the_number_they_are_ranked_by():
     assert "**2** new (3 total)" in cwl.fields[-1].value and "**91%**" in cwl.fields[-1].value
 
 
-def test_standing_survives_a_missing_summary():
+def test_top_attackers_say_how_many_more_did_the_same():
+    """They are named by their place on the map then."""
+    three = tuple(top_attacker(f"#{n}", n) for n in ("Ann", "Bob", "Cid"))
+    fields = {}
+    for level in (8, 0):
+        embed = E.war_state_embed(CWL_WAR, "warEnded", summary=war_summary(top=three, level=level))
+        fields[level] = {f.name: f.value for f in embed.fields}["Top attackers"].split("\n")
+    assert fields[8] == [*fields[0], "and **8** more did the same"] and len(fields[0]) == 3
+
+
+def test_the_place_comes_last_in_a_result_with_or_without_a_summary():
     place = "🏆 **2nd** of 8"
-    embed = E.war_state_embed(CWL_WAR, "warEnded", summary=None, place=place)
-    assert {f.name: f.value for f in embed.fields}["Standing"] == place
+    for summary in (None, war_summary(top=(top_attacker(),))):
+        embed = E.with_place(E.war_state_embed(CWL_WAR, "warEnded", summary=summary), place)
+        assert (embed.fields[-1].name, embed.fields[-1].value) == ("Standing", place)
 
 
 def test_cwl_war_without_a_round_reads_victory():
     base = {**CWL_WAR, "cwl_round": None}
     for result, word in (("win", "Victory"), ("lose", "Defeat"), ("tie", "Tie")):
         assert f"**{word}**" in E.war_state_embed({**base, "result": result}, "warEnded").description
+
+
+def test_the_sign_of_a_result():
+    for result, start in (("win", "▲ **Victory**"), ("lose", "▼ **Defeat**"), ("tie", "➖ **Tie**")):
+        assert E.war_state_embed({**WAR, "result": result}, "warEnded").description.startswith(start)
+    assert E.war_state_embed({**WAR, "result": None}, "warEnded").description.startswith("**War ended**")
 
 
 def test_result_post_with_an_incomplete_record_shows_only_attacks():
@@ -1049,8 +1196,7 @@ def test_result_post_with_an_incomplete_record_shows_only_attacks():
 
 def test_result_post_when_nobody_missed():
     embed = E.war_state_embed(WAR, "warEnded", summary=war_summary(used=4, possible=4, missed=0))
-    attacks = {f.name: f.value for f in embed.fields}["Attacks"]
-    assert "none missed" in attacks and "missed" not in attacks.replace("none missed", "")
+    assert {f.name: f.value for f in embed.fields}["Attacks"] == "⚔️ **4**/4 · ▲ none missed"
 
 
 def test_one_triple_is_singular():
@@ -1133,6 +1279,16 @@ async def test_join_uses_the_full_profile(cog, sent, db):
     assert "**3,221**" in embed.description
 
 
+@pytest.mark.parametrize(
+    ("percent", "said"),
+    [(0.0, "✅ not rushed"), (0.004, "✅ not rushed"), (0.0051, "⚠️ **0.01%** rushed")],
+)
+def test_the_join_post_warns_only_about_a_rushed_base(percent, said):
+    """By the number people see: "0.00% rushed" never comes with a warning."""
+    stats = replace(STATS, rushed=percent)
+    assert E.member_join_embed("Meadow", M, 30, stats).description.endswith(f"**3,221** {said}")
+
+
 def test_join_and_leave_lines():
     join = E.member_join_embed("Meadow", M, 30, STATS)
     head, more = join.description.split("\n")
@@ -1141,12 +1297,39 @@ def test_join_and_leave_lines():
     assert "**3,221**" in more and "**0.79%** rushed" in more
     assert "rushed" not in E.member_join_embed("A", M, 30, E.JoinStats(18, 1, None, (), 0, None)).description
     leave = E.member_leave_embed("Meadow", M, 29, 12, 3, badge_url="https://x/b.png")
-    assert leave.description.endswith("**12** ▲ **3** ▼")
+    assert leave.description.endswith("**12**\xa0▲ **3**\xa0▼")
     assert leave.footer.icon_url == "https://x/b.png"
     moved = E.with_new_clan(leave, "Somewhere Else!", "#2CCUUVVJ9")
     assert moved.footer.text == "Left Meadow [29/50]\nJoined Somewhere Else! (#2CCUUVVJ9)"
     assert moved.footer.icon_url == "https://x/b.png"
     assert "this server" in E.with_new_clan(leave, None, "#N", own_clan=True).footer.text
+
+
+def test_a_phone_never_parts_an_icon_from_its_number(monkeypatch):
+    """Its app may end a line right after a picture: the last hero's level then stood alone on the next
+    one. The invisible U+2060, or a no-break space, holds the two together."""
+    from clashhero.services.emojis import EMOJIS
+
+    icons = "th16 th18 lt_legend_i barbarian_king archer_queen ui_war_star ui_donate_troops super_archer"
+    arrows = {"ui_arrow_up": "<:up:2>", "ui_arrow_down": "<:down:3>"}
+    monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:1>" for n in icons.split()} | arrows)
+    join = E.member_join_embed("Meadow", M, 30, STATS).description.split("\n")
+    heroes = "<:barbarian_king:1>\u2060**110** <:archer_queen:1>\u2060**110**"
+    # The two lines hold what they always did, in the same order.
+    assert join[0] == f"<:th18:1>\u2060**18** <:lt_legend_i:1>\u2060**4,938** {heroes}"
+    assert join[1].startswith("<:ui_war_star:1>\u2060**3,221** ")
+    leave = E.member_leave_embed("Meadow", M, 29, 12_345, 6_789).description
+    donated = "<:ui_donate_troops:1>\u2060**12,345**\xa0<:up:2> **6,789**\xa0<:down:3>"
+    assert leave.startswith("<:th16:1>\u2060**16** ") and leave.endswith(donated)
+    ctx = E.PlayerContext(town_hall=18, league="Legend I", trophies=5227)
+    for post in (
+        E.name_change_embed("#A", "Al", "Alice", ctx),
+        E.war_preference_embed("Alice", "#A", True, ctx),
+        E.role_change_embed("Meadow", "Alice", "#A", "member", "admin", town_hall=18, trophies=5227),
+    ):
+        assert "<:th18:1>\u2060**18**" in post.description
+    [boosts] = E.super_troops_embeds("Clan", [("Bob", "#B", ["Super Archer"])])
+    assert boosts.description.endswith("boosted <:super_archer:1>\xa0**Super Archer**")
 
 
 async def _setup_move_logs(db):
@@ -1160,6 +1343,7 @@ async def _setup_move_logs(db):
 async def test_clan_move_follow_up_marks_own_clans(cog, sent, db):
     await _setup_move_logs(db)
     await cog.on_clash_player_clan_changed(ev.PlayerClanChanged("#A", "Alice", "#OLD", "#NEW", "New Clan"))
+    await cog.flush_now()
     assert [(c[0], c[1], c[2]) for c in sent] == [("channel", 100, "<@&7>"), ("channel", 200, None)]
     by_channel = {c[1]: c[3] for c in sent}
     assert "this server's clans" in by_channel[100].description
@@ -1174,6 +1358,7 @@ async def test_clan_move_skips_untracked_or_incomplete(cog, sent, db):
     await cog.on_clash_player_clan_changed(ev.PlayerClanChanged("#A", "Alice", "#OLD", None, None))
     await cog.on_clash_player_clan_changed(ev.PlayerClanChanged("#A", "Alice", "#ELSE", "#NEW", "New"))
     await cog.on_clash_player_clan_changed(ev.PlayerClanChanged("#A", "Alice", None, "#NEW", "New"))
+    await cog.flush_now()
     assert sent == []
 
 
@@ -1225,8 +1410,8 @@ async def test_move_seen_before_the_leave_goes_into_the_leave_post(cog, sent, db
     await cog.on_clash_player_clan_changed(ev.PlayerClanChanged("#A", "Alice", "#OLD", "#X", "X"))
     assert sent == []
     await cog.on_clash_member_leave(ev.MemberLeft("#OLD", "Old Clan", LEAVER, 39))
-    assert [c[0] for c in sent] == ["clan_log", "edit", "edit"]
-    assert sent[1][3].footer.text.endswith("Joined X (#X)")
+    assert [c[0] for c in sent] == ["clan_log", "clan_log"]  # one for each server, and no edit after it
+    assert all(c[3].footer.text.endswith("Joined X (#X)") for c in sent)
     assert await cog._recent_leavers() == set()
 
 
@@ -1266,7 +1451,7 @@ def test_log_list_shows_each_clan_with_its_badge_and_every_log_type():
     assert "Clan achievements" in fields and "Unit upgrades" in fields  # short names in the grid
     assert c.author.name == "Quiet (#C)" and not c.fields
     assert c.description == "No logs set up for this clan yet. Use `/logs panel`."
-    assert b.author.name == "#B (#B)" and b.fields[-1].name == "unknown_kind"  # not a linked clan
+    assert b.author.name == "#B" and b.fields[-1].name == "unknown_kind"  # not a linked clan
     assert server.title == "Server logs" and len(server.fields) == len(SERVER_LOG_TYPES)
     assert {f.name: f.value for f in server.fields}["Account linked"] == "<#4>"
     [empty] = log_list_embeds([], [], [])
@@ -1344,15 +1529,14 @@ async def test_round_prep_posts_and_lineup_changes(cog, sent, db):
     assert prep.description.startswith("**Preparation day** · 3 vs 3")
     assert "Battle day starts" in prep.description
     assert prep.thumbnail.url == "https://opp"
-    fields = {f.name: f.value for f in prep.fields}
-    assert {"Our lineup", "Their lineup"} <= set(fields)
-    changes = next(v for k, v in fields.items() if k.startswith("Lineup changes from round 1"))
-    assert "Dan" in changes and "Cara" in changes
+    assert [f.name for f in prep.fields] == ["Our lineup", "Their lineup"]
+    changes = prep.description.split("\n\n**Lineup changes from round 1**\n")[1].split("\n")
+    assert changes == [f"▲ TH16 [Dan]({player_link('#D')})", f"▼ TH14 [Cara]({player_link('#C3')})"]
     lineup = posts["cwl_lineup_change"]
     assert lineup.title == "CWL round 2 lineup"
-    names = {f.name: f.value for f in lineup.fields}
-    assert "Dan" in next(v for k, v in names.items() if "Added" in k)
-    assert "Cara" in next(v for k, v in names.items() if "Removed" in k)
+    added, removed = lineup.description.split("\n\n")
+    assert added.startswith("▲ **Added**\n") and "Dan" in added
+    assert removed.startswith("▼ **Removed**\n") and "Cara" in removed
 
 
 async def test_failing_prep_post_does_not_skip_the_lineup_post(cog, sent, db, monkeypatch):
@@ -1395,7 +1579,7 @@ async def test_round_one_posts_prep_without_changes(cog, sent, db):
     await cog.on_clash_cwl_round_prepared(prepared_event(1, [A, B, C3]))
     posts = by_type(sent)
     assert set(posts) == {"war_state"}
-    assert not [f for f in posts["war_state"].fields if f.name.startswith("Lineup changes")]
+    assert "Lineup changes" not in posts["war_state"].description
 
 
 async def test_unstored_previous_round_posts_no_changes(cog, sent, db):
@@ -1403,7 +1587,7 @@ async def test_unstored_previous_round_posts_no_changes(cog, sent, db):
     await cog.on_clash_cwl_round_prepared(prepared_event(2, [A, B, D]))
     posts = by_type(sent)
     assert set(posts) == {"war_state"}
-    assert not [f for f in posts["war_state"].fields if f.name.startswith("Lineup changes")]
+    assert "Lineup changes" not in posts["war_state"].description
 
 
 async def test_previous_round_without_members_posts_no_changes(cog, sent, db):
@@ -1412,7 +1596,7 @@ async def test_previous_round_without_members_posts_no_changes(cog, sent, db):
     await cog.on_clash_cwl_round_prepared(prepared_event(2, [A, B, D]))
     posts = by_type(sent)
     assert set(posts) == {"war_state"}
-    assert not [f for f in posts["war_state"].fields if f.name.startswith("Lineup changes")]
+    assert "Lineup changes" not in posts["war_state"].description
 
 
 async def test_unchanged_lineup_posts_no_lineup_log(cog, sent, db):
@@ -1459,11 +1643,12 @@ async def test_lineup_changes_compare_with_the_round_before_in_the_same_cwl(cog,
     event = replace(event, war_tag="#N2", locks_at=datetime(2026, 12, 19, 8, tzinfo=UTC))
     await cog.on_clash_cwl_round_prepared(event)  # the second CWL's round 1 was never stored
     assert set(by_type(sent)) == {"war_state"}
+    await db.execute("DELETE FROM cwl_round_posts")  # as if it was the first look
     await store_cwl_round(db, 1, [A, B, D], day=17)
     await cog.on_clash_cwl_round_prepared(event)
-    names = {f.name: f.value for f in by_type(sent)["cwl_lineup_change"].fields}
-    assert "Cara" in next(v for k, v in names.items() if "Added" in k)
-    assert "Dan" in next(v for k, v in names.items() if "Removed" in k)
+    added, removed = by_type(sent)["cwl_lineup_change"].description.split("\n\n")
+    assert "Added" in added and "Cara" in added
+    assert "Removed" in removed and "Dan" in removed
 
 
 async def test_posts_only_to_their_own_targets(cog, sent, db):

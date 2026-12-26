@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -9,7 +10,10 @@ from typing import Any
 
 from clashhero.db.database import Database, Row
 from clashhero.repos import ranks
-from clashhero.services.battlelog import Battle, rule_trophies
+from clashhero.repos.capital import counted_since
+from clashhero.repos.stats import in_clan_at, members_now, seen_in_clan
+from clashhero.services.battlelog import LOG_BATTLES_PER_SIDE, Battle, Cursor, known_opponent, rule_trophies
+from clashhero.services.legend_days import begin
 from clashhero.utils.ranked import (
     LEGEND_ONE,
     LEGEND_ONE_LOWEST,
@@ -29,6 +33,7 @@ from clashhero.utils.seasons import (
     legend_day_id,
     ranked_week,
     season_by_id,
+    season_for_date,
 )
 
 BATTLES_PER_DAY = 8
@@ -63,6 +68,8 @@ class Hit:
     destruction: int | None = None
     army_share_code: str | None = None
     autofill: bool = False  # a defense the game filled in at the daily reset (no real battle)
+    battle_type: str | None = None  # legend | ranked | autofill; None when inferred from trophies
+    estimated: bool = False  # an auto defense whose cost isn't certain (see live_day_stats)
 
     @property
     def detailed(self) -> bool:
@@ -75,18 +82,22 @@ class Hit:
 
     @classmethod
     def from_row(cls, r: Any) -> Hit:
+        tag, name, town_hall = known_opponent(
+            _col(r, "opponent_tag"), _col(r, "opponent_name"), _col(r, "opponent_th")
+        )
         return cls(
             kind=r["kind"],
             trophies=r["trophies"],
             occurred_at=_col(r, "occurred_at"),
             event_id=_col(r, "id"),
-            opponent_tag=_col(r, "opponent_tag"),
-            opponent_name=_col(r, "opponent_name"),
-            opponent_th=_col(r, "opponent_th"),
+            opponent_tag=tag,
+            opponent_name=name,
+            opponent_th=town_hall,
             stars=_col(r, "stars"),
             destruction=_col(r, "destruction"),
             army_share_code=_col(r, "army_share_code"),
             autofill=_col(r, "battle_type") == "autofill",
+            battle_type=_col(r, "battle_type"),
         )
 
 
@@ -102,7 +113,14 @@ class DayStats:
     cap: int | None = BATTLES_PER_DAY  # daily attack/defense cap; None for tiers without one
     attack_hits: list[Hit] = field(default_factory=list)  # same battles as ``attacks``, with details
     defense_hits: list[Hit] = field(default_factory=list)
+    weekly: bool = False  # a day below Legend League I, where defenses gain trophies
     tracked: bool = True  # False for a day nobody recorded: that there are no battles means nothing
+    partial: bool = False  # read from a battle log that has lost some of the day's battles
+
+    @property
+    def fought(self) -> int:
+        """How many battles there were, without the auto defenses."""
+        return sum(not h.autofill for h in (*self.hits("attack"), *self.hits("defense")))
 
     def hits(self, kind: str) -> list[Hit]:
         """Battles of ``kind`` with whatever details are known (trophies only when built from
@@ -113,6 +131,10 @@ class DayStats:
         if len(hits) == len(values):
             return hits
         return [Hit(kind, v) for v in values]
+
+    @property
+    def battle_types(self) -> list[str | None]:
+        return [h.battle_type for h in (*self.attack_hits, *self.defense_hits)]
 
     @property
     def triples(self) -> int:
@@ -165,27 +187,30 @@ def live_day_stats(
     cap: int | None = BATTLES_PER_DAY,
     *,
     ended: bool = False,
+    lost: int | None = None,
+    certain: bool = True,
 ) -> DayStats:
     """A legend day read straight from a battle log, for a player ClashHero doesn't track: the
     ranked battles of ``day``, oldest first, with their trophies from the stars/destruction rule
-    (0 where the rule can't tell, e.g. a 0-star Legend I battle). Nothing is stored. With
+    (0 where the rule can't tell: a 0-star Legend I attack). Nothing is stored. With
     ``ended`` (the day is over) and a daily ``cap`` (Legend I), the defenses the game auto-filled
-    at the reset follow: the log doesn't list them."""
+    at the reset follow: the log doesn't list them. ``lost``: the trophies that went at the reset,
+    their exact cost if the count was ``certain``; without it they cost what the rule says."""
     battles = list(battles)
-    stats = DayStats(player_tag, cap=cap)
-    for b in sorted(
-        (b for b in battles if b.ranked and legend_day_id(b.occurred_at) == day), key=lambda b: b.timestamp
-    ):
+    stats = DayStats(player_tag, cap=cap, weekly=cap is None)
+    for b in sorted((b for b in battles if b.ranked and b.legend_day == day), key=lambda b: b.timestamp):
+        tag, name, town_hall = known_opponent(b.opponent_tag, b.opponent_name, b.opponent_th)
         hit = Hit(
             kind=b.kind,
             trophies=rule_trophies(b) or 0,
             occurred_at=b.occurred_at.isoformat(),
-            opponent_tag=b.opponent_tag or None,
-            opponent_name=b.opponent_name,
-            opponent_th=b.opponent_th,
+            opponent_tag=tag,
+            opponent_name=name,
+            opponent_th=town_hall,
             stars=b.stars,
             destruction=b.destruction,
             army_share_code=b.army_share_code,
+            battle_type=b.battle_type,
         )
         if hit.kind == "attack":
             stats.attacks.append(hit.trophies)
@@ -193,30 +218,44 @@ def live_day_stats(
         else:
             stats.defenses.append(hit.trophies)
             stats.defense_hits.append(hit)
-    if ended and cap and stats.attacks and len(stats.defenses) < cap:
-        _fill_defenses(stats, battles, day, cap)
+    if ended and cap and (stats.attacks or stats.defenses) and len(stats.defenses) < cap:
+        _fill_defenses(stats, battles, day, cap - len(stats.defenses), lost, certain)
     return stats
 
 
-def _fill_defenses(stats: DayStats, battles: Sequence[Battle], day: str, cap: int) -> None:
-    """Add the auto defenses the game filled at ``day``'s reset, each at what it charges: the
-    average of the day's and the day before's defenses (those the rule can score)."""
-    before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
-    scored = [
-        t
-        for b in battles
-        if b.ranked
-        and b.kind == "defense"
-        and legend_day_id(b.occurred_at) in (before, day)
-        and (t := rule_trophies(b)) is not None
-    ]
-    each = auto_defense_trophies(scored)
-    if each is None:
+def _fill_defenses(
+    stats: DayStats, battles: Sequence[Battle], day: str, missing: int, lost: int | None, certain: bool
+) -> None:
+    """Add the auto defenses the game filled at ``day``'s reset, each at its share of what they ``lost``
+    (nothing when the game charged none). When that isn't known or can't be right, each is estimated at
+    the rule's average of the day's and the day before's defenses, as many as the log still has."""
+    if lost == 0 and certain:
         return
+    known = lost is not None and -MAX_HIT * missing <= lost < 0 and lost % missing == 0
+    if known:
+        each = lost // missing
+    else:
+        before = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+        each = auto_defense_trophies(
+            [
+                rule_trophies(b) or 0  # a held defense counts, as 0
+                for b in battles
+                if b.battle_type == "legend" and b.kind == "defense" and b.legend_day in (before, day)
+            ]
+        )
+        if each is None:
+            return
     at = legend_day_bounds(datetime.fromisoformat(f"{day}T12:00:00+00:00"))[1] - timedelta(seconds=1)
-    for _ in range(cap - len(stats.defenses)):
-        stats.defenses.append(each)
-        stats.defense_hits.append(Hit("defense", each, occurred_at=at.isoformat(), autofill=True))
+    hit = Hit(
+        "defense",
+        each,
+        at.isoformat(),
+        autofill=True,
+        battle_type="autofill",
+        estimated=not (known and certain),
+    )
+    stats.defenses += [each] * missing
+    stats.defense_hits += [hit] * missing
 
 
 # ------------------------------------------------------------------ one-hour reminders
@@ -232,22 +271,40 @@ class ReminderWindow:
     weekly: bool  # tiers below Legend I count attacks per weekly tournament
 
 
-def reminder_window(now: datetime, league: str | None) -> ReminderWindow | None:
-    """The period a one-hour reminder is due for at ``now``, or None. Legend I attacks reset
-    daily (05:00 UTC), the tracked tiers below it weekly (Monday 05:00 UTC); the reminder is due
-    from an hour before the reset until 5 minutes before it."""
+def _reminder_period(now: datetime, league: str | None) -> ReminderWindow | None:
+    """The period at ``now`` that a league's players are reminded of, or None. Legend I attacks reset
+    daily (05:00 UTC), the tracked tiers below it weekly (Monday 05:00 UTC)."""
     if not is_tracked_ranked(league):
         return None
     if is_legend_one(league):
         start, end = legend_day_bounds(now)
-        window = ReminderWindow(start.date().isoformat(), end, weekly=False)
-    elif weekly_attack_cap(league):
+        return ReminderWindow(start.date().isoformat(), end, weekly=False)
+    if weekly_attack_cap(league):
         week = ranked_week(now)
-        window = ReminderWindow(week.id, week.end, weekly=True)
-    else:
+        return ReminderWindow(week.id, week.end, weekly=True)
+    return None
+
+
+def reminder_window(now: datetime, league: str | None) -> ReminderWindow | None:
+    """The period a one-hour reminder is due for at ``now``, or None: from an hour before the reset until
+    5 minutes before it."""
+    window = _reminder_period(now, league)
+    if window is None:
         return None
     left = window.ends_at - now
     return window if REMINDER_LEAD - REMINDER_GRACE < left <= REMINDER_LEAD else None
+
+
+def next_reminder(now: datetime, league: str | None, *, sent: bool = False) -> datetime | None:
+    """When the one-hour reminder comes next (``now`` while one is due, unless it was ``sent`` already), or
+    None in a league without one."""
+    window = _reminder_period(now, league)
+    if window is None:
+        return None
+    if not sent and reminder_window(now, league):
+        return now
+    at = window.ends_at - REMINDER_LEAD
+    return at if now < at else at + timedelta(days=7 if window.weekly else 1)
 
 
 @dataclass
@@ -256,6 +313,7 @@ class SeasonDay:
     start: int | None
     end: int | None
     stats: DayStats
+    about: int | None = None  # as of a WeekDay
 
 
 @dataclass
@@ -422,9 +480,13 @@ async def reminder_subscriptions(db: Database) -> list[Row]:
 
 
 async def reminder_sent(db: Database, sub_id: int, period: str) -> bool:
+    """Whether the player's reminder went out where this alert goes. In a channel it's one for all alerts."""
     return bool(
         await db.fetchval(
-            "SELECT 1 FROM legend_reminders_sent WHERE sub_id = ? AND period = ?", (sub_id, period)
+            "SELECT 1 FROM legend_subscriptions me JOIN legend_subscriptions s ON s.id = me.id "
+            "OR (s.player_tag = me.player_tag AND s.channel_id = me.channel_id AND s.channel_id != 0) "
+            "JOIN legend_reminders_sent r ON r.sub_id = s.id AND r.period = ? WHERE me.id = ?",
+            (period, sub_id),
         )
     )
 
@@ -454,7 +516,7 @@ async def list_subscriptions(
         params.append(guild_id)
     where = " OR ".join(conds) or "1"
     return await db.fetchall(
-        "SELECT s.*, p.name FROM legend_subscriptions s "
+        "SELECT s.*, p.name, p.league FROM legend_subscriptions s "
         f"LEFT JOIN players p ON p.player_tag = s.player_tag WHERE {where} ORDER BY s.id",
         params,
     )
@@ -538,24 +600,59 @@ async def player_league(db: Database, player_tag: str, legend_day: str | None = 
 
 @dataclass
 class WeekDay:
+    """A player's legend day: the trophies it began and ended with, None when nobody knows. ``about``: what
+    it ended with more or less, when that isn't certain."""
+
     day: str
     start: int | None
     end: int | None
     stats: DayStats
+    about: int | None = None
 
 
 async def week_days(db: Database, player_tag: str, week_start: datetime) -> list[WeekDay]:
     """The 7 legend days of the ranked week starting at ``week_start`` (Monday 05:00 UTC)."""
+    kind = await day_kind(db, player_tag, week_start.date().isoformat())
     out = []
     for i in range(7):
         day = (week_start + timedelta(days=i)).date().isoformat()
         start, end = await day_trophies(db, player_tag, day)
-        out.append(WeekDay(day, start, end, await day_stats(db, player_tag, day)))
+        out.append(WeekDay(day, start, end, await day_stats(db, player_tag, day, kind)))
     return out
 
 
+async def stored_after(db: Database, player_tag: str, week: Window) -> bool:
+    """Whether the last battles of a ranked ``week`` were only stored by a read after it, with the count of
+    that moment: it stored the first ones of a later week right behind them."""
+    after = week.end.date().isoformat()
+    return bool(
+        await db.fetchval(
+            "SELECT 1 FROM legend_events a JOIN legend_events b ON b.id = a.id + 1 "
+            "AND b.player_tag = a.player_tag AND b.trophies_after = a.trophies_after "
+            "WHERE a.player_tag = ? AND a.legend_day >= ? AND a.legend_day < ? AND b.legend_day >= ?",
+            (player_tag, week.id, after, after),
+        )
+    )
+
+
+async def log_was_full(db: Database, player_tag: str, week: Window) -> bool:
+    """Whether the read after a ranked ``week`` that stored the last battles of it can have found only a part:
+    the battle log keeps the last 16 attacks and as many defenses, and one side was full of battles since that
+    week began. They were stored in a row, with the count of that moment."""
+    return bool(
+        await db.fetchval(
+            "WITH stored AS (SELECT id, kind, legend_day, trophies_after AS count, "
+            "id - ROW_NUMBER() OVER (ORDER BY id) AS read FROM legend_events "
+            "WHERE player_tag = ? AND legend_day >= ?) SELECT 1 FROM stored WHERE (read, count) = "
+            "(SELECT read, count FROM stored WHERE legend_day < ? ORDER BY id DESC LIMIT 1) "
+            "GROUP BY kind HAVING COUNT(*) >= ?",
+            (player_tag, week.id, week.end.date().isoformat(), LOG_BATTLES_PER_SIDE),
+        )
+    )
+
+
 async def first_legend_days(db: Database, legend_day: str, tags: Sequence[str]) -> set[str]:
-    """Players whose first Legend I day after promotion is ``legend_day`` (7 hits, not 8)."""
+    """Players whose first Legend I day after promotion is ``legend_day``."""
     if not tags:
         return set()
     rows = await db.fetchall(
@@ -566,17 +663,82 @@ async def first_legend_days(db: Database, legend_day: str, tags: Sequence[str]) 
     return {r["player_tag"] for r in rows}
 
 
+async def short_days(db: Database, legend_day: str, tags: Sequence[str]) -> set[str]:
+    """Players who get 7 attacks and defenses on ``legend_day``, not 8: their first Legend I day, unless
+    they have 8 of either (the game doesn't always shorten it)."""
+    first = await first_legend_days(db, legend_day, tags)
+    days = aggregate_day(await day_events(db, legend_day, sorted(first)))
+    full = {t for t, d in days.items() if max(len(d.attacks), len(d.defenses)) >= BATTLES_PER_DAY}
+    return first - full
+
+
+def league_then(types: Sequence[str | None], league: str | None) -> tuple[bool, str | None]:
+    """(weekly, league) of a player who is in ``league`` now, when they fought battles of these types:
+    whether that was a weekly tournament (any league below Legend League I) or Legend League I, and
+    which league, as far as it's known: only the one they're in now is stored. A week has battles of
+    one type (should it ever have both, most of them decide); without any that say (one inferred from
+    a trophy change has no type) it's the league now."""
+    told = [t for t in types if t]
+    now = league is not None and not is_legend_one(league)
+    weekly = told.count("ranked") * 2 > len(told) if told else now
+    if not told or (league is not None and weekly == now):
+        return now, league
+    return weekly, None if weekly else LEGEND_ONE
+
+
+async def day_kind(
+    db: Database, player_tag: str, legend_day: str, league: str | None = None
+) -> tuple[bool, str | None]:
+    """(weekly, league) of a player's legend day, see :func:`league_then`. The battles of its week say
+    it, as leagues change at the Monday reset, or else a nightly ranking of that week, as only Legend
+    League I is ranked; a week without either goes with the nearest battle, or with the league they're in
+    now when none came after it (``league``, if it was read since the stored one)."""
+
+    async def types(first: str, last: str) -> list[str]:
+        rows = await db.fetchall(
+            "SELECT battle_type FROM legend_events WHERE player_tag = ? AND legend_day BETWEEN ? AND ? "
+            "AND battle_type IS NOT NULL",
+            (player_tag, first, last),
+        )
+        return [r["battle_type"] for r in rows]
+
+    week = ranked_week(datetime.fromisoformat(f"{legend_day}T12:00:00+00:00"))
+    first, last = week.id, (week.end - timedelta(days=1)).date().isoformat()
+    told = await types(first, last)
+    if not told and await db.fetchval(
+        "SELECT 1 FROM legend_day_full_ranks WHERE player_tag = ? AND legend_day BETWEEN ? AND ?",
+        (player_tag, first, last),
+    ):
+        return False, LEGEND_ONE
+    if not told:
+        battles = "FROM legend_events WHERE player_tag = ? AND battle_type IS NOT NULL AND legend_day"
+        before = await db.fetchval(f"SELECT MAX(legend_day) {battles} < ?", (player_tag, first))
+        after = await db.fetchval(f"SELECT MIN(legend_day) {battles} > ?", (player_tag, last))
+        if after is not None:
+            middle = date.fromisoformat(first) + timedelta(days=3)  # the same for every day of the week
+            near = min((d for d in (after, before) if d), key=lambda d: abs(date.fromisoformat(d) - middle))
+            told = await types(near, near)
+    return league_then(told, league or await player_league(db, player_tag, legend_day))
+
+
 async def day_stats(
-    db: Database, player_tag: str, legend_day: str, *, up_to: tuple[datetime, int] | None = None
+    db: Database,
+    player_tag: str,
+    legend_day: str,
+    kind: tuple[bool, str | None] | None = None,
+    *,
+    up_to: tuple[datetime, int] | None = None,
 ) -> DayStats:
-    """The player's battles of a legend day. ``up_to``: only those up to that one (when it was, and its
-    row id), for a post about it: one read of a player can bring several."""
+    """A player's recorded battles of a legend day. ``kind``: its :func:`day_kind`, when that's known.
+    ``up_to``: only those up to that one (when it was, and its row id), for a post about it: one read of
+    a player can bring several."""
     rows = await day_events(db, legend_day, [player_tag])
     if up_to is not None:
         rows = [r for r in rows if (datetime.fromisoformat(r["occurred_at"]), r["id"]) <= up_to]
     stats = aggregate_day(rows).get(player_tag, DayStats(player_tag))
-    first = player_tag in await first_legend_days(db, legend_day, [player_tag])
-    stats.cap = daily_attack_cap(await player_league(db, player_tag, legend_day), first_day=first)
+    short = player_tag in await short_days(db, legend_day, [player_tag])
+    stats.weekly, league = kind or await day_kind(db, player_tag, legend_day)
+    stats.cap = daily_attack_cap(league, first_day=short)
     stats.tracked = await has_day_data(db, player_tag, legend_day)
     return stats
 
@@ -620,32 +782,91 @@ async def day_trophies(db: Database, player_tag: str, legend_day: str) -> tuple[
     return start, end
 
 
-async def has_day_data(db: Database, player_tag: str, legend_day: str) -> bool:
+async def has_day_data(db: Database, player_tag: str, legend_day: str, last_day: str | None = None) -> bool:
     """Whether ClashHero recorded anything for the player on that legend day (a day row or a
-    battle), i.e. whether its stored data can draw the day."""
+    battle), or on any from it to ``last_day``, i.e. whether its stored data can draw it."""
+    days = "WHERE player_tag = ?1 AND legend_day BETWEEN ?2 AND ?3"
     return bool(
         await db.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM legend_days WHERE player_tag = ?1 AND legend_day = ?2) "
-            "OR EXISTS (SELECT 1 FROM legend_events WHERE player_tag = ?1 AND legend_day = ?2)",
-            (player_tag, legend_day),
+            f"SELECT EXISTS (SELECT 1 FROM legend_days {days}) "
+            f"OR EXISTS (SELECT 1 FROM legend_events {days})",
+            (player_tag, legend_day, last_day or legend_day),
         )
     )
 
 
 async def days_cut_short(db: Database, player_tag: str, first: str, before: str) -> set[str]:
     """The Legend I days from ``first`` to the one ``before`` (at most today, which isn't over) that
-    ClashHero followed the player for only part of: nothing is recorded of the next day, and the end
-    (from the nightly ranking) isn't where the recorded battles lead. (In the leagues below, a day's
-    trophies are the week's count.)"""
+    ClashHero followed the player for only part of: nothing is recorded of the next day, or only since they
+    came back, and the end (from the nightly ranking) isn't where the recorded battles lead. (In the leagues
+    below, a day's trophies are the week's count.)"""
     rows = await db.fetchall(
-        "SELECT d.legend_day FROM legend_days d WHERE d.player_tag = ?1 AND d.legend_day >= ?2 "
+        "SELECT d.legend_day, n.legend_day AS next FROM legend_days d LEFT JOIN legend_days n "
+        "ON n.player_tag = d.player_tag AND n.legend_day = date(d.legend_day, '+1 day') "
+        "WHERE d.player_tag = ?1 AND d.legend_day >= ?2 "
         "AND d.legend_day < ?3 AND d.end_trophies >= ?4 AND d.end_trophies != d.start_trophies + "
         "(SELECT COALESCE(SUM(e.trophies), 0) FROM legend_events e WHERE e.player_tag = ?1 "
-        "AND e.legend_day = d.legend_day) AND NOT EXISTS (SELECT 1 FROM legend_days n "
-        "WHERE n.player_tag = ?1 AND n.legend_day = date(d.legend_day, '+1 day'))",
+        "AND e.legend_day = d.legend_day)",
         (player_tag, first, before, LEGEND_ONE_LOWEST),
     )
-    return {r["legend_day"] for r in rows}
+    away = await days_away(db, player_tag, before) if any(r["next"] for r in rows) else ()
+    return {r["legend_day"] for r in rows if r["next"] is None or r["legend_day"] in away}
+
+
+async def days_away(db: Database, player_tag: str, today: str) -> frozenset[str]:
+    """The legend days that ended while ClashHero didn't follow a player any more, from the one it last read
+    them on until it did again (or ``today``): it can have missed battles of theirs. Whoever it follows has
+    every day recorded."""
+    rows = await db.fetchall(
+        "SELECT legend_day, MAX(start_trophies) AS start, MAX(end_trophies) AS end FROM "
+        "(SELECT legend_day, start_trophies, end_trophies FROM legend_days WHERE player_tag = ?1 "
+        "UNION ALL SELECT legend_day, NULL, NULL FROM legend_events WHERE player_tag = ?1) "
+        "GROUP BY legend_day ORDER BY legend_day",
+        (player_tag,),
+    )
+    if not rows:
+        return frozenset()
+    days = [(r["legend_day"], r["start"], r["end"]) for r in rows]
+    still_away = days[-1][0] < today
+    if still_away:
+        days.append((today, None, None))
+    # The times their battle log was looked through anew, each with the first day that it still had all of.
+    cursor = Cursor.from_json(await db.load_snapshot(f"battles:{player_tag}"))
+    since = await db.fetchval("SELECT MIN(first_seen) FROM player_names WHERE player_tag = ?", (player_tag,))
+    looks = [
+        (first, legend_day_id(datetime.fromisoformat(at)))
+        for first, at in ((days[0][0], since), (cursor.first_day, cursor.first_look))
+        if first and at
+    ]
+    away: set[str] = set()
+    for (day, _, end), (following, start, _) in itertools.pairwise(days):
+        last = date.fromisoformat(day)
+        gap, sunday = (date.fromisoformat(following) - last).days, last.weekday() == 6
+        unread = still_away and following == today
+        if gap == 1 and following != cursor.first_day and not unread:
+            continue
+        if gap > 1 and any(first <= day and following <= at for first, at in looks):
+            continue  # days without a battle, which aren't stored from the log
+        if gap == 1:  # the log had lost battles by then, but maybe none of theirs
+            told = not (sunday or unread) and start != end
+        else:  # leagues below Dragon League 28 aren't recorded: for a week or more, from a Monday on
+            told = not (sunday and (gap > 7 or unread))
+        if told or await _left_on(db, player_tag, day):
+            away |= {(last + timedelta(days=i)).isoformat() for i in range(gap)}
+    return frozenset(away)
+
+
+async def _left_on(db: Database, player_tag: str, legend_day: str) -> bool:
+    """Whether a player left a linked clan on that legend day, and was in none when it ended."""
+    start, end = legend_day_bounds(datetime.fromisoformat(f"{legend_day}T12:00:00+00:00"))
+    moves = await db.fetchall(  # the last one by clan
+        "SELECT kind, occurred_at, MAX(id) FROM clan_membership_events "
+        "WHERE player_tag = ? AND occurred_at < ? GROUP BY clan_tag",
+        (player_tag, end.isoformat()),
+    )
+    return all(m["kind"] == "leave" for m in moves) and any(
+        m["occurred_at"] >= start.isoformat() for m in moves
+    )
 
 
 async def season_summary(db: Database, player_tag: str, season_id: str) -> SeasonSummary:
@@ -656,7 +877,14 @@ async def season_summary(db: Database, player_tag: str, season_id: str) -> Seaso
         "SELECT * FROM legend_events WHERE player_tag = ? AND season_id = ? ORDER BY occurred_at, id",
         (player_tag, season_id),
     )
-    return build_season(days, events)
+    summary = build_season(days, events)
+    kinds: dict[str, bool] = {}  # by ranked week
+    for d in summary.days:
+        week = ranked_week(datetime.fromisoformat(f"{d.day}T12:00:00+00:00")).id
+        if week not in kinds:
+            kinds[week], _ = await day_kind(db, player_tag, d.day)
+        d.stats.weekly = kinds[week]
+    return summary
 
 
 async def player_seasons(db: Database, player_tag: str) -> list[dict[str, Any]]:
@@ -717,20 +945,28 @@ async def day_ends(db: Database, legend_day: str, tags: Sequence[str]) -> dict[s
 async def board_entries(db: Database, tags: Sequence[str], legend_day: str) -> list[BoardEntry]:
     """BoardEntry for each tag we have player data for, sorted for display. The trophies of a day
     that's over are the ones it ended with (the current ones are after its reset, but all there is for
-    a player without that day stored). In an earlier week than this one no league is known."""
+    a player without that day stored). So are those of a Monday: the current ones can be from before its
+    reset, as they are until a player is read again. In an earlier week than this one no league is known."""
     if not tags:
         return []
-    ends = await day_ends(db, legend_day, tags) if legend_day != legend_day_id() else {}
+    today = legend_day == legend_day_id()
+    monday = today and legend_day == ranked_week().id
+    ends = await day_ends(db, legend_day, tags) if monday or not today else {}
     q = ",".join("?" * len(tags))
     players = await db.fetchall(
         f"SELECT player_tag, name, town_hall, trophies, league FROM players WHERE player_tag IN ({q})",
         list(tags),
     )
     stats = aggregate_day(await day_events(db, legend_day, list(tags)))
-    first = await first_legend_days(db, legend_day, list(tags))
+    first = await short_days(db, legend_day, list(tags))
     for p in players:
-        cap = daily_attack_cap(p["league"], first_day=p["player_tag"] in first)
-        stats.setdefault(p["player_tag"], DayStats(p["player_tag"])).cap = cap
+        s = stats.setdefault(p["player_tag"], DayStats(p["player_tag"]))
+        s.weekly, league = league_then(s.battle_types, p["league"])
+        s.cap = daily_attack_cap(league, first_day=p["player_tag"] in first)
+        if monday and is_tracked_ranked(p["league"]):  # not read since the reset, else the day is stored
+            ends.setdefault(
+                p["player_tag"], begin(legend_day, p["trophies"] or 0, is_legend_one(p["league"]))
+            )
     return sort_board(
         BoardEntry(
             p["player_tag"],
@@ -756,13 +992,18 @@ async def legend_members(db: Database, clan_tags: Sequence[str]) -> list[str]:
 
 
 async def seasons_of_clans(db: Database, clan_tags: Sequence[str]) -> list[str]:
-    """The seasons with a stored day of anyone in the clans now, newest first."""
-    rows = await db.fetchall(
-        "SELECT DISTINCT d.season_id FROM players p JOIN legend_days d ON d.player_tag = p.player_tag "
-        f"WHERE p.clan_tag IN ({','.join('?' * len(clan_tags))}) ORDER BY d.season_id DESC",
-        tuple(clan_tags),
-    )
-    return [r["season_id"] for r in rows]
+    """The seasons with a stored day of anyone in the clans now, or with one of them in the game's final
+    ranking, newest first."""
+    members = f"(SELECT player_tag FROM players WHERE clan_tag IN ({','.join('?' * len(clan_tags))}))"
+    days, finals = [
+        await db.fetchall(
+            f"SELECT DISTINCT season_id FROM {table} WHERE player_tag IN {members}", tuple(clan_tags)
+        )
+        for table in ("legend_days", "season_finishes")
+    ]
+    # A ranking is named after the start of its season's last week (see ranks.final_ranking_id).
+    ranked = (season_for_date(r["season_id"].removeprefix("v2-")) for r in finals)
+    return sorted({r["season_id"] for r in days} | {s.id for s in ranked if s}, reverse=True)
 
 
 @dataclass(frozen=True)
@@ -770,39 +1011,94 @@ class Standing:
     """How a player finished a season in Legend I."""
 
     name: str
-    town_hall: int | None
     final: int | None  # None: not recorded to the end
     peak: int | None  # the most at the end of a day; None without stored days
     days: int  # how many are stored
+    gone: bool = False  # in none of the clans now
+
+
+async def clans_followed_then(db: Database, clan_tags: Sequence[str], season: Window) -> list[str]:
+    """Those of the clans whose joins and leaves ClashHero saw already when the season ended."""
+    last_day = season.end - timedelta(days=1)
+    since = {clan: await counted_since(db, clan, last_day) for clan in clan_tags}
+    return [clan for clan, at in since.items() if at is not None and at < season.end]
+
+
+async def _there_on_the_last_day(db: Database, clan_tags: Sequence[str], season: Window) -> set[str]:
+    """Who was in one of the clans at some time on the season's last day: players visit other clans for an
+    hour or a night, often over the reset. Only those with that day stored: the joins and leaves are kept
+    as long as the days, and without the first of them the others tell wrong things."""
+    start = season.end - timedelta(days=1)
+    found: set[str] = set()
+    for clan in await clans_followed_then(db, clan_tags, season):
+        rows = await db.fetchall(
+            "SELECT p.player_tag FROM players p JOIN legend_days d ON d.player_tag = p.player_tag "
+            f"WHERE p.player_tag IN ({seen_in_clan('?1', '?3')}) AND d.legend_day = ?2 "
+            f"AND ({in_clan_at('?1', '?3')} OR EXISTS (SELECT 1 FROM "
+            "clan_membership_events e WHERE e.player_tag = p.player_tag AND e.clan_tag = ?1 "
+            "AND e.kind = 'join' AND e.occurred_at > ?3 AND e.occurred_at < ?4))",
+            (clan, legend_day_id(start), start.isoformat(), season.end.isoformat()),
+        )
+        found.update(r["player_tag"] for r in rows)
+    return found
 
 
 async def final_standings(db: Database, clan_tags: Sequence[str], season: Window) -> list[Standing]:
-    """Those in the clans now who finished ``season`` in Legend I, best first. The trophies are the
-    ones in the game's final ranking; until that's stored, those at the end of the season's last day,
-    and players whose days stop earlier come last, without any."""
+    """Those in the clans now, or on the last day of ``season``, who finished it in Legend I, best first.
+    The trophies are the ones in the game's final ranking; until that's stored, those at the end of the
+    season's last day. Players whose days stop earlier come last, without any, and so does whoever is gone
+    and wasn't read since the reset: it fills in the last defenses, so what's recorded is too much."""
     official = await ranks.final_ranking_id(db, season)
     last_day = legend_day_id(season.end - timedelta(seconds=1))
+    here = await members_now(db, clan_tags)
+    players = sorted(here.keys() | await _there_on_the_last_day(db, clan_tags, season))
     rows = await db.fetchall(
-        "SELECT p.name, p.town_hall, f.rank, f.trophies, COUNT(d.legend_day) AS days, "
-        "MAX(d.end_trophies) AS peak, MAX(d.legend_day) AS last_day, "
+        "SELECT p.player_tag, p.name, f.rank, f.trophies, COUNT(d.legend_day) AS days, "
+        "MAX(CASE WHEN d.legend_day < ?3 THEN d.end_trophies END) AS peak, MAX(d.legend_day) AS last_day, "
         "(SELECT end_trophies FROM legend_days x WHERE x.player_tag = p.player_tag "
-        " AND x.season_id = ?1 ORDER BY legend_day DESC LIMIT 1) AS last_end "
+        " AND x.season_id = ?1 ORDER BY legend_day DESC LIMIT 1) AS last_end, "
+        "EXISTS (SELECT 1 FROM legend_days x WHERE x.player_tag = p.player_tag "
+        " AND x.legend_day = ?4) AS read_since "
         "FROM players p LEFT JOIN legend_days d ON d.player_tag = p.player_tag AND d.season_id = ?1 "
         "LEFT JOIN season_finishes f ON f.player_tag = p.player_tag AND f.season_id = ?2 "
-        f"WHERE p.clan_tag IN ({','.join('?' * len(clan_tags))}) GROUP BY p.player_tag",
-        (season.id, official, *clan_tags),
+        f"WHERE p.player_tag IN ({','.join('?' * len(players))}) GROUP BY p.player_tag",
+        (season.id, official, last_day, legend_day_id(season.end), *players),
     )
     finished = []
     for r in rows:
-        final = r["trophies"]
+        final, gone = r["trophies"], r["player_tag"] not in here
         if final is None:
             if official or (r["last_end"] or 0) < LEGEND_ONE_LOWEST:
                 continue  # in another league at the end
-            final = r["last_end"] if r["last_day"] == last_day else None
-        peak = max(r["peak"], final or 0) if r["peak"] else None
+            to_the_end = r["last_day"] == last_day and (r["read_since"] or not gone)
+            final = r["last_end"] if to_the_end else None
+        peak = max(r["peak"] or 0, final or 0) or None if r["days"] else None
         place = (-(final or 0), r["rank"] or 0, r["name"].casefold())  # equal trophies: the game's order
-        finished.append((place, Standing(r["name"], r["town_hall"], final, peak, r["days"])))
+        finished.append((place, Standing(r["name"], final, peak, r["days"], gone)))
     return [standing for _, standing in sorted(finished, key=lambda f: f[0])]
+
+
+async def final_trophies(db: Database, clan_tags: Sequence[str], season: Window) -> list[Row]:
+    """The trophies of everybody who was in one of the clans (of :func:`clans_followed_then`) when ``season``
+    ended (``clan_tag``), best first, in every league whose days are stored: those in the game's final
+    ranking, for who isn't in it and until it's stored those at the end of the last day. Nobody without that
+    day: the ranking has only the players in Legend League I, and with it alone a clan would seem to have no
+    others."""
+    trophies = "COALESCE(f.trophies, d.end_trophies)"
+    last_day = legend_day_id(season.end - timedelta(seconds=1))
+    rows = await db.fetchall(
+        f"SELECT c.clan_tag, p.player_tag, p.name, p.town_hall, NULL AS league, {trophies} AS trophies "
+        f"FROM clans c JOIN players p ON p.player_tag IN ({seen_in_clan('c.clan_tag', '?3')}) "
+        # CROSS keeps SQLite from starting with everybody who has that day.
+        "CROSS JOIN legend_days d ON d.player_tag = p.player_tag AND d.legend_day = ?1 "
+        "LEFT JOIN season_finishes f ON f.player_tag = p.player_tag AND f.season_id = ?2 "
+        f"WHERE c.clan_tag IN ({','.join('?' * len(clan_tags))}) AND {in_clan_at('c.clan_tag', '?3')} "
+        f"AND {trophies} IS NOT NULL ORDER BY {trophies} DESC, f.rank, p.name COLLATE NOCASE",
+        (last_day, await ranks.final_ranking_id(db, season), season.end.isoformat(), *clan_tags),
+    )
+    # Clans are read one after the other: who moves at the reset can be seen in the new one before the bot
+    # sees them leave the old one.
+    return list({r["player_tag"]: r for r in rows}.values())
 
 
 async def top_today(
@@ -810,17 +1106,20 @@ async def top_today(
 ) -> list[Row]:
     """Best offense (most gained) or best defense (least lost) today among tracked players in Legend
     League I, or (``weekly``) in the leagues below: there all of a week's attacks can be played in one
-    day, and a defense earns trophies. The type of a battle worked out from the trophies isn't known,
-    so what the day started with says it."""
+    day, and a defense earns trophies. Those players only compare within their league, so the best of
+    every league come first, then the second of every league, and so on. The type of a battle worked out
+    from the trophies isn't known, so what the day started with says it."""
     kind = "attack" if mode == "offense" else "defense"
     # Offense: most gained. Defense totals are <= 0 in Legend League I, so "least lost" is also DESC.
+    best = "SUM(e.trophies) DESC, COUNT(*) DESC"
+    place = f"ROW_NUMBER() OVER (PARTITION BY p.league ORDER BY {best}), " if weekly else ""
     return await db.fetchall(
-        "SELECT e.player_tag, p.name, p.trophies, SUM(e.trophies) AS total, COUNT(*) AS battles "
+        "SELECT e.player_tag, p.name, p.league, p.trophies, SUM(e.trophies) AS total, COUNT(*) AS battles "
         "FROM legend_events e LEFT JOIN players p ON p.player_tag = e.player_tag "
         "LEFT JOIN legend_days d ON d.player_tag = e.player_tag AND d.legend_day = e.legend_day "
         "WHERE e.legend_day = ? AND e.kind = ? "
         "AND COALESCE(e.battle_type = 'ranked', d.start_trophies < ?, 0) = ? "
-        "GROUP BY e.player_tag HAVING COUNT(*) >= ? ORDER BY total DESC, battles DESC LIMIT ?",
+        f"GROUP BY e.player_tag HAVING COUNT(*) >= ? ORDER BY {place}{best} LIMIT ?",
         (legend_day, kind, LEGEND_ONE_LOWEST, weekly, min_battles, limit),
     )
 
@@ -857,8 +1156,9 @@ async def unmark_daily_posted(db: Database, clan_tag: str, legend_day: str) -> N
 
 
 async def clan_day_rows(db: Database, clan_tag: str, legend_day: str) -> list[dict]:
-    """Per-member day summary for a clan: start/end trophies, offense, defense, net.
-    Members are players currently in the clan with a legend_days row for that day."""
+    """Per-member day summary for a clan: start/end trophies, offense, defense, net, and whether the
+    day was a weekly tournament's. Members are players currently in the clan with a legend_days row
+    for that day."""
     rows = await db.fetchall(
         "SELECT p.player_tag, p.name, p.league, d.start_trophies, d.end_trophies FROM players p "
         "JOIN legend_days d ON d.player_tag = p.player_tag AND d.legend_day = ? "
@@ -882,7 +1182,7 @@ async def clan_day_rows(db: Database, clan_tag: str, legend_day: str) -> list[di
                 net=s.net,
                 attacks=len(s.attacks),
                 defenses=len(s.defenses),
-                triples=s.triples if has_details(s.hits("attack")) else None,
+                weekly=(await day_kind(db, r["player_tag"], legend_day, r["league"]))[0],
             )
         )
     out.sort(key=lambda x: trophy_order(x["league"], x["end"]))

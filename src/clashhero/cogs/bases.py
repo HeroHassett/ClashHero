@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import io
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from functools import partial
+from itertools import groupby
 from pathlib import PurePath
 from typing import Any
 
@@ -14,21 +15,44 @@ import discord
 from discord import app_commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, check_can_post, send_embeds
-from clashhero.cogs._base_views import CC_TROOPS_MAX, LINK_MAX, LibraryPanel, PostPicker
-from clashhero.cogs._log_embeds import player_ref, star_icon
-from clashhero.cogs._roster_views import PostButton
-from clashhero.cogs._war_embeds import cwl_season_label
+from clashhero.cogs._base import BaseCog, check_can_post, send_answer, send_embeds
+from clashhero.cogs._base_views import (
+    CC_TROOPS_MAX,
+    LINK_MAX,
+    LIST_NAME_WIDTH,
+    BaseCardView,
+    ConfirmDelete,
+    LibraryPanel,
+    PostNewBase,
+    PostPicker,
+    UsageRoundSelect,
+    delete_question,
+    short_names,
+)
+from clashhero.cogs._log_embeds import player_ref, war_stars
+from clashhero.cogs._roster_views import clip_items
+from clashhero.cogs._war_embeds import cwl_season_label, plural
+from clashhero.cogs.autoroles import NOTHING_GIVEN
 from clashhero.cogs.cwl import _season, cwl_season_autocomplete, season_title
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.db.database import Database
 from clashhero.repos import bases as repo
 from clashhero.services.emojis import EMOJIS
+from clashhero.services.outbox import FAILURES
 from clashhero.utils.checks import manager
-from clashhero.utils.fmt import MISSING, guild_color, player_link, ts, typed_text
+from clashhero.utils.fmt import chunk_lines, guild_color, shown_name, ts, typed_text
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, player_autocomplete, resolve_clan
 from clashhero.utils.seasons import cwl_season_id
-from clashhero.utils.style import ICONS, SEP, chip, chip_width, list_embeds, ok_embed
+from clashhero.utils.style import (
+    ICONS,
+    LIST_CHUNK,
+    MAX_MESSAGE_CHARS,
+    SEP,
+    chip,
+    chip_width,
+    list_embeds,
+    ok_embed,
+)
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # what any server may upload
 IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
@@ -54,7 +78,11 @@ async def read_image(image: discord.Attachment) -> tuple[str, bytes]:
         raise ResolveError("The image should be a PNG, JPEG, WebP or GIF screenshot.")
     if image.size > MAX_IMAGE_BYTES:
         raise ResolveError("That image is too big (10 MB at most).")
-    return f"base{ext}", await image.read()
+    try:
+        data = await image.read()
+    except FAILURES as e:
+        raise ResolveError("I couldn't get the screenshot from Discord. Please choose it again.") from e
+    return f"base{ext}", data
 
 
 async def save_image(db: Database, base_id: int, filename: str, data: bytes) -> None:
@@ -78,6 +106,7 @@ def image_file(image: tuple[str, bytes] | None) -> discord.File | None:
 TYPE_CHOICES = [
     app_commands.Choice(name=t.upper() if t == "cwl" else t.title(), value=t) for t in repo.BASE_TYPES
 ]
+BASE_OPTION = "Which base"
 VOTE_EMOJIS = ("👍", "❤️", "🔥", "👎")
 
 
@@ -127,37 +156,113 @@ def th_cell(level: int, width: int | None = None) -> str:
     return EMOJIS.town_hall(level) or chip(f"TH{level}", width)
 
 
-def base_list_line(r, th_width: int | None = None) -> str:
-    """One /bases list row: ``<th16> **Ring** · ⚔️ War · used **2×** · [Copy base](link)``."""
-    uses = r["uses"]
-    parts = [
-        f"{th_cell(r['town_hall'], th_width)} **{_name(r['name'])}**",
-        type_label(r["type"]),
-        f"used **{uses}×**" if uses else "unused",
-    ]
-    if repo.is_copy_link(r["link"]):
-        parts.append(f"[Copy base]({r['link']})")
+def base_link(base, name: str) -> str:
+    """The base's ``name``, as a line calls it, which opens it in the game when it has a copy link."""
+    name = escape_markdown(shown_name(name))
+    if not repo.is_copy_link(base["link"]):
+        return name
+    return f"[{name.replace('[', '(').replace(']', ')')}]({base['link']})"  # a lone [ would break the link
+
+
+def base_list_line(r) -> str:
+    """One /bases list row: the base's name, which opens it in the game, and what isn't as usual:
+    ``Ring · ⚔️ War · used **2×**``."""
+    parts = [base_link(r, r["name"])]
+    if r["type"] != "cwl":
+        parts.append(type_label(r["type"]))
+    if r["uses"] > 1:
+        parts.append(f"used **{r['uses']}×**")
     return SEP.join(parts)
 
 
-def usage_line(r, th_width: int | None = None) -> str:
-    """One /bases usage row: round, base, who used it (linked to their profile) and when."""
-    rnd = chip(f"R{r['war_round']}" if r["war_round"] else MISSING, 2)
-    tag = r["player_tag"]
-    if not tag:
-        who = MISSING
-    elif r["player_name"]:
-        who = player_ref(r["player_name"], tag)
-    else:
-        who = f"[{tag}]({player_link(tag)})"
-    head = f"{rnd} {th_cell(r['town_hall'], th_width)} **{_name(r['base_name'])}**"
-    parts = [head, who, ts(r["used_at"], "d")]
-    conceded = _get(r, "stars_conceded")
-    if conceded is not None:
-        parts.append(f"{star_icon()} **{conceded}** conceded")
-    elif _get(r, "war_ended") and tag:
+def base_list_blocks(rows: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The /bases list rows (in the order of ``list_bases_with_usage``) below a heading for each Town
+    Hall's unused and used bases. A block fits an embed; more bases than that go on below their heading
+    in the next one."""
+    blocks = []
+    for (th, used), group in groupby(rows, key=lambda r: (r["town_hall"], r["uses"] > 0)):
+        lines = [base_list_line(r) for r in group]
+        what = f"{len(lines)} {'used' if used else 'not used yet'}"
+        heading = f"{EMOJIS.town_hall(th) or ''} **Town Hall {th}{SEP}{what}**".strip()
+        blocks += [f"{heading}\n{text}" for text in chunk_lines(lines, LIST_CHUNK - len(heading) - 2)]
+    return blocks
+
+
+def usage_line(r, name: str, th_width: int | None = None, *, linked: bool = True) -> str:
+    """One /bases usage row: ``<th16> ★★☆ Ring · Alice``, the stars against the base (``name``: what the
+    list calls it) and who had it, linked to their profile."""
+    stars, tag = r["stars_conceded"], r["player_tag"]
+    head = [th_cell(r["town_hall"], th_width), *([war_stars(stars)] if stars is not None else [])]
+    parts = [" ".join((*head, _name(name)))]
+    if tag:
+        parts.append(player_ref(r["player_name"], tag, linked))
+    if not r["war_round"]:
+        parts.append(ts(r["used_at"], "d"))  # a round's date is above its rows
+    elif stars is None and r["war_ended"] and tag:
         parts.append("not attacked")
     return SEP.join(parts)
+
+
+def _usage_title(who: str | None, season: str) -> str:
+    return SEP.join(("Base usage", *([who] if who else []), f"CWL {cwl_season_label(season)}"))
+
+
+async def usage_page(
+    bot,
+    guild_id: int,
+    clan_tag: str | None,
+    season: str,
+    rows: Sequence[Mapping[str, Any]],
+    round_no: int | None = None,
+    *,
+    note: str | None = None,
+) -> tuple[list[discord.Embed], discord.ui.View]:
+    """The bases a clan used in one round of a CWL (0: those marked without a round; the newest one
+    unless ``round_no`` has any), and a menu of its rounds. ``rows``: all of the clan's that season, as
+    ``usage_report`` has them; no ``clan_tag``: those marked without a clan. ``note`` stands above."""
+    color, view = await guild_color(bot, guild_id), discord.ui.View(timeout=None)
+    title = _usage_title(_name(await clan_label(bot.db, clan_tag)) if clan_tag else "No clan", season)
+    if not rows:
+        return [discord.Embed(title=title, description=_no_usage(season), color=color)], view
+    rounds: dict[int, list[Mapping[str, Any]]] = {}
+    for r in rows:
+        rounds.setdefault(r["war_round"] or 0, []).append(r)
+    shown = round_no if round_no in rounds else max(rounds)
+    if len(rounds) > 1:
+        options = [
+            discord.SelectOption(
+                label=_round_label(n),
+                value=str(n),
+                description=plural(len(rounds[n]), "base"),
+                default=n == shown,
+            )
+            for n in rounds
+        ]
+        view.add_item(UsageRoundSelect(clan_tag, season, options))
+    here = rounds[shown]
+    names = short_names(await repo.all_bases(bot.db, guild_id), {r["base_id"] for r in here}, LIST_NAME_WIDTH)
+    day = f"{SEP}{ts(min(r['used_at'] for r in here), 'd')}" if shown else ""
+    top = [*([note, ""] if note else []), f"**{_round_label(shown)}**{day}"]
+    stars = any(r["stars_conceded"] is not None for r in here)
+    end = [f"-# {EMOJIS.get('ui_star_new', '★')} stars against"] if stars else []
+    width = chip_width(f"TH{r['town_hall']}" for r in here)
+    # All in one message, as the menu changes only that: the links to the profiles give way first.
+    for linked, room in ((True, LIST_CHUNK), (False, MAX_MESSAGE_CHARS)):
+        lines = [usage_line(r, names.get(r["base_id"], r["base_name"]), width, linked=linked) for r in here]
+        room -= len("\n".join((title, *top, *end))) + 2
+        if len("\n".join(lines)) <= room:
+            break
+    first, *more = chunk_lines([*top, *clip_items(lines, room), *end], LIST_CHUNK)
+    embeds = [discord.Embed(title=title, description=first.rstrip(), color=color)]
+    return embeds + [discord.Embed(description=text.rstrip(), color=color) for text in more], view
+
+
+def _round_label(round_no: int) -> str:
+    return f"Round {round_no}" if round_no else "Without a round"
+
+
+def _no_usage(season: str) -> str:
+    return "No bases used yet this CWL." if season == cwl_season_id() else "No bases used in that CWL."
 
 
 def _get(row: Mapping[str, Any], key: str) -> Any:
@@ -173,11 +278,12 @@ def render_base_card(
     uses_this_cwl: int | None = None,
     *,
     image_name: str | None = None,
-    clan_uses: int | None = None,
+    clan_uses: tuple[str, int] | None = None,
 ) -> discord.Embed:
     """A posted base: its name as the title, the Town Hall (game icon) and type, the clan castle
     troops to defend with, notes and the screenshot (``image_name``: the file attached to the same
-    message, else an older stored link). ``clan_uses``: how often one clan used it this season."""
+    message, else an older stored link). ``clan_uses``: a clan's name, and how often it used the base
+    this season."""
     th = base["town_hall"]
     th_icon = EMOJIS.town_hall(th)
     head = f"{th_icon} **Town Hall {th}**" if th_icon else f"**Town Hall {th}**"
@@ -187,7 +293,8 @@ def render_base_card(
     if uses_this_cwl is not None:
         embed.add_field(name="Used this CWL", value=f"**{uses_this_cwl}×**")
     if clan_uses is not None:
-        embed.add_field(name="Used by this clan this season", value=f"**{clan_uses}×**")
+        clan, uses = clan_uses
+        embed.add_field(name=f"Used by {_name(clan)} this season", value=f"**{uses}×**")
     if cc_troops := _get(base, "cc_troops"):
         embed.add_field(name="CC troops", value=f"{ICONS['clan']} {cc_troops}"[:1024], inline=False)
     if base["notes"]:
@@ -280,13 +387,16 @@ class Bases(BaseCog):
         await interaction.response.send_message(embed=panel.embed(), view=panel, ephemeral=True)
         panel.origin = interaction
 
-    @bases.command(name="add", description="Register a base layout")
+    @bases.command(name="add", description="Add a base to the library")
     @app_commands.choices(type=TYPE_CHOICES)
     @app_commands.describe(
-        link="In-game 'copy base' link",
-        image="Screenshot of the base",
+        name="Name of the base",
         town_hall="Town Hall level",
-        cc_troops="Clan Castle troops to defend with, e.g. 2 Ice Golems, 2 Witches",
+        type="What the base is for (default: War)",
+        link="In-game 'copy base' link (optional)",
+        image="Screenshot of the base (optional)",
+        notes="Notes shown on the base (optional)",
+        cc_troops="Clan Castle troops to defend with, e.g. 2 Ice Golems, 2 Witches (optional)",
     )
     @manager()
     async def add(
@@ -320,7 +430,7 @@ class Bases(BaseCog):
         if picture:
             await save_image(self.db, base_id, *picture)
         kind = type.name if type else "War"
-        view = PostButton(partial(PostPicker.open, base_id))
+        view = PostNewBase(partial(PostPicker.open, base_id))
         await interaction.followup.send(
             embed=ok_embed(
                 f"Added base **{_name(name)}** (TH{town_hall}, {kind}). Post it with `/bases post`."
@@ -330,10 +440,19 @@ class Bases(BaseCog):
         )
         view.origin = interaction
 
-    @bases.command(name="edit", description="Edit a base layout")
+    @bases.command(name="edit", description="Edit a base (what you leave empty stays as it is)")
     @app_commands.choices(type=TYPE_CHOICES)
     @app_commands.autocomplete(name=base_autocomplete)
-    @app_commands.describe(cc_troops="Clan Castle troops to defend with, e.g. 2 Ice Golems, 2 Witches")
+    @app_commands.describe(
+        name=BASE_OPTION,
+        new_name="New name (default: no change)",
+        town_hall="New Town Hall level (default: no change)",
+        type="What the base is for (default: no change)",
+        link="New 'copy base' link from the game (default: no change)",
+        image="New screenshot of the base (default: no change)",
+        notes="New notes (default: no change)",
+        cc_troops="Clan Castle troops to defend with, e.g. 2 Ice Golems, 2 Witches (default: no change)",
+    )
     @manager()
     async def edit(
         self,
@@ -348,21 +467,22 @@ class Bases(BaseCog):
         cc_troops: app_commands.Range[str, 1, CC_TROOPS_MAX] | None = None,
     ) -> None:
         base = await get_base_or_fail(interaction, name)
-        link = checked_link(link)
-        await interaction.response.defer(ephemeral=True)  # the screenshot may take a while to download
-        picture = await read_image(image) if image else None
         fields = {
             k: v
             for k, v in dict(
                 name=new_name,
                 town_hall=town_hall,
                 type=type.value if type else None,
-                link=link,
+                link=checked_link(link),
                 notes=notes,
                 cc_troops=cc_troops,
             ).items()
             if v is not None
         }
+        if not fields and image is None:
+            raise ResolveError(NOTHING_GIVEN)
+        await interaction.response.defer(ephemeral=True)  # the screenshot may take a while to download
+        picture = await read_image(image) if image else None
         try:
             await repo.update_base(self.db, base["id"], **fields)
         except sqlite3.IntegrityError as e:
@@ -374,19 +494,28 @@ class Bases(BaseCog):
             embed=ok_embed(f"Updated base **{_name(fields.get('name', base['name']))}**."), ephemeral=True
         )
 
-    @bases.command(name="delete", description="Delete a base layout and its usage history")
+    @bases.command(name="delete", description="Delete a base and its usage history")
     @app_commands.autocomplete(name=base_autocomplete)
     @manager()
+    @app_commands.describe(name=BASE_OPTION)
     async def delete(self, interaction: discord.Interaction, name: str) -> None:
         base = await get_base_or_fail(interaction, name)
-        await repo.delete_base(self.db, base["id"])
+        card = await BaseCardView.open(self.bot, base["id"])
+        confirm = ConfirmDelete(card)
         await interaction.response.send_message(
-            embed=ok_embed(f"Deleted base **{_name(base['name'])}** and its usage history."), ephemeral=True
+            embeds=[await delete_question(self.db, base), card.card],
+            **card.message_files(),
+            view=confirm,
+            ephemeral=True,
         )
+        confirm.origin = interaction
 
     @bases.command(name="post", description="Post a base card with a copy-link button")
     @app_commands.autocomplete(name=base_autocomplete)
-    @app_commands.describe(channel="Where to post it (default: here); you need to be able to post there")
+    @app_commands.describe(
+        name=BASE_OPTION,
+        channel="Where to post it (default: this channel); you need to be able to post there",
+    )
     async def post(
         self, interaction: discord.Interaction, name: str, channel: discord.TextChannel | None = None
     ) -> None:
@@ -402,6 +531,7 @@ class Bases(BaseCog):
 
     @bases.command(name="voting", description="Turn vote reactions on base posts on or off")
     @manager()
+    @app_commands.describe(enabled="Whether posted bases get vote reactions")
     async def voting(self, interaction: discord.Interaction, enabled: bool) -> None:
         await repo.set_voting(self.db, interaction.guild_id, enabled)
         await interaction.response.send_message(
@@ -414,8 +544,9 @@ class Bases(BaseCog):
     @bases.command(name="use", description="Mark a base as used in this month's CWL")
     @app_commands.autocomplete(name=base_autocomplete, player=player_autocomplete, clan=clan_autocomplete)
     @app_commands.describe(
-        war_round="CWL round 1-7",
-        player="Who used it",
+        name=BASE_OPTION,
+        war_round="CWL round 1-7 (optional)",
+        player="Who used it (optional)",
         clan="Whose use it is (default: the player's clan, if this server tracks it)",
     )
     @manager()
@@ -449,12 +580,17 @@ class Bases(BaseCog):
         await interaction.response.send_message(
             embed=ok_embed(
                 f"Marked **{_name(base['name'])}** as used{whose}{where}{SEP}**{uses}×** this CWL.{warn}"
-            )
+            ),
+            ephemeral=True,
         )
 
     @bases.command(name="unuse", description="Undo the latest usage of a base this CWL")
     @app_commands.autocomplete(name=base_autocomplete, clan=clan_autocomplete)
-    @app_commands.describe(clan="Only this clan's latest usage (default: the latest of any clan)")
+    @app_commands.describe(
+        name=BASE_OPTION,
+        war_round="Only its use in this CWL round (default: the latest use)",
+        clan="Only this clan's latest usage (default: the latest of any clan)",
+    )
     @manager()
     async def unuse(
         self,
@@ -480,7 +616,12 @@ class Bases(BaseCog):
     @bases.command(name="list", description="List bases and how often each was used this CWL")
     @app_commands.choices(type=TYPE_CHOICES)
     @app_commands.autocomplete(clan=clan_autocomplete)
-    @app_commands.describe(clan="Count only this clan's uses (default: every use)")
+    @app_commands.describe(
+        town_hall="Only bases for this Town Hall (default: every Town Hall)",
+        type="Only this kind of base (default: every kind)",
+        unused_only="Only bases not used yet in this month's CWL (default: no)",
+        clan="Count only this clan's uses (default: every use)",
+    )
     async def list_(
         self,
         interaction: discord.Interaction,
@@ -500,12 +641,15 @@ class Bases(BaseCog):
             unused_only=unused_only,
             clan_tag=tag,
         )
-        width = chip_width(f"TH{r['town_hall']}" for r in rows)
+        who = [_name(await clan_label(self.db, tag))] if tag else []
+        empty = "No bases match these filters."
+        if not rows and not await repo.all_bases(self.db, interaction.guild_id):
+            empty = "No bases yet. Add them with `/bases panel`."
         embeds = list_embeds(
-            f"War bases · CWL {cwl_season_label(season)}",
-            [base_list_line(r, width) for r in rows],
+            SEP.join(("War bases", *who, f"CWL {cwl_season_label(season)}")),
+            base_list_blocks(rows),
             color=await guild_color(self.bot, interaction.guild_id),
-            empty="No bases match. Add one with `/bases add`.",
+            empty=empty,
         )
         await send_embeds(interaction, embeds)
 
@@ -524,19 +668,29 @@ class Bases(BaseCog):
             shown = _season(season)
         else:
             shown = await repo.newest_used_season(self.db, interaction.guild_id, tag) or this
-        rows = await repo.usage_report(self.db, interaction.guild_id, shown, tag)
-        width = chip_width(f"TH{r['town_hall']}" for r in rows)
-        lines = [usage_line(r, width) for r in rows]
+        gid = interaction.guild_id
+        rows = await repo.usage_report(self.db, gid, shown, tag)
+        who = _name(await clan_label(self.db, tag)) if tag else None
+        if not rows:
+            empty = discord.Embed(
+                title=_usage_title(who, shown),
+                description=_no_usage(shown),
+                color=await guild_color(self.bot, gid),
+            )
+            await send_embeds(interaction, [empty])
+            return
+        note = None
         if not season and shown != this:
-            who = f" for **{_name(await clan_label(self.db, tag))}**" if tag else ""
-            lines = [f"{season_title(this).split()[0]}'s CWL has no bases{who} yet.", "", *lines]
-        embeds = list_embeds(
-            f"Base usage · CWL {cwl_season_label(shown)}",
-            lines,
-            color=await guild_color(self.bot, interaction.guild_id),
-            empty="No bases used yet this CWL." if shown == this else "No bases used in that CWL.",
-        )
-        await send_embeds(interaction, embeds)
+            note = (
+                f"{season_title(this).split()[0]}'s CWL has no bases{f' for **{who}**' if who else ''} yet."
+            )
+        order = {t: n for n, t in enumerate(await self.db.get_guild_clans(gid))}
+        used_by = {r["clan_tag"] for r in rows}
+        for clan_tag in sorted(used_by, key=lambda t: (t is None, order.get(t, len(order)), t)):
+            theirs = [r for r in rows if r["clan_tag"] == clan_tag]
+            embeds, view = await usage_page(self.bot, gid, clan_tag, shown, theirs, note=note)
+            await send_answer(interaction, embeds=embeds, view=view)
+            note = None  # above the first list only
 
 
 async def setup(bot) -> None:

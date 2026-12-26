@@ -1,5 +1,7 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from clashhero.cogs._info_embeds import (
     UnitLevel,
     activity_histogram,
@@ -13,6 +15,10 @@ from clashhero.cogs.summary import missed_by_clan, missed_by_player, win_rate
 from clashhero.repos import stats
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
+
+
+def iso(at):
+    return at.isoformat()
 
 
 def test_ago():
@@ -65,7 +71,7 @@ def test_summary_aggregations():
         {"clan_tag": "#A", "war_id": 2, "player_tag": "#P2", "name": "Bob", "missed": 1},
     ]
     assert missed_by_clan(rows) == {"#A": {"attacks": 4, "players": 2, "wars": 2}}
-    assert missed_by_player(rows)[0] == ("Ann", "#P1", 3, 2)
+    assert missed_by_player(rows)[0] == {"player_tag": "#P1", "name": "Ann", "missed": 3, "wars": 2}
     assert win_rate(3, 4) == "75%" and win_rate(0, 0) == "—"
 
 
@@ -103,6 +109,25 @@ async def test_stats_wars(db):
     assert [(r["player_tag"], r["value"]) for r in leaders] == [("#A", 3)]
     attacks = await stats.attack_rows(db, ["#C"], start, end)
     assert [(r["attacker_name"], r["defender_name"]) for r in attacks] == [("Ann", "Xeno")]
+
+
+async def test_the_war_being_fought_is_the_current_one(db):
+    """A regular war can still be on its battle day while the first CWL round is being prepared."""
+    now = datetime.now(UTC)
+    for war_id, kind, state, prep, end in (
+        (1, "random", "inWar", now - timedelta(hours=30), now + timedelta(hours=17)),
+        (2, "cwl", "preparation", now - timedelta(hours=1), now + timedelta(hours=47)),
+    ):
+        await db.execute(
+            "INSERT INTO wars (id, clan_tag, war_type, state, preparation_start, end_time) "
+            "VALUES (?, '#C', ?, ?, ?, ?)",
+            (war_id, kind, state, prep.isoformat(), end.isoformat()),
+        )
+    assert [r["id"] for r in await stats.current_wars(db, ["#C"])] == [1]
+    # One whose end the bot missed isn't being fought any more.
+    missed = (now - timedelta(minutes=1)).isoformat()
+    await db.execute("UPDATE wars SET end_time = ? WHERE id = 1", (missed,))
+    assert [r["id"] for r in await stats.current_wars(db, ["#C"])] == [2]
 
 
 async def seed_typed_wars(db):
@@ -175,12 +200,11 @@ async def test_stats_season_and_activity(db):
         "INSERT INTO activity (player_tag, hour, clan_tag, count) VALUES (?, ?, '#C', ?)",
         [("#A", "2026-11-07T10", 2), ("#A", "2026-11-01T10", 9)],
     )
-    don = await stats.clan_donations(db, "#C", "s1")
+    don = await stats.clan_donations(db, "#C", "s1", NOW)
     assert [r["name"] for r in don] == ["Bob", "Ann"]
     seen = await stats.lastseen_rows(db, "#C", NOW)
     assert [(r["name"], r["day_activity"]) for r in seen] == [("Ann", 2), ("Bob", 0)]
-    hours = await stats.activity_hours(db, ["#C"], NOW - timedelta(days=1))
-    assert hours == [("2026-11-07T10", 2)]
+    assert await stats.activity_week(db, ["#C"], NOW) == [("2026-11-01T10", 9), ("2026-11-07T10", 2)]
     top = await stats.top_season_players(db, ["#C"], "s1", "donations", 1)
     assert top[0]["name"] == "Bob"
     trophies = await stats.clan_trophy_summary(db, ["#C"])
@@ -194,7 +218,67 @@ async def test_membership_history(db):
     )
     rows = await stats.membership_history(db, "#A")
     assert [r["kind"] for r in rows] == ["leave", "join"]
-    assert await stats.join_dates(db, "#C") == {"#A": "2026-11-01"}
+
+
+async def moves(db, *events):
+    """Stores (clan, "join" or "leave", time) of the player #A, in this order."""
+    await db.executemany(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES (?, '#A', ?, ?)",
+        events,
+    )
+
+
+async def history(db):
+    return [(r["clan_tag"], r["kind"]) for r in await stats.membership_history(db, "#A")]
+
+
+@pytest.mark.parametrize("stored", [("leave", "join"), ("join", "leave")])
+async def test_a_move_seen_in_one_moment_ends_with_the_join(db, stored):
+    halves = {"leave": ("#OLD", "leave", iso(NOW)), "join": ("#NEW", "join", iso(NOW))}
+    await moves(db, *(halves[half] for half in stored))
+    assert await history(db) == [("#NEW", "join"), ("#OLD", "leave")]
+
+
+async def test_a_move_whose_join_was_seen_first_ends_with_the_join(db):
+    """The clans are read one after the other. Nobody is in two of them."""
+    await moves(
+        db,
+        ("#A1", "join", iso(NOW - timedelta(days=3))),
+        ("#B1", "join", iso(NOW - timedelta(minutes=2))),  # over to B ...
+        ("#C1", "join", iso(NOW - timedelta(minutes=1))),  # ... and at once to C
+        ("#A1", "leave", iso(NOW)),
+        ("#B1", "leave", iso(NOW + timedelta(minutes=1))),
+    )
+    assert await history(db) == [
+        ("#C1", "join"),
+        ("#B1", "leave"),
+        ("#B1", "join"),
+        ("#A1", "leave"),
+        ("#A1", "join"),
+    ]
+
+
+async def test_a_quick_visit_ends_with_the_leave(db):
+    await moves(db, ("#C", "join", iso(NOW)), ("#C", "leave", iso(NOW + timedelta(minutes=1))))
+    assert await history(db) == [("#C", "leave"), ("#C", "join")]
+
+
+@pytest.mark.parametrize(
+    ("moves", "since"),
+    [
+        ([("join", 0)], 0),
+        ([("join", 0), ("leave", 500), ("join", 501)], 0),  # an hour away
+        ([("join", 0), ("leave", 500), ("join", 548)], 548),  # two days away
+        ([("join", 0), ("leave", 500), ("join", 548), ("leave", 600), ("join", 623)], 548),
+        ([("leave", 0), ("join", 1)], None),  # was there before the bot, and only away for an hour
+        ([("leave", 0), ("join", 48)], 48),
+        ([("join", 0), ("join", 500)], 0),  # the bot missed the leave
+        ([("join", 0), ("leave", 500)], None),  # ... or when they came back
+    ],
+)
+def test_a_stay_begins_with_the_first_join_after_a_day_away(moves, since):
+    events = [{"kind": kind, "occurred_at": iso(NOW + timedelta(hours=hours))} for kind, hours in moves]
+    assert stats.stay_since(events) == (None if since is None else iso(NOW + timedelta(hours=since)))
 
 
 # ------------------------------------------------------------------ displays
@@ -233,6 +317,8 @@ def test_clan_info_fields(monkeypatch):
             "th13",
             "ui_arrow_up",
             "ui_arrow_down",
+            "ui_draw",
+            "ui_sword",
             "lbl_clan_wars",
         ),
     )
@@ -244,11 +330,12 @@ def test_clan_info_fields(monkeypatch):
     assert fields["War Record"][0].splitlines() == [
         "<:ui_arrow_up:1> **120** won",  # green ▲ wins, red ▼ losses
         "<:ui_arrow_down:1> **30** lost",
-        "**5** tied",
-        "**3** win streak",
+        "<:ui_draw:1> **5** tied",  # every line begins with a sign
+        "<:ui_sword:1> **3** win streak",
     ]
     assert fields["Requirements"][0] == "<:th13:1> **TH13+**\n<:res_trophy:1> **2,000**"
     assert fields["Clan Points"][0] == "<:res_trophy:1> **45,000**"
+    assert fields["Capital Trophies"][0] == "<:res_trophy:1> **3,200**"  # as the game calls them
     assert fields["Labels"] == ("<:lbl_clan_wars:1> Clan Wars", False)
     assert fields["Town Hall Spread"][1] is False and "**2**" in fields["Town Hall Spread"][0]
     assert all(len(value) <= 1024 for value, _ in fields.values())
@@ -259,10 +346,26 @@ def test_clan_info_fields_private_log_and_no_icons():
 
     clan = sample_clan(public_war_log=False, required_townhall=None, location=None, war_league=None)
     fields = {name: value for name, value, _ in clan_info_fields(clan)}
-    assert fields["War Record"].splitlines() == ["▲ **120** won", "**3** win streak"]  # losses unknown
+    assert fields["War Record"].splitlines() == ["▲ **120** won", "⚔️ **3** win streak"]  # losses unknown
     assert fields["Requirements"] == "🏆 **2,000**"
     assert fields["War League"] == "—" and fields["Location"] == "—"
     assert fields["Capital League"] == "Gold League II"  # no badge uploaded: just the name
+
+
+def test_clan_info_of_a_clan_that_asks_for_builder_base_trophies():
+    from clashhero.cogs.info import clan_info_fields
+
+    asks = sample_clan(required_townhall=13, required_trophies=2000, required_builder_base_trophies=5500)
+    fields = {name: value for name, value, _ in clan_info_fields(asks)}
+    assert fields["Requirements"] == "**TH13+**\n🏆 **2,000**\n🏆 **5,500** Builder Base"
+
+
+def test_clan_info_of_a_clan_that_asks_for_nothing():
+    """The game has Town Hall 1 and 0 trophies for it."""
+    from clashhero.cogs.info import clan_info_fields
+
+    open_to_all = sample_clan(required_townhall=1, required_trophies=0, required_builder_base_trophies=0)
+    assert ("Requirements", "None", True) in clan_info_fields(open_to_all)
 
 
 def test_clan_info_league_badges_for_the_top_leagues(monkeypatch):
@@ -364,21 +467,24 @@ def test_war_block(monkeypatch):
     assert prep == [
         "**Meadow** vs **Red\\_Rocks**",
         "<:ui_sword:1> War · 15 vs 15",
-        "<:ui_stopwatch:1> Preparation · battle day starts <t:1794268800:R>",
+        "<:ui_stopwatch:1> Preparation · battle day <t:1794268800:R>",
     ]
-    assert war_block("Mea_dow", None) == ["**Mea\\_dow** · not in war"]
 
 
 def test_cwl_and_best_blocks(monkeypatch):
-    from clashhero.cogs.summary import best_field, cwl_status_body, section
+    from clashhero.cogs.summary import CwlStatus, best_field, cwl_status_body, section
 
-    clans = [("Mea_dow", "Gold League I", True, "Season over")]
-    assert cwl_status_body(clans).split("\n")[2:] == ["**Gold League I**", "✅ **Mea\\_dow** · Season over"]
+    clans = [("Mea_dow", "Gold League I", CwlStatus(True, "7 won", "Season over"))]
+    assert cwl_status_body(clans).split("\n")[2:] == ["**Gold League I**", "✅ **Mea\\_dow** · 7 won"]
     icons(monkeypatch, "cwl_gold_i", "ui_donate_troops")
     assert cwl_status_body(clans).split("\n")[2] == "<:cwl_gold_i:1> **Gold League I**"
-    assert best_field("Donations", [{"name": "A_b", "value": 1234}]) == (
+    top = [
+        {"player_tag": "#2PP", "name": "A_b", "value": 1234},
+        {"player_tag": "#2QQ", "name": "C", "value": 5},
+    ]
+    assert best_field("Donations", top) == (
         "<:ui_donate_troops:1> Donations",
-        "`  1,234` A\\_b",  # values right-aligned in chips so the column lines up
+        "`1,234` A\\_b\n`    5` C",  # values right-aligned in chips so the column lines up
     )
     assert best_field("Clan Games", []) == ("Clan Games", "—")  # no icon uploaded: the name alone
     assert section("Top donors") == "\n**Top donors**\n"  # a table's code block ends without a newline
@@ -450,11 +556,14 @@ async def test_member_tables_show_dashes_not_question_marks(db):
     for mode in ("th", "trophies", "role", "heroes", "war-pref", "join-date"):
         body = await cog._members_table("#C", [dict(r) for r in rows], mode)
         assert "?" not in body and "None" not in body, mode
-        assert body.count("```") == 2, mode  # the backtick in a name can't end the code block
-        lines = body.splitlines()
-        assert lines[1].split()[-1] == "NAME", mode  # names last
-    th = await cog._members_table("#C", [dict(r) for r in rows], "th")
-    assert th.splitlines()[2:6:2] == ["Town Hall 15", "Town Hall —"]
+        boxes = 1 if mode in ("heroes", "join-date") else 2
+        assert body.count("```") == 2 * boxes, mode  # the backtick in a name can't end the code block
+        assert body.split("```")[1].splitlines()[1].split()[-1] == "NAME", mode  # names last
+    known = {"th": "**Town Hall 15** (1)", "trophies": "**Legend League I** (1)", "role": "**Elders** (1)"}
+    unknown = {"th": "Town Hall not known", "trophies": "League not known", "role": "Role not known"}
+    for mode, heading in known.items():
+        lines = (await cog._members_table("#C", [dict(r) for r in rows], mode)).splitlines()
+        assert [line for line in lines if "**" in line] == [heading, f"**{unknown[mode]}** (1)"]
 
 
 async def test_activity_title_stays_under_the_title_limit(db):
@@ -482,31 +591,6 @@ async def test_clan_donations_before_the_first_one_of_a_season(db):
     start = game_season().start
     text = f"No donations recorded since the season started on {start:%b} {start.day}."
     assert sent[0]["embed"].description == text
-
-
-async def test_clan_history_lists_the_newest_and_counts_the_rest(db):
-    from clashhero.utils.fmt import clan_link
-
-    cog = info_cog(db)
-    interaction, sent = command_interaction(db)
-    await db.store_player_row("#2PP", {"name": "Ann"}, "x")
-    await cog.clan_history.callback(cog, interaction, "#2PP")
-    assert sent[0]["embed"].description == "No join/leave events recorded for this player."
-    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#2J8', 'Best Clan', 'x')")
-    first = datetime(2026, 11, 1, tzinfo=UTC)
-    await db.executemany(
-        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
-        "VALUES ('#2J8', '#2PP', ?, ?)",
-        [("leave" if i % 2 else "join", (first + timedelta(hours=i)).isoformat()) for i in range(121)],
-    )
-    await cog.clan_history.callback(cog, interaction, "#2PP")
-    lines = sent[1]["embed"].description.splitlines()
-    newest = int(first.timestamp()) + 120 * 3600
-    assert lines[:2] == [
-        f"▲ Joined **[Best Clan]({clan_link('#2J8')})** <t:{newest}:d>",
-        f"▼ Left **Best Clan** <t:{newest - 3600}:d>",
-    ]
-    assert len(lines) == 21 and lines[-1] == "-# and 101 earlier ones"
 
 
 async def test_donations_footer_names_the_season(db):

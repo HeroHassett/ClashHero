@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,12 +16,22 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import account_options
 from clashhero.cogs._base import (
+    API_ERRORS,
     BaseCog,
     answered_not_followed,
     owns_message,
     refresh_button,
-    send_answer,
     send_error,
+)
+from clashhero.cogs._clan_views import (
+    ALL,
+    CLAN_ITEMS,
+    LAST,
+    MEMBER_LISTS,
+    NOTHING,
+    NOW,
+    clan_page_view,
+    clans_of,
 )
 from clashhero.cogs._info_embeds import (
     PAGE_LABELS,
@@ -31,6 +41,7 @@ from clashhero.cogs._info_embeds import (
     activity_days,
     activity_histogram,
     ago,
+    busiest_hours,
     fit,
     history_blocks,
     membership_lines,
@@ -42,57 +53,86 @@ from clashhero.cogs._info_embeds import (
     profile_text,
     render_histogram,
     render_th_distribution,
+    requirements,
     rushed_blocks,
+    sym,
     th_distribution,
     unit_levels,
     units_blocks,
     upgrades_blocks,
+    with_icon,
+    zone_label,
 )
-from clashhero.cogs._log_embeds import arrow, clan_author
-from clashhero.cogs._war_embeds import name_room, plural, rank_table
-from clashhero.constants import CLAN_TYPE_LABELS, ROLE_RANK, WAR_FREQUENCY_LABELS
+from clashhero.cogs._live_embeds import ACTIVITY, clan_header, since_lines, trophy_table
+from clashhero.cogs._log_embeds import arrow, result_arrow
+from clashhero.cogs._options import CLAN_OPTION, PLAYER_OPTION, SEASON_OPTION, USER_OPTION
+from clashhero.cogs._war_embeds import grouped_table, phone_table, plural, rank_table
+from clashhero.cogs._war_views import Page, Shown, shown_as
+from clashhero.constants import CLAN_TYPE_LABELS, WAR_FREQUENCY_LABELS
 from clashhero.repos import ranks, stats
+from clashhero.repos.capital import counted_since
 from clashhero.services import cards
-from clashhero.services.collector import api_down
+from clashhero.services.collector import ANSWER_SECONDS, api_down
 from clashhero.services.country_flags import flag_emoji
 from clashhero.services.emojis import EMOJIS
+from clashhero.services.privacy import HISTORY_DAYS
 from clashhero.services.units import locked_units
 from clashhero.utils.fmt import (
     MISSING,
     clan_link,
     clip,
+    maintenance_notice,
     make_embed,
+    name_and_tag,
     plain_text,
     player_link,
-    role_name,
     saved_line,
+    shown_name,
+    ts,
 )
-from clashhero.utils.ranked import league_groups, league_name, short_league, trophy_order
+from clashhero.utils.ranked import league_name, short_league, trophy_order
 from clashhero.utils.resolve import (
     clan_autocomplete,
     player_autocomplete,
     resolve_clan,
     resolve_player,
 )
-from clashhero.utils.seasons import game_season, previous_game_season, season_label, season_reach
+from clashhero.utils.seasons import (
+    Window,
+    game_season,
+    previous_game_season,
+    season_by_id,
+    season_label,
+    season_reach,
+)
+from clashhero.utils.style import ICONS, SEP, header
 
 __all__ = ["membership_lines"]  # /clan history's list, shared with the player card's Clan History
 
 log = logging.getLogger(__name__)
 
 SEASON_CHOICES = [
-    app_commands.Choice(name="Current season", value="current"),
-    app_commands.Choice(name="Previous season", value="previous"),
+    app_commands.Choice(name="This season", value="current"),
+    app_commands.Choice(name="Last season", value="previous"),
 ]
 
-MEMBER_VIEWS = [
-    app_commands.Choice(name="Town Hall", value="th"),
-    app_commands.Choice(name="Trophies", value="trophies"),
-    app_commands.Choice(name="Role", value="role"),
-    app_commands.Choice(name="Heroes", value="heroes"),
-    app_commands.Choice(name="War preference", value="war-pref"),
-    app_commands.Choice(name="Join date", value="join-date"),
-]
+MEMBER_VIEWS = [app_commands.Choice(name=name, value=view) for view, (name, _) in MEMBER_LISTS.items()]
+
+# The views with a box for each group of members: the column that tells it, and for each value the group's
+# heading (and icon). None: it isn't known.
+MEMBER_GROUPS: dict[str, tuple[str, dict[Any, tuple[str, ...]]]] = {
+    "role": (
+        "clan_role",
+        {
+            "leader": ("Leader",),
+            "coLeader": ("Co-Leaders",),
+            "admin": ("Elders",),
+            "member": ("Members",),
+            None: ("Role not known",),
+        },
+    ),
+    "war-pref": ("war_opted_in", {1: ("In", "done"), 0: ("Out", "not_done"), None: ("Not known",)}),
+}
 
 # What the game doesn't tell with a clan's members: only known of clans the bot reads itself.
 TRACKED_ONLY = {"heroes": "Hero levels", "war-pref": "War preferences", "join-date": "Join dates"}
@@ -104,26 +144,15 @@ def season_window(choice: app_commands.Choice[str] | None):
     return game_season()
 
 
-DONORS = 50  # players in /clan donations: a season has more than a clan's members, with who left
-PLAYER_OPTION = "Player tag, name or @mention (default: your default account)"
-USER_OPTION = "Show this user's accounts (their default unless you also give a player)"
+DONORS_WHO_LEFT = 10  # how many of them have a line in /clan donations, those who gave most
 
 
 # ------------------------------------------------------------------ display helpers
 
 
 def clan_heading(e: discord.Embed, name: str | None, tag: str, badge_url: str | None) -> discord.Embed:
-    """The clan as the embed's author: its badge beside "Name (#TAG)", linked to it in game.
-
-    While the Clash API is down for maintenance, make_embed puts its notice in the author line;
-    the notice then moves to the top of the description, so call this once that is set."""
-    notice = e.author.name
-    if notice:
-        moved = f"-# {notice}\n{e.description or ''}".rstrip()
-        if len(moved) > 4096:  # no room: the notice keeps the author line
-            return e
-        e.description = moved
-    return clan_author(e, f"{name} ({tag})" if name and name != tag else tag, tag, badge_url)
+    """As ``clan_header``, with the tag: the clan's badge beside "Name (#TAG)"."""
+    return clan_header(e, name_and_tag(name, tag, escape=False), tag, badge_url)
 
 
 def badge_of(clan: Any) -> str | None:
@@ -141,7 +170,7 @@ def _bold_icon(icon: str, value: str) -> str:
 
 def clan_info_fields(c: Any) -> list[tuple[str, str, bool]]:
     """(name, value, inline) fields for /clan info from a coc.py Clan: numbers in bold beside
-    their game icons, the war record with green ▲ wins and red ▼ losses, one fact per line."""
+    their game icons, the war record with a sign in front of every line, one fact per line."""
     trophy = EMOJIS.get("res_trophy", "🏆")
     war_league = getattr(getattr(c, "war_league", None), "name", None)
     capital_league = getattr(getattr(c, "capital_league", None), "name", None)
@@ -151,12 +180,12 @@ def clan_info_fields(c: Any) -> list[tuple[str, str, bool]]:
     )
     record = [f"{arrow('up')} **{c.war_wins or 0:,}** won"]
     if c.public_war_log:
-        record += [f"{arrow('down')} **{c.war_losses or 0:,}** lost", f"**{c.war_ties or 0:,}** tied"]
-    record.append(f"**{c.war_win_streak or 0}** win streak")
-    reqs = []
-    if getattr(c, "required_townhall", None):
-        reqs.append(_bold_icon(EMOJIS.town_hall(c.required_townhall), f"TH{c.required_townhall}+"))
-    reqs.append(_bold_icon(trophy, f"{c.required_trophies or 0:,}"))
+        record += [
+            f"{arrow('down')} **{c.war_losses or 0:,}** lost",
+            f"{result_arrow('tie')} **{c.war_ties or 0:,}** tied",
+        ]
+    record.append(f"{ICONS['war']} **{c.war_win_streak or 0}** win streak")
+    asks = ("required_townhall", "required_trophies", "required_builder_base_trophies")
     fields = [
         ("Level", f"**{c.level}**", True),
         ("Members", f"**{c.member_count}**/50", True),
@@ -171,9 +200,9 @@ def clan_info_fields(c: Any) -> list[tuple[str, str, bool]]:
             True,
         ),
         ("War Log", "Public" if c.public_war_log else "Private", True),
-        ("Requirements", "\n".join(reqs), True),
+        ("Requirements", requirements(*(getattr(c, need, None) for need in asks)), True),
         ("Clan Points", _bold_icon(trophy, f"{c.points or 0:,}"), True),
-        ("Capital Points", f"**{getattr(c, 'capital_points', 0) or 0:,}**", True),
+        ("Capital Trophies", _bold_icon(trophy, f"{getattr(c, 'capital_points', 0) or 0:,}"), True),
     ]
     labels = (getattr(c, "_raw_data", None) or {}).get("labels") or []
     if labels:
@@ -184,9 +213,63 @@ def clan_info_fields(c: Any) -> list[tuple[str, str, bool]]:
     return fields
 
 
+def tracking_began(since: datetime) -> str:
+    return f"ClashHero started tracking this clan on {ts(since, 'D')}"
+
+
+def unknown_joins(since: datetime | None, now: datetime) -> str:
+    """The small line under join dates with a dash among them: what it means. ``since``: when the clan was
+    added (None: no server has it now)."""
+    forgotten = now - timedelta(days=HISTORY_DAYS)  # joins and leaves before that are deleted
+    if since is None:
+        meaning = "joins are only seen in clans ClashHero tracks"
+    elif since < forgotten:
+        meaning = f"joined before {ts(forgotten, 'D')}"
+    else:
+        meaning = f"was already here when {tracking_began(since)}"
+    return f"-# {MISSING}: {meaning}. Breaks shorter than a day don't count."
+
+
 def donation_totals(donated: int, received: int) -> str:
     """Donated (blue ▲) and received (red ▼), coloured as in the donation log."""
     return f"{arrow('up', 'blue')} **{donated:,}** donated · {arrow('down')} **{received:,}** received"
+
+
+def donation_list(rows: Sequence[Mapping[str, Any]], *, over: bool) -> str:
+    """A clan's season (``stats.clan_donations``): the totals, a line for every member and for some of
+    those who left, and the sum of the others. ``over``: the season has ended."""
+    gone = [r["player_tag"] for r in rows if not r["here"]]
+    without = set(gone[DONORS_WHO_LEFT:])
+    shown = [r for r in rows if r["player_tag"] not in without]
+    rest = [r for r in rows if r["player_tag"] in without]
+    # Without the places, which the order shows: on a phone the longest names need the room.
+    lines = [
+        (number(r["donations"]), number(r["received"]), ratio(r["donations"], r["received"]), r["name"])
+        for r in shown
+    ]
+    stars = ["" if r["here"] else "*" for r in shown]
+    parts = [
+        donation_totals(sum(r["donations"] for r in rows), sum(r["received"] for r in rows)),
+        phone_table(lines, ["DON", "REC", "RATIO", "NAME"], tails=stars),
+    ]
+    if gone:
+        parts.append(f"-# \\* = {'left before the season ended' if over else 'has left the clan since'}")
+    if rest:
+        given, taken = sum(r["donations"] for r in rest), sum(r["received"] for r in rest)
+        parts.append(
+            f"-# {plural(len(rest), 'more player')} who left: {given:,} donated · {taken:,} received"
+        )
+    return "\n".join(parts)
+
+
+def ratio(donated: int, received: int) -> str:
+    if received:
+        return f"{donated / received:,.1f}"
+    return "∞" if donated else MISSING
+
+
+def town_hall_heading(level: int | None) -> str:
+    return header(f"Town Hall {level}", EMOJIS.town_hall(level)) if level else header("Town Hall not known")
 
 
 @dataclass(frozen=True)
@@ -207,12 +290,11 @@ class Info(BaseCog):
     player = app_commands.Group(name="player", description="Player information")
 
     async def cog_load(self) -> None:
-        # The page buttons and account menu are persistent: register them so they keep working
-        # after a restart.
-        self.bot.add_dynamic_items(PlayerPageButton, PlayerAccountSelect)
+        # The page buttons and menus are persistent: register them so they keep working after a restart.
+        self.bot.add_dynamic_items(PlayerPageButton, PlayerAccountSelect, *CLAN_ITEMS)
 
     async def cog_unload(self) -> None:
-        self.bot.remove_dynamic_items(PlayerPageButton, PlayerAccountSelect)
+        self.bot.remove_dynamic_items(PlayerPageButton, PlayerAccountSelect, *CLAN_ITEMS)
 
     # ------------------------------------------------------------------ helpers
 
@@ -230,7 +312,7 @@ class Info(BaseCog):
         saved = None
         if not (tracked and rows):
             try:
-                c = await self.coc.get_clan(clan_tag)
+                c = await asyncio.wait_for(self.coc.get_clan(clan_tag), ANSWER_SECONDS if rows else None)
                 return Members(self._live_member_rows(c), c.name, badge_of(c), tracked)
             except Exception as e:
                 if not (rows and api_down(e)):
@@ -257,17 +339,33 @@ class Info(BaseCog):
 
     # ------------------------------------------------------------------ /clan
 
-    @clan.command(name="info", description="Clan overview: leagues, war record, requirements, TH spread")
-    @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)")
+    async def clan_page(self, guild_id: int | None, page: str, clan: str, arg: str = NOTHING) -> Page:
+        """A /clan page (see ``_clan_views``), read again for its command and for each click under it."""
+        if page == "activity":
+            shown, files = await self._page_activity(guild_id, clan)
+            return shown, await clan_page_view(self.db, guild_id, page, clan, arg), files
+        if page == "donations" and arg in (NOW, LAST):
+            season = game_season() if arg == NOW else previous_game_season()
+            arg = season.id  # 🔄 stays with this season when the next one begins
+        e = await getattr(self, f"_page_{page}")(guild_id, clan, arg)
+        e.timestamp = discord.utils.utcnow()
+        return e, await clan_page_view(self.db, guild_id, page, clan, arg)
+
+    @clan.command(name="info", description="Clan overview: leagues, war record, requirements, Town Halls")
+    @app_commands.describe(clan=CLAN_OPTION)
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def clan_info(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
+        e, view = await self.clan_page(interaction.guild_id, "info", tag)
+        await interaction.followup.send(embed=e, view=view)
+
+    async def _page_info(self, guild_id: int | None, tag: str, _: str) -> discord.Embed:
         c = await self.coc.get_clan(tag)
         e = await make_embed(
             self.bot,
-            interaction.guild_id,
-            title=clip(f"{escape_markdown(c.name)} ({c.tag})", 256),
+            guild_id,
+            title=clip(name_and_tag(c.name, c.tag), 256),
             url=clan_link(c.tag),
             description=plain_text(c.description)[:1000] or None,
         )
@@ -276,10 +374,13 @@ class Info(BaseCog):
             e.set_thumbnail(url=badge)
         for name, value, inline in clan_info_fields(c):
             e.add_field(name=name, value=value, inline=inline)
-        await interaction.followup.send(embed=e)
+        return e
 
     @clan.command(name="members", description="Member list with a chosen view")
-    @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)", view="What to list")
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        view="What to list (default: Town Hall)",
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @app_commands.choices(view=MEMBER_VIEWS)
     async def clan_members(
@@ -290,70 +391,73 @@ class Info(BaseCog):
     ) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
+        e, items = await self.clan_page(interaction.guild_id, "members", tag, view.value if view else "th")
+        await interaction.followup.send(embed=e, view=items)
+
+    async def _page_members(self, guild_id: int | None, tag: str, mode: str) -> discord.Embed:
         members = await self._members(tag)
-        mode = view.value if view else "th"
         if mode in TRACKED_ONLY and not (members.tracked or members.saved):
             parts = [f"{TRACKED_ONLY[mode]} are only known for clans ClashHero tracks."]
         else:
             parts = [members.saved, await self._members_table(tag, members.rows, mode)]
-            if mode == "join-date":
-                parts.append("-# Join dates are only known for joins observed by the bot.")
-        label = next((c.name for c in MEMBER_VIEWS if c.value == mode), "Town Hall")
+        name, icon = MEMBER_LISTS[mode]
         e = await make_embed(
             self.bot,
-            interaction.guild_id,
-            title=f"Members ({len(members.rows)}) · {label}",
+            guild_id,
+            title=with_icon(ICONS[icon], f"Members ({len(members.rows)}) · {name}"),
             description="\n".join(p for p in parts if p),
         )
-        clan_heading(e, members.clan_name, tag, members.badge)
-        await interaction.followup.send(embed=e)
+        return clan_heading(e, members.clan_name, tag, members.badge)
 
     async def _members_table(self, tag: str, rows: list[dict], mode: str) -> str:
-        """The /clan members table for a view, names last (unknown values as "—")."""
+        """The /clan members table for a view, names last (unknown values as "—"): in one box, or in one for
+        each Town Hall, league, role or war preference."""
 
         def th(r: dict) -> object:
             return r["town_hall"] or MISSING
 
         if mode == "trophies":
             rows.sort(key=lambda r: trophy_order(r["league"], r["trophies"]))
-            lines = [(i, number(r["trophies"]), r["name"]) for i, r in enumerate(rows, 1)]
-            groups = league_groups([r["league"] for r in rows])
-            return rank_table(lines, ["#", "CUPS", "NAME"], groups=groups)
-        if mode == "role":
-            rows.sort(key=lambda r: (-ROLE_RANK.get(r["clan_role"] or "", 0), r["name"] or ""))
-            return rank_table(
-                [(role_name(r["clan_role"]), r["name"]) for r in rows], ["ROLE", "NAME"], left=[0]
-            )
+            return trophy_table(rows, whole_clan=True)
+        if mode in MEMBER_GROUPS:
+            column, headings = MEMBER_GROUPS[mode]
+            order = list(headings)
+
+            def group(r: dict) -> int:
+                return order.index(r[column] if r[column] in headings else None)
+
+            rows.sort(key=lambda r: (group(r), -(r["town_hall"] or 0), (r["name"] or "").casefold()))
+            lines = [(th(r), r["name"]) for r in rows]
+            groups = [header(*headings[order[group(r)]]) for r in rows]
+            return grouped_table(lines, ["TH", "NAME"], groups)
         if mode == "heroes":
             rows.sort(key=lambda r: r["heroes_total"] or 0, reverse=True)
             lines = [(th(r), number(r["heroes_total"]), r["name"]) for r in rows]
             return rank_table(lines, ["TH", "HEROES", "NAME"])
-        if mode == "war-pref":
-
-            def pref(v: Any) -> str:
-                return "IN" if v == 1 else "OUT" if v == 0 else MISSING
-
-            rows.sort(key=lambda r: (pref(r["war_opted_in"]) != "IN", -(r["town_hall"] or 0)))
-            lines = [(pref(r["war_opted_in"]), th(r), r["name"]) for r in rows]
-            return rank_table(lines, ["WAR", "TH", "NAME"], left=[0])
         if mode == "join-date":
             now = datetime.now(UTC)
             joins = await stats.join_dates(self.db, tag)
             rows.sort(key=lambda r: joins.get(r["player_tag"]) or "", reverse=True)
-            return rank_table(
-                [(ago(joins.get(r["player_tag"]), now), r["name"]) for r in rows], ["JOINED", "NAME"]
-            )
+            lines = [(ago(joins.get(r["player_tag"]), now), r["name"]) for r in rows]
+            table = rank_table(lines, ["JOINED", "NAME"])
+            if all(r["player_tag"] in joins for r in rows):
+                return table
+            return f"{table}\n{unknown_joins(await counted_since(self.db, tag, now), now)}"
         rows.sort(key=lambda r: (-(r["town_hall"] or 0), *trophy_order(r["league"], r["trophies"])))
         lines = [(number(r["trophies"]), short_league(r["league"] or MISSING), r["name"]) for r in rows]
-        groups = [f"Town Hall {th(r)}" for r in rows]
-        return rank_table(lines, ["CUPS", "LEAGUE", "NAME"], left=[1], groups=groups)
+        groups = [town_hall_heading(r["town_hall"]) for r in rows]
+        return grouped_table(lines, ["CUPS", "LEAGUE", "NAME"], groups, left=[1])
 
     @clan.command(name="compo", description="Town Hall composition of a clan")
-    @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)")
+    @app_commands.describe(clan=CLAN_OPTION)
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def clan_compo(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan, must_be_tracked=False)
         await interaction.response.defer()
+        e, view = await self.clan_page(interaction.guild_id, "compo", tag)
+        await interaction.followup.send(embed=e, view=view)
+
+    async def _page_compo(self, guild_id: int | None, tag: str, _: str) -> discord.Embed:
         members = await self._members(tag)
         rows = members.rows
         dist = th_distribution(r["town_hall"] for r in rows)
@@ -361,16 +465,19 @@ class Info(BaseCog):
         avg = sum(ths) / len(ths) if ths else 0
         e = await make_embed(
             self.bot,
-            interaction.guild_id,
-            title="Town Hall composition",
+            guild_id,
+            title=with_icon(ICONS["clan"], "Town Hall composition"),
             description="\n".join(p for p in (members.saved, render_th_distribution(dist)) if p),
         )
         clan_heading(e, members.clan_name, tag, members.badge)
         e.set_footer(text=plural(len(rows), "member") + (f" · average TH {avg:.2f}" if ths else ""))
-        await interaction.followup.send(embed=e)
+        return e
 
     @clan.command(name="donations", description="Season donation leaderboard for a clan")
-    @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)", season="Which season")
+    @app_commands.describe(
+        clan=CLAN_OPTION,
+        season=SEASON_OPTION,
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @app_commands.choices(season=SEASON_CHOICES)
     async def clan_donations(
@@ -380,88 +487,95 @@ class Info(BaseCog):
         season: app_commands.Choice[str] | None = None,
     ) -> None:
         tag = await resolve_clan(interaction, clan)
-        window = season_window(season)
-        rows = await stats.clan_donations(self.db, tag, window.id)
-        headers = ["#", "DON", "REC", "RATIO", "NAME"]
-        lines = [
-            (
-                i,
-                number(r["donations"]),
-                number(r["received"]),
-                f"{r['donations'] / r['received']:,.1f}" if r["received"] else "∞",
-                r["name"],
-            )
-            for i, r in enumerate(rows[:DONORS], 1)
-        ]
-        totals = donation_totals(sum(r["donations"] for r in rows), sum(r["received"] for r in rows))
-        room = name_room(lines, headers, gap=1, width=36)  # what a phone 393 points wide shows in a row
-        body = f"{totals}\n{rank_table(lines, headers, name_width=room, gap=1)}"
-        if len(rows) > DONORS:
-            body += f"\n… and {len(rows) - DONORS} more"
-        e = await make_embed(
-            self.bot,
-            interaction.guild_id,
-            title="Donations",
-            description=body if rows else f"No donations recorded {season_reach(window)}.",
-        )
+        e, view = await self.clan_page(interaction.guild_id, "donations", tag, season_window(season).id)
+        await interaction.response.send_message(embed=e, view=view)
+
+    async def _page_donations(self, guild_id: int | None, tag: str, season_id: str) -> discord.Embed:
+        window, now = season_by_id(season_id), datetime.now(UTC)
+        rows = await stats.clan_donations(self.db, tag, window.id, min(window.end, now))
+        if any(r["donations"] or r["received"] for r in rows):
+            body = donation_list(rows, over=window.end <= now)
+        else:
+            body = f"No donations recorded {season_reach(window)}."
+        title = with_icon(sym("ui_castle"), "Donations")
+        e = await make_embed(self.bot, guild_id, title=title, description=body)
         name, badge = await self._clan_name_badge(tag)
         clan_heading(e, name, tag, badge)
         e.set_footer(text=f"Season · {season_label(window)}")
-        await interaction.response.send_message(embed=e)
+        return e
 
     @clan.command(name="lastseen", description="When each member was last active (estimated)")
-    @app_commands.describe(clan="Clan tag or alias (defaults to this channel's clan)")
+    @app_commands.describe(clan=CLAN_OPTION)
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def clan_lastseen(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan)
+        e, view = await self.clan_page(interaction.guild_id, "lastseen", tag)
+        await interaction.response.send_message(embed=e, view=view)
+
+    async def _page_lastseen(self, guild_id: int | None, tag: str, _: str) -> discord.Embed:
         now = datetime.now(UTC)
         rows = await stats.lastseen_rows(self.db, tag, now)
         lines = [(ago(r["last_seen"], now), number(r["day_activity"]), r["name"]) for r in rows]
         body = rank_table(lines, ["SEEN", "24H", "NAME"])
-        e = await make_embed(self.bot, interaction.guild_id, title="Last seen", description=body)
+        if not all(r["last_seen"] for r in rows) and (since := await counted_since(self.db, tag, now)):
+            body += f"\n-# {MISSING}: not seen active since {tracking_began(since)}."
+        title = with_icon(ICONS["time"], "Last seen")
+        e = await make_embed(self.bot, guild_id, title=title, description=body)
         name, badge = await self._clan_name_badge(tag)
         clan_heading(e, name, tag, badge)
-        e.set_footer(
-            text="Estimated from observed activity (donations, attacks, upgrades, ...). "
-            "24H: times seen active in the last day. — means not seen since tracking began."
-        )
-        await interaction.response.send_message(embed=e)
+        e.set_footer(text=f"24H: {ACTIVITY}")
+        return e
 
     @clan.command(name="activity", description="Hourly activity graph over the last 7 days")
     @app_commands.autocomplete(clan=clan_autocomplete)
-    @app_commands.describe(clan="Clan tag or alias; leave empty for all server clans")
+    @app_commands.describe(clan="Clan tag or alias (default: every clan)")
     async def clan_activity(self, interaction: discord.Interaction, clan: str | None = None) -> None:
-        if clan:
-            tags = [await resolve_clan(interaction, clan)]
-        else:
-            tags = await self.db.get_guild_clans(interaction.guild_id)
-            if not tags:
-                tags = [await resolve_clan(interaction, None)]
-        settings = await self.db.get_guild_settings(interaction.guild_id)
-        offset = settings["timezone_offset_min"] or 0
-        rows = await stats.activity_hours(self.db, tags, datetime.now(UTC) - timedelta(days=7))
-        buckets = activity_histogram(rows, offset)
-        sign = "+" if offset >= 0 else "-"
-        tz = f"UTC{sign}{abs(offset) // 60:02d}:{abs(offset) % 60:02d}"
-        image = await self._activity_image(tags, buckets, tz, days=activity_days(rows, datetime.now(UTC)))
+        everyone = not clan and len(await self.db.get_guild_clans(interaction.guild_id)) > 1
+        tag = ALL if everyone else await resolve_clan(interaction, clan)
+        shown, view, files = await self.clan_page(interaction.guild_id, "activity", tag)
+        await interaction.response.send_message(**shown_as(shown), view=view, files=files)
+
+    async def _page_activity(self, guild_id: int | None, clan: str) -> tuple[Shown, list[discord.File]]:
+        """The lines above the picture and the picture, or an embed with both as text when it can't be
+        drawn."""
+        tags = await clans_of(self.db, guild_id, clan)
+        settings = await self.db.get_guild_settings(guild_id)
+        offset, now = settings["timezone_offset_min"] or 0, datetime.now(UTC)
+        rows = await stats.activity_week(self.db, tags, now)
+        buckets, tz = activity_histogram(rows, offset), zone_label(offset)
+        days = activity_days(rows, now.replace(minute=0, second=0, microsecond=0))
+        busiest, counted = busiest_hours(buckets, offset, now), f"Activity: {ACTIVITY}"
+        since = await self._linked_this_week(tags, now)
+        image = await self._activity_image(tags, buckets, tz, days=days)
         if image is not None:
-            await interaction.response.send_message(file=image)
-            return
+            notice = maintenance_notice(self.bot)
+            small = SEP.join([counted, f"Updated {ts(now)}"])
+            above = [f"-# {notice}" if notice else None, busiest, *since, f"-# {small}"]
+            return "\n".join(filter(None, above)), [image]
+        chart = render_histogram(buckets) if any(buckets) else cards.NO_ACTIVITY
         e = await make_embed(
             self.bot,
-            interaction.guild_id,
+            guild_id,
             title=await self._activity_title(tags),
-            description=render_histogram(buckets),
+            description="\n".join(filter(None, [busiest, chart, *since])),
+            timestamp=now,
         )
-        e.set_footer(text=f"Last 7 days, hours in {tz}")
-        await interaction.response.send_message(embed=e)
+        e.set_footer(text=f"Last {plural(days, 'day')}, hours in {tz} · {counted}")
+        return e, []
+
+    async def _linked_this_week(self, tags: list[str], now: datetime) -> list[str]:
+        """Small print for the clans that were only added in the last seven days: since when they count."""
+        week = Window("", now - timedelta(days=7), now + timedelta(days=1))
+        since = {tag: await counted_since(self.db, tag, week.start) for tag in tags}
+        names = {tag: (await self._clan_name_badge(tag))[0] or tag for tag in tags}
+        return since_lines(week, since, names)
 
     async def _activity_title(self, tags: list[str]) -> str:
         """ "Activity · Clan name" for one clan, "Activity · 12 clans" for several (within the
         256 characters a title may have)."""
         if len(tags) != 1:
             return f"Activity · {len(tags)} clans"
-        name, _ = await self._clan_name_badge(tags[0])
+        name = shown_name((await self._clan_name_badge(tags[0]))[0], "")
         return clip(f"Activity · {escape_markdown(name) if name else tags[0]}", 256)
 
     async def _activity_image(
@@ -469,13 +583,14 @@ class Info(BaseCog):
     ) -> discord.File | None:
         """The activity chart as an image, or None (logged) if it can't be drawn."""
         try:
-            title, badge = f"{len(tags)} clans", None
+            found = {tag: await self.db.get_clan_row(tag) for tag in tags}
+            names = tuple(shown_name(row["name"] if row else None, tag) for tag, row in found.items())
+            title, clans, badge = f"{len(tags)} clans", names, None
             if len(tags) == 1:
-                row = await self.db.get_clan_row(tags[0])
-                title = (row["name"] if row else None) or tags[0]
-                url = row["badge_url"] if row else None
+                [title], clans = names, (tags[0],)
+                url = found[tags[0]]["badge_url"] if found[tags[0]] else None
                 badge = (await cards.fetch_badges([url])).get(url) if url else None
-            card = cards.ActivityCard(title, ", ".join(tags), tuple(buckets), tz, days=days, badge=badge)
+            card = cards.ActivityCard(title, clans, tuple(buckets), tz, days, badge, tags=tuple(found))
             png = await asyncio.to_thread(cards.render_activity, card)
         except Exception:
             log.exception("Couldn't draw the activity chart for %s", tags)
@@ -492,17 +607,28 @@ class Info(BaseCog):
         rows = await stats.membership_history(self.db, tag)
         if player and not rows and await answered_not_followed(interaction, tag):
             return
+        if not interaction.response.is_done():
+            await interaction.response.defer()
+        try:
+            embeds, view = await render_player_page(self.bot, interaction.guild_id, tag, "history")
+        except API_ERRORS:  # also an account that was deleted or banned: what's stored of it stays
+            await interaction.followup.send(embed=await self._stored_history(interaction.guild_id, tag, rows))
+        else:
+            await interaction.followup.send(embeds=embeds, view=view)
+
+    async def _stored_history(self, guild_id: int | None, tag: str, rows: Sequence[Any]) -> discord.Embed:
+        """A player's joins and leaves, without what only their profile tells."""
         known = await self.db.get_player_row(tag)
         lines = membership_lines(rows) or ["No join/leave events recorded for this player."]
         e = await make_embed(
             self.bot,
-            interaction.guild_id,
-            title=f"{escape_markdown(known['name'])} ({tag})" if known else tag,
+            guild_id,
+            title=name_and_tag(known["name"] if known else None, tag),
             url=player_link(tag),
             description="\n".join(lines),
         )
         e.set_footer(text="Clan history · joins and leaves seen in tracked clans")
-        await send_answer(interaction, embed=e)
+        return e
 
     # ------------------------------------------------------------------ /player
 
@@ -522,7 +648,9 @@ class Info(BaseCog):
     ) -> None:
         await self._send_page(interaction, player, user, "profile")
 
-    @player.command(name="units", description="Troop, spell, hero and pet levels vs max for the TH")
+    @player.command(
+        name="units", description="Troop, spell, hero and pet levels compared with the Town Hall's max"
+    )
     @app_commands.describe(player=PLAYER_OPTION, user=USER_OPTION)
     @app_commands.autocomplete(player=player_autocomplete)
     async def player_units(
@@ -567,7 +695,7 @@ async def render_player_page(
     p = await client.coc.get_player(tag)
     db = client.db
     link = await db.get_link(p.tag)
-    title, url = f"{escape_markdown(p.name)} ({p.tag})", player_link(p.tag)
+    title, url = name_and_tag(p.name, p.tag), player_link(p.tag)
     if page == "profile":
         row = await db.get_player_row(p.tag)
         season = game_season().id
@@ -619,14 +747,14 @@ async def render_player_page(
 
 
 def player_page_view(page: str, tag: str, accounts: Sequence[Any] = ()) -> discord.ui.View:
-    """Profile · Units · Upgrades · Rushed · 🔄 on the first row, Clan History on the second (the
-    current page's button highlighted and disabled), and a menu of the owner's linked accounts
-    (when the player is linked and the owner has more than one)."""
+    """Profile · Units · Upgrades, and below them Rushed · Clan History · 🔄 (the current page's
+    button highlighted and disabled): two rows, as a phone has no room for more than three of them.
+    Then a menu of the owner's linked accounts (when the player is linked and the owner has more
+    than one)."""
     view = discord.ui.View(timeout=None)
-    for name in ("profile", "units", "upgrades", "rushed"):
-        view.add_item(PlayerPageButton(name, tag, current=name == page, row=0))
-    view.add_item(PlayerPageButton(page, tag, refresh=True, row=0))
-    view.add_item(PlayerPageButton("history", tag, current=page == "history", row=1))
+    for i, name in enumerate(("profile", "units", "upgrades", "rushed", "history")):
+        view.add_item(PlayerPageButton(name, tag, current=name == page, row=i // 3))
+    view.add_item(PlayerPageButton(page, tag, refresh=True, row=1))
     if len(accounts) > 1:
         view.add_item(PlayerAccountSelect(page, account_options(accounts, tag), row=2))
     return view

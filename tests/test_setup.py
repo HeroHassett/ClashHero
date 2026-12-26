@@ -6,11 +6,12 @@ from types import SimpleNamespace as NS
 
 import discord
 import pytest
-from test_autoroles import ELDER, MEMBER, Server, role_ids
+from test_autoroles import ELDER, MEMBER, Server, Tomorrow, role_ids
 from test_channel_checks import without
 from test_closed_channels import CLOSED, Bot, Channel
 from test_roster_flows import FUTURE, FakeInteraction
 
+from clashhero.cogs import autoroles as autoroles_cog
 from clashhero.cogs.autoroles import Autoroles
 from clashhero.cogs.setup import CHANNEL_PERMS, GUILD_PERMS, Setup, setup_list_embeds
 from clashhero.constants import CLAN_LOG_TYPES
@@ -49,7 +50,7 @@ def test_setup_list_embeds_one_per_clan_with_badge():
         "📜 **2** logs: Donation log, War attack feed",
         "📡 Live: Current war",
     ]
-    assert b.author.name == "#B (#B)" and b.author.icon_url is None
+    assert b.author.name == "#B" and b.author.icon_url is None
     assert b.description == "📜 No logs yet: `/logs panel`"
     assert whole.title == "Whole server"
     assert whole.description == "🔔 No reminders yet: `/reminders create`"
@@ -117,7 +118,7 @@ async def test_setup_list_names_everything_that_is_on(db):
             "🔔 **2** reminders",
             "📅 **1** scheduled board",
             "📋 **1** roster",
-            "🧱 CWL base layouts",
+            "🧱 CWL bases",
         ],
         "#D": ["📜 No logs yet: `/logs panel`", "🔔 **2** reminders"],
         "Whole server": [
@@ -229,24 +230,13 @@ async def test_setup_list_takes_a_text_channel_for_reminders(db):
 async def remove_clan(db, tag, server=None) -> str:
     """Runs /setup remove-clan on server 1 and returns the answer."""
     await db.add_guild_clan(1, tag)
-    sent = []
-
-    async def send_message(embed, **kw):
-        sent.append(embed.description)
-
-    bot = NS(db=db)
-    roles = Autoroles(bot)
-    bot.get_cog = {"Autoroles": roles}.get
-    cog = Setup(bot)
-    interaction = NS(
-        client=bot,
-        guild=server or Server(),
-        guild_id=1,
-        channel_id=None,
-        response=NS(send_message=send_message),
-    )
+    bot = Bot(db)
+    bot.get_cog = {"Autoroles": Autoroles(bot)}.get
+    cog, interaction = Setup(bot), FakeInteraction(bot)
+    interaction.guild = server or Server()
     await cog.setup_remove.callback(cog, interaction, tag)
-    return sent[0]
+    [(_, answer)] = interaction.followup.sent
+    return answer["embed"].description
 
 
 async def set_everything_up(db, guild_id, tag):
@@ -265,7 +255,7 @@ async def test_removing_a_clan_names_what_has_stopped(db):
     await set_everything_up(db, 1, "#2PP")
     assert await remove_clan(db, "#2PP") == (
         "✅ Unlinked `#2PP`. Its logs, live messages, scheduled boards, reminders, roster pings, war role "
-        "and CWL base layouts have stopped."
+        "and CWL bases have stopped."
     )
     assert not (await cwl_bases.get_settings(db, 1, "#2PP")).enabled
 
@@ -333,6 +323,19 @@ async def test_removing_a_clan_says_when_they_lose_them(db, settings, when):
     assert answer.split("\n")[1:] == [f"⚠️ **2** people lose the roles they have through it {when}."]
 
 
+async def test_removing_a_clan_once_more_starts_the_delay_anew(db, monkeypatch):
+    """It was removed yesterday and added again: the day the answer names is a day from now."""
+    server = await family_of_two_clans(db)
+    await autoroles.update_settings(db, 1, removal_delay_hours=24)
+    roles = Autoroles(NS(db=db))
+    await remove_clan(db, "#2PP", server)
+    await roles.sync_guild(server)
+    monkeypatch.setattr(autoroles_cog, "datetime", Tomorrow)
+    assert "after **24h**" in await remove_clan(db, "#2PP", server)
+    await roles.sync_guild(server)
+    assert [role_ids(m) for m in server.members[:3]] == [[MEMBER, ELDER], [ELDER], [MEMBER, ELDER]]
+
+
 async def test_removing_a_clan_doesnt_promise_to_take_a_role_the_bot_cant_take(db):
     server = await family_of_two_clans(db)
     server.roles[MEMBER].position = 20  # above the bot's own role: Carol keeps it
@@ -350,7 +353,7 @@ async def test_removing_a_clan_says_who_keeps_its_war_role(db):
     answer = await remove_clan(db, "#2PP", server)
     assert answer.split("\n") == [
         "✅ Unlinked `#2PP`. Its war role has stopped.",
-        "⚠️ **2** people keep <@&50> until you remove it.",
+        "⚠️ **2** people keep <@&50> until you take it from them.",
     ]
 
 

@@ -45,7 +45,7 @@ SERVER_LOG_TYPES: dict[str, str] = {
 
 # Live (auto-edited) message kinds stored in live_messages.kind.
 LIVE_KINDS: dict[str, str] = {
-    "clan_embed": "Clan showcase",
+    "clan_embed": "Clan overview",
     "war_embed": "Current war",
     "cwl_embed": "CWL round",
     "clan_games": "Clan Games leaderboard",

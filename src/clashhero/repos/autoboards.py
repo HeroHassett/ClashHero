@@ -4,14 +4,18 @@ A board is either *fixed* (posted once per slot: daily, weekly, at season end or
 reset) or *live* (one message edited every N minutes). ``last_run`` stores the slot that was last
 posted for fixed boards and the time of the last edit for live ones; :func:`claim_run` updates it
 with a compare-and-swap so a slot is claimed only once, and :func:`release_run` takes that back when
-Discord couldn't take the board.
+Discord couldn't take the board. ``message_id`` is the message to edit: a live board's, or a final post
+as long as its numbers aren't: wars of the season are still on, or the game's ranking isn't out.
 
 Clan Games go by calendar months, so a 28-day season ends in the middle of them or days before they
-start: for a Clan Games board "season end" is the end of the Clan Games.
+start: for a Clan Games board "season end" is the end of the Clan Games. On the other fixed schedules
+it's posted while they run and once with the final result; then it rests until the next ones, unless
+that post couldn't be sent (``failed``).
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
@@ -29,14 +33,14 @@ from clashhero.utils.seasons import (
 )
 
 BOARD_TYPES: dict[str, str] = {
-    "donations": "Season donations",
+    "donations": "Donations (season)",
     "trophies": "Trophies",
     "legends": "Ranked / legend leaderboard",
-    "war_stats": "War hit rates (season)",
+    "war_stats": "War attacks (season)",
     "war_results": "War results (season)",
     "clan_games": "Clan Games",
-    "capital": "Capital contributions (season)",
-    "activity": "Most active (season)",
+    "capital": "Capital Gold contributions (season)",
+    "activity": "Activity (season)",
 }
 
 SCHEDULES: dict[str, str] = {
@@ -55,8 +59,8 @@ MAX_LIVE_MINUTES = 1440
 DEFAULT_LIVE_MINUTES = 30
 MAX_BOARDS_PER_GUILD = 25
 
-# Season-end and reset boards wait a few minutes so the final polls of the period land first.
-SETTLE = timedelta(minutes=5)
+# A board about a time that has just ended waits for its last battles: the game shows some minutes later.
+SETTLE = timedelta(minutes=15)
 # A fixed slot missed (e.g. bot offline) is still posted if we're back within this window.
 GRACE: dict[str, timedelta] = {
     "daily": timedelta(hours=2),
@@ -118,7 +122,7 @@ class Schedule:
     minute: int | None = None
     weekday: int | None = None
     interval_minutes: int | None = None
-    clan_games: bool = False  # the schedule of a Clan Games board
+    board: str | None = None  # the BOARD_TYPES one it's for: two of them aren't about a season
 
     def __post_init__(self) -> None:
         if self.kind not in SCHEDULES:
@@ -141,7 +145,7 @@ class Schedule:
             row["minute"],
             row["weekday"],
             row["interval_min"],
-            clan_games=row["board_type"] == "clan_games",
+            row["board_type"],
         )
 
     @property
@@ -149,8 +153,15 @@ class Schedule:
         return self.kind == "live"
 
     @property
-    def settle(self) -> timedelta:
-        return SETTLE if self.kind in ("season_end", "legend_reset") else timedelta(0)
+    def clan_games(self) -> bool:
+        return self.board == "clan_games"
+
+    @property
+    def looks_back(self) -> bool:
+        """Whether it's a weekly board that is about the season before on the first day of one. The new one
+        has nothing to show yet, and the end of the old one would be on no weekly board. A trophies board
+        isn't about a season: it has the trophies of now."""
+        return self.kind == "weekly" and self.board not in ("trophies", "clan_games")
 
     def describe(self) -> str:
         if self.kind == "daily":
@@ -162,6 +173,11 @@ class Schedule:
         if self.kind == "legend_reset":
             return "At the legend-day reset (05:00 UTC)"
         return f"Live, every {self.interval_minutes} min"
+
+
+def games_over(games: Window, now: datetime) -> bool:
+    """Whether Clan Games are over and their last points in (as SETTLE says, that takes some minutes)."""
+    return _utc(now) >= games.end + SETTLE
 
 
 def _ended_games(now: datetime) -> Window:
@@ -194,30 +210,55 @@ def next_slot(s: Schedule, now: datetime, anchor: datetime | None = None) -> dat
 
 
 def post_time(s: Schedule, slot: datetime) -> datetime:
-    """When a slot is actually posted (season-end/reset boards wait for the final polls)."""
-    return slot + s.settle
+    """When a slot is actually posted (SETTLE)."""
+    if s.kind in ("season_end", "legend_reset"):
+        return slot + SETTLE
+    return max(slot, game_season(slot).start + SETTLE) if s.looks_back else slot
+
+
+def _passed_slot(s: Schedule, now: datetime, anchor: datetime | None = None) -> datetime:
+    """The latest slot whose post time has come."""
+    slot = previous_slot(s, now, anchor)
+    return slot if post_time(s, slot) <= _utc(now) else previous_slot(s, slot - timedelta(seconds=1), anchor)
 
 
 def initial_last_run(s: Schedule, now: datetime, anchor: datetime | None = None) -> datetime | None:
     """``last_run`` for a new board: every slot whose post time has passed counts as done, so the
     first scheduled post is the next one. Live boards start empty (posted straight away)."""
-    if s.is_live:
-        return None
-    return previous_slot(s, _utc(now) - s.settle, anchor)
+    return None if s.is_live else _passed_slot(s, now, anchor)
+
+
+def _games_before(slot: datetime) -> Window:
+    """The latest Clan Games of which there's something to show at ``slot``."""
+    return latest_clan_games(slot - timedelta(seconds=1))
+
+
+def _rests(s: Schedule, slot: datetime, last_run: datetime | None, failed: bool) -> bool:
+    """Whether a Clan Games board would only repeat itself at ``slot``: its last post has the final result
+    of the latest games already."""
+    if not s.clan_games or last_run is None or failed:
+        return False
+    return games_over(_games_before(slot), last_run)
 
 
 def due_slot(
-    s: Schedule, now: datetime, last_run: datetime | None, anchor: datetime | None = None
+    s: Schedule,
+    now: datetime,
+    last_run: datetime | None,
+    anchor: datetime | None = None,
+    *,
+    failed: bool = False,
 ) -> datetime | None:
-    """The slot to post right now, or None. Store the returned value as the new ``last_run``."""
+    """The slot to post right now, or None. Store the returned value as the new ``last_run``. ``failed``:
+    whether the last post couldn't be sent."""
     now = _utc(now)
     if s.is_live:
         interval = timedelta(minutes=s.interval_minutes or DEFAULT_LIVE_MINUTES)
         if last_run is None or now >= _utc(last_run) + interval - LIVE_SLACK:
             return now
         return None
-    slot = previous_slot(s, now - s.settle, anchor)
-    if last_run is not None and slot <= _utc(last_run):
+    slot = _passed_slot(s, now, anchor)
+    if (last_run is not None and slot <= _utc(last_run)) or _rests(s, slot, last_run, failed):
         return None
     if now - post_time(s, slot) > GRACE[s.kind]:
         return None  # missed while offline; wait for the next slot
@@ -230,31 +271,54 @@ def can_wait(s: Schedule, slot: datetime, now: datetime) -> bool:
 
 
 def next_post_time(
-    s: Schedule, now: datetime, last_run: datetime | None, anchor: datetime | None = None
+    s: Schedule,
+    now: datetime,
+    last_run: datetime | None,
+    anchor: datetime | None = None,
+    *,
+    failed: bool = False,
 ) -> datetime:
-    """When the board will next be posted / edited (for display)."""
+    """When the board will next be posted / edited (for display). ``failed`` as for :func:`due_slot`."""
     now = _utc(now)
     if s.is_live:
         if last_run is None:
             return now
         return max(now, _utc(last_run) + timedelta(minutes=s.interval_minutes or DEFAULT_LIVE_MINUTES))
-    if due_slot(s, now, last_run, anchor) is not None:
+    if due_slot(s, now, last_run, anchor, failed=failed) is not None:
         return now
-    return post_time(s, next_slot(s, now - s.settle, anchor))
+    slot = next_slot(s, _passed_slot(s, now, anchor), anchor)
+    if _rests(s, slot, last_run, failed):
+        slot = next_slot(s, next_clan_games(_games_before(slot)).start, anchor)
+    return post_time(s, slot)
 
 
 def reference_time(s: Schedule, slot: datetime | None, now: datetime) -> datetime:
-    """The moment whose season/day a post describes. Season-end and reset posts describe the
-    period that just ended; everything else the current one (the latest Clan Games stay the ones
-    that just ended until the next start)."""
-    if slot is not None and s.kind in ("season_end", "legend_reset") and not s.clan_games:
-        return _utc(slot) - timedelta(seconds=1)
-    return _utc(now)
+    """The moment whose season/day a post describes. Season-end and reset posts describe the period that
+    just ended, and so do most weekly ones on the first day of a season (:attr:`Schedule.looks_back`).
+    Everything else describes the current one (the latest Clan Games stay the ones that just ended until
+    the next start). ``slot`` None: a board posted by hand. A season-end one has the last season then too,
+    a reset one today."""
+    now, second = _utc(now), timedelta(seconds=1)
+    if s.clan_games:
+        return now
+    if s.kind == "season_end":
+        return _utc(slot or previous_slot(s, now)) - second
+    if s.kind == "legend_reset" and slot is not None:
+        return _utc(slot) - second
+    season = game_season(now).start
+    return season - second if s.looks_back and _utc(slot or now) < season + timedelta(days=1) else now
 
 
 def board_clans(row: Any) -> list[str]:
     """Stored clan tags; empty means every clan linked to the server at post time."""
     return (row["clans"] or "").split()
+
+
+def shown_clans(row: Any, linked: Sequence[str]) -> list[str]:
+    """The clans a board shows, of those ``linked`` to its server now. Without any it has stopped, until
+    one is added again."""
+    stored = board_clans(row)
+    return [t for t in stored if t in linked] if stored else list(linked)
 
 
 # ------------------------------------------------------------------ storage
@@ -306,10 +370,6 @@ async def all_boards(db: Database) -> list[Row]:
     return await db.fetchall("SELECT * FROM autoboards ORDER BY id")
 
 
-async def count_boards(db: Database, guild_id: int) -> int:
-    return await db.fetchval("SELECT COUNT(*) FROM autoboards WHERE guild_id = ?", (guild_id,), 0)
-
-
 async def delete_board(db: Database, guild_id: int, board_id: int) -> bool:
     n = await db.execute_rowcount(
         "DELETE FROM autoboards WHERE guild_id = ? AND id = ?", (guild_id, board_id)
@@ -323,12 +383,24 @@ async def delete_board_by_id(db: Database, board_id: int) -> None:
 
 async def claim_run(db: Database, board_id: int, expected: str | None, new: datetime) -> bool:
     """Set ``last_run`` to ``new`` only if it still equals ``expected`` (the value read before
-    deciding the board was due). False means someone else already handled this slot."""
+    deciding the board was due). False means someone else already handled this slot. The post of a
+    fixed board's slot before isn't edited any more."""
     n = await db.execute_rowcount(
-        "UPDATE autoboards SET last_run = ? WHERE id = ? AND last_run IS ?",
+        "UPDATE autoboards SET last_run = ?, message_id = CASE schedule WHEN 'live' THEN message_id END "
+        "WHERE id = ? AND last_run IS ?",
         (to_iso(new), board_id, expected),
     )
     return n > 0
+
+
+async def set_failed(db: Database, board_id: int, failed: bool) -> None:
+    """Whether the last post couldn't be sent (it isn't tried again before the next slot)."""
+    await db.execute("UPDATE autoboards SET failed = ? WHERE id = ?", (int(failed), board_id))
+
+
+async def make_due(db: Database, board_id: int) -> None:
+    """Have a live board edited at the next chance, whatever is left of its interval."""
+    await db.execute("UPDATE autoboards SET last_run = NULL WHERE id = ?", (board_id,))
 
 
 async def release_run(db: Database, board_id: int, claimed: datetime, last_run: str | None) -> None:

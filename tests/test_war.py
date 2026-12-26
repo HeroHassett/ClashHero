@@ -1,5 +1,6 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
+from itertools import permutations
 from types import SimpleNamespace as NS
 
 import discord
@@ -11,6 +12,7 @@ from clashhero.cogs._war_embeds import (
     lineup_embed,
     period_bounds,
     th_columns,
+    triple_rate_lines,
     war_overview_embed,
 )
 from clashhero.repos import war as wr
@@ -39,6 +41,15 @@ async def add_member(db, war_id, tag, name, th, pos, opp=False):
         "VALUES (?,?,?,?,?,?)",
         (war_id, tag, name, th, pos, int(opp)),
     )
+
+
+async def in_clan(db, *players, clan="#C"):
+    """The clan's members now (tag, name). Whoever isn't one has left it."""
+    for player in players:
+        await db.execute(
+            "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, ?, ?, 'x')",
+            (*player, clan),
+        )
 
 
 async def add_attack(
@@ -163,20 +174,35 @@ async def test_player_war_history(db, seeded):
 
 
 async def test_period_filter_excludes_old_wars(db, seeded):
-    since, until, _ = period_bounds("7d", NOW)
+    week = period_bounds("7d", NOW)
     w = await add_war(db, days_ago=40)
     await add_member(db, w, "#A", "Alice", 16, 1)
     await add_attack(db, w, 1, "#A", "#Z", 0, 10.0, 16, 16)
-    rows = dict(await wr.attack_leaderboard(db, ["#C"], since=since, until=until))
+    rows = dict(await wr.attack_leaderboard(db, ["#C"], since=week.since, until=week.until))
     assert rows["#A"].attacks == 2
 
 
 def test_period_bounds():
-    since, until, label = period_bounds("30d", NOW)
-    assert since == NOW - timedelta(days=30) and until is None
-    s, u, _ = period_bounds("last_season", NOW)
-    assert s < u <= NOW
-    assert period_bounds("all", NOW)[:2] == (None, None)
+    month = period_bounds("30d", NOW)
+    assert month.since == NOW - timedelta(days=30) and month.until is None
+    last = period_bounds("last_season", NOW)
+    assert last.since < last.until <= NOW
+    ever = period_bounds("all", NOW)
+    assert ever.since is None and ever.until is None
+    assert period_bounds(None, NOW) == month
+
+
+def test_a_season_is_named_by_its_days():
+    """ "Last season" in a message from last week says nothing about which days were counted."""
+    this, last = period_bounds("season", NOW), period_bounds("last_season", NOW)
+    assert (this.label, last.label) == ("season Nov 2 – Nov 30, 2026", "season Oct 5 – Nov 2, 2026")
+    assert this.reach == "since the season started on Nov 2"
+    assert last.reach == "in the season Oct 5 – Nov 2, 2026"
+    # Its id is the season's own, so a button stays with it once the next one has begun.
+    later = NOW + timedelta(days=28)
+    again = period_bounds(this.id, later)
+    assert (again.since, again.until, again.label) == (this.since, this.until, this.label)
+    assert again.reach == "in the season Nov 2 – Nov 30, 2026"
 
 
 def test_cwl_standings_win_bonus_and_prep():
@@ -265,7 +291,7 @@ async def test_cwl_history_counts_every_attack_on_a_base_like_the_defense_page(d
     [row] = await wr.player_cwl_history(db, ["#A"])
     assert (page.defenses, page.stars_allowed) == (2, 5)
     assert (row["defenses"], row["stars_allowed"]) == (2, 5)
-    assert "**2** defenses" in cwl_season_block([row]) and "**5** stars allowed" in cwl_season_block([row])
+    assert "**2** defenses" in cwl_season_block([row]) and "**5** stars against" in cwl_season_block([row])
 
 
 async def test_cwl_history_clan_name_and_stored_position(db):
@@ -465,11 +491,59 @@ def test_th_columns():
     assert th_columns([], []) == ([], [])
 
 
+ALICE = {"#A": "Alice"}
+
+
+async def fought_war(db, opp, *made, days_ago=1, war_type="random"):
+    """An ended war with the attacks ``made``: (who, stars) or (who, stars, how many of them are new), in
+    the order they were made."""
+    w = await add_war(db, war_type=war_type, days_ago=days_ago, opp=opp, per=1 if war_type == "cwl" else 2)
+    for pos, tag in enumerate(dict.fromkeys(who for who, *_ in made), 1):
+        await add_member(db, w, tag, f"Player {tag}", 16, pos)
+    for order, (who, stars, *new) in enumerate(made, 1):
+        share = 100.0 if stars == 3 else 50.0
+        new_stars = new[0] if new else None
+        await add_attack(db, w, order, who, f"#X{order}", stars, share, 16, 16, new_stars=new_stars)
+    return w
+
+
+async def history_page(db, accounts=ALICE, period="all", war_type=None, **kw):
+    """The page for these accounts (their names by tag), at the time the tests play."""
+    time = period_bounds(period, NOW)
+    h = await wr.player_war_history(db, list(accounts), since=time.since, until=time.until, war_type=war_type)
+    return history_embed("Alice", time, h, discord.Color.blue(), accounts=accounts, **kw)
+
+
+def recent_lines(e):
+    """The lines of the recent attacks, by the name of their field (no-break spaces as plain ones)."""
+    return {
+        f.name: f.value.replace("\u00a0", " ").split("\n")
+        for f in e.fields
+        if f.name not in ("Offense", "Defense", "Three-star rate")
+    }
+
+
+def ago(days, style="R"):
+    return f"<t:{int((NOW - timedelta(days=days)).timestamp())}:{style}>"
+
+
+@pytest.fixture
+def real_icons(monkeypatch):
+    """Icons as long as the ones in Discord: three stars alone are 100 letters."""
+    names = ("ui_star_old", "ui_star_new", "ui_arrow_down", "th16", "th17")
+    icons = {n: f"<:{n}:13000000000000003{i:02}>" for i, n in enumerate(names, 10)}
+    monkeypatch.setattr(EMOJIS, "_by_name", icons)
+    return icons
+
+
 async def test_history_embed(db, seeded):
     h = await wr.player_war_history(db, ["#A"])
-    e = history_embed("Alice", "all time", h, discord.Color.blue(), tag="#A")
+    e = history_embed("Alice", period_bounds("all"), h, discord.Color.blue(), accounts=ALICE, tag="#A")
     assert (e.title, e.url) == ("Alice (#A)", player_link("#A"))
-    assert e.description == "⚔️ **War history** · Regular wars and CWL · all time · **1** war"
+    assert e.description.split("\n") == [
+        "⚔️ **War history** · Regular wars and CWL · all time · **1** war",
+        f"-# First war on record: {ago(1, 'D')}",
+    ]
     offense, defense, rates, recent = (f.value for f in e.fields)
     assert [f.name for f in e.fields] == ["Offense", "Defense", "Three-star rate", "Recent attacks"]
     assert offense.split("\n") == ["⚔️ **2** attacks", "★ **2.50** avg stars", "**90.0%** avg destruction"]
@@ -480,14 +554,184 @@ async def test_history_embed(db, seeded):
     ]
     assert rates.split("\n") == [
         "★★★ **50%** of all attacks (1/2)",
-        "**50%** as the first hit on a base (1/2)",
         "**100%** against a higher Town Hall (1/1)",
         "**0%** against the same Town Hall (0/1)",
-        "**–** against a lower Town Hall (0/0)",
     ]
-    assert recent.split("\n") == ["★★☆ **80%** TH16 → TH16 vs Opp", "★★★ **100%** TH16 → TH17 vs Opp"]
-    several = history_embed("Ann (2 accounts)", "all time", h, discord.Color.blue())
+    # A no-break space inside an attack: a line that's too long breaks between two of them.
+    attacks = "★★★\u00a0**100%**\u00a0TH17 ★★☆\u00a0**80%**\u00a0TH16"
+    assert recent.split("\n") == [f"vs Opp · {ago(1)}", attacks]
+    assert e.timestamp and not e.footer.text
+    several = history_embed("Ann (2 accounts)", period_bounds("all"), h, discord.Color.blue(), accounts=ALICE)
     assert (several.title, several.url) == ("Ann (2 accounts)", None)
+
+
+def test_the_three_star_rate_says_nothing_twice():
+    """A line for what only some of the attacks were: none of them says nothing, all of them the same as
+    the first line."""
+
+    def summary(*attacks):
+        rows = [
+            {"stars": stars, "destruction": 100, "is_fresh": first, "attacker_th": 16, "defender_th": th}
+            for stars, first, th in attacks
+        ]
+        return wr.summarize_attacks(rows)
+
+    assert triple_rate_lines(summary((3, 1, 16), (2, 1, 16))) == "★★★ **50%** of all attacks (1/2)"
+    mixed = summary((3, 1, 17), (2, 0, 16), (3, 1, 15))
+    assert triple_rate_lines(mixed).split("\n") == [
+        "★★★ **67%** of all attacks (2/3)",
+        "**100%** as the first attack on a base (2/2)",
+        "**100%** against a higher Town Hall (1/1)",
+        "**0%** against the same Town Hall (0/1)",
+        "**100%** against a lower Town Hall (1/1)",
+    ]
+
+
+async def test_recent_attacks_stand_below_their_war(db):
+    await fought_war(db, "Old", ("#A", 3), ("#A", 1), days_ago=9)
+    await fought_war(db, "League_1", ("#A", 2), days_ago=2, war_type="cwl")
+    assert recent_lines(await history_page(db)) == {
+        "Recent attacks": [
+            f"vs League\\_1 · {ago(2)} · CWL",
+            "★★☆ **50%** TH16",
+            f"vs Old · {ago(9)}",
+            "★★★ **100%** TH16 ★☆☆ **50%** TH16",  # in the order they were made
+        ]
+    }
+
+
+async def test_a_war_is_as_long_ago_as_its_battle_day(db):
+    war = await fought_war(db, "Opp", ("#A", 3), days_ago=4)
+    await db.execute(
+        "UPDATE wars SET start_time = ? WHERE id = ?", ((NOW - timedelta(days=3)).isoformat(), war)
+    )
+    assert recent_lines(await history_page(db))["Recent attacks"][0] == f"vs Opp · {ago(3)}"
+
+
+async def test_with_several_accounts_each_ones_attacks_stand_with_its_name(db):
+    await fought_war(db, "Opp", ("#B", 1), ("#A", 3), ("#B", 2), ("#A", 1), ("#D", 3))
+    await fought_war(db, "Older", ("#B", 3), days_ago=5)
+    accounts = {"#A": "Al_ice", "#B": "Bob", "#D": "Dee"}
+    assert recent_lines(await history_page(db, accounts)) == {
+        "Recent attacks": [
+            f"vs Opp · {ago(1)}",
+            "**Al\\_ice**",
+            "★★★ **100%** TH16 ★☆☆ **50%** TH16",
+            "**Bob**",
+            "★☆☆ **50%** TH16 ★★☆ **50%** TH16",
+            "**Dee** ★★★ **100%** TH16",
+            f"vs Older · {ago(5)}",
+            "**Bob** ★★★ **100%** TH16",
+        ]
+    }
+
+
+async def test_accounts_of_the_same_name_have_their_tag(db):
+    await fought_war(db, "Opp", ("#A", 3), ("#B", 1))
+    assert recent_lines(await history_page(db, {"#A": "Alice", "#B": "Alice"}))["Recent attacks"][1:] == [
+        "**Alice (#A)** ★★★ **100%** TH16",
+        "**Alice (#B)** ★☆☆ **50%** TH16",
+    ]
+
+
+async def test_a_name_too_wide_for_a_phone_stands_above_its_attack(db):
+    await fought_war(db, "Opp", ("#A", 3), ("#B", 3))
+    wide = "龙" * 15
+    assert recent_lines(await history_page(db, {"#A": wide, "#B": "Bob"}))["Recent attacks"][1:] == [
+        f"**{wide}**",
+        "★★★ **100%** TH16",
+        "**Bob** ★★★ **100%** TH16",
+    ]
+
+
+async def test_the_recent_attacks_are_only_divided_between_two_wars(db, real_icons):
+    """In two fields, the second with a name of its own: a field without one leaves a hole."""
+    for n in range(1, 8):
+        await fought_war(db, f"Opp {n}", ("#A", 3), ("#A", 3), days_ago=n)
+    e = await history_page(db)
+    recent, earlier = recent_lines(e).items()
+    assert (recent[0], earlier[0]) == ("Recent attacks", "Earlier attacks")
+    lines = recent[1] + earlier[1]
+    assert lines[::2] == [f"vs Opp {n} · {ago(n)}" for n in range(1, 6)]  # the last ten attacks
+    assert earlier[1][0].startswith("vs ")
+    assert all(line.count("100%") == 2 for line in lines[1::2])
+    assert all(len(f.value) <= 1024 for f in e.fields)
+
+
+async def test_the_oldest_war_on_the_list_is_shown_whole(db):
+    """With one of its two attacks it would look as if the other one had been missed."""
+    for n in range(1, 10):
+        await fought_war(db, f"League {n}", ("#A", 3), days_ago=n, war_type="cwl")
+    await fought_war(db, "Opp", ("#A", 1), ("#A", 2), days_ago=20)
+    await fought_war(db, "Older", ("#A", 3), days_ago=30)
+    lines = [line for part in recent_lines(await history_page(db)).values() for line in part]
+    assert lines[-2:] == [f"vs Opp · {ago(20)}", "★☆☆ **50%** TH16 ★★☆ **50%** TH16"]
+
+
+FIVE = {f"#{c}": f"Account {c}" for c in "PYLQG"}
+
+
+async def test_a_war_with_too_many_accounts_for_one_field_is_divided_between_two_of_them(db, real_icons):
+    """Ten attacks of five accounts are more than a field holds: nobody's are left out, and the rest
+    stands below the same war again."""
+    await fought_war(db, "Opp", *[(tag, 3) for tag in [*FIVE, *FIVE]])
+    (first, above), (second, below) = recent_lines(await history_page(db, FIVE)).items()
+    assert (first, second) == ("Recent attacks", "Recent attacks (cont.)")
+    assert above[0] == below[0] == f"vs Opp · {ago(1)}"
+    lines = above[1:] + below[1:]
+    assert lines[::2] == [f"**{name}**" for name in FIVE.values()]
+    assert all(line.count("100%") == 2 for line in lines[1::2])
+
+
+async def test_an_earlier_war_that_goes_on_has_the_name_of_its_field(db, real_icons):
+    await fought_war(db, "New", ("#P", 3), days_ago=1)
+    await fought_war(db, "Opp", *[(tag, 3) for tag in [*FIVE, *FIVE]], days_ago=2)
+    assert {name: lines[0] for name, lines in recent_lines(await history_page(db, FIVE)).items()} == {
+        "Recent attacks": f"vs New · {ago(1)}",
+        "Earlier attacks": f"vs Opp · {ago(2)}",
+        "Earlier attacks (cont.)": f"vs Opp · {ago(2)}",
+    }
+
+
+async def test_a_silver_star_is_explained_where_there_is_one(db, real_icons):
+    await fought_war(db, "Opp", ("#A", 3, 3), days_ago=1)
+    assert not (await history_page(db)).footer.text
+    await fought_war(db, "Older", ("#A", 2, 1), days_ago=2)
+    e = await history_page(db)
+    assert e.footer.text == "Silver star = already won by an earlier attack"
+    # Silver for the star an earlier attack had taken, gold for the new one.
+    stars, share, hall = e.fields[-1].value.split("\n")[-1].split("\u00a0")
+    assert stars.startswith(real_icons["ui_star_old"] + real_icons["ui_star_new"])
+    assert (share, hall) == ("**50%**", real_icons["th16"])
+
+
+async def test_history_says_when_its_first_war_was(db):
+    """The bot knows nothing of the wars before it, so "last 30 days" may be fewer."""
+    await fought_war(db, "First", ("#A", 3), days_ago=20)
+    await fought_war(db, "Second", ("#A", 3), days_ago=3)
+    line = f"\n-# First war on record: {ago(20, 'D')}"
+    assert (await history_page(db, period="30d")).description.endswith(f"**2** wars{line}")
+    assert (await history_page(db, period="all")).description.endswith(line)
+    assert (await history_page(db, period="7d")).description.endswith("**1** war")  # all of them are known
+    none = await history_page(db, period="60d", war_type="friendly", kind_label="Friendly wars")
+    assert none.description == f"⚔️ **War history**\nNo friendly wars recorded in the last 60 days.{line}"
+    assert not none.fields
+
+
+async def test_the_first_war_is_of_the_kind_the_page_counts(db):
+    """The bot also loads the CWL rounds from before it knew the clan, but no regular wars."""
+    await fought_war(db, "League", ("#A", 3), days_ago=40, war_type="cwl")
+    await fought_war(db, "First", ("#A", 3), days_ago=20)
+    for war_type, first in (("random", 20), ("cwl", 40), (wr.COMPETITIVE, 40), ("friendly", 40)):
+        page = await history_page(db, period="60d", war_type=war_type)
+        assert page.description.endswith(f"\n-# First war on record: {ago(first, 'D')}"), war_type
+
+
+async def test_only_a_war_that_was_fought_is_the_first_on_record(db):
+    prep = await add_war(db, state="preparation", days_ago=0, opp="Next")
+    await add_member(db, prep, "#A", "Alice", 16, 1)
+    none = await history_page(db, period="30d")
+    assert none.description == "⚔️ **War history**\nNo regular wars or CWL recorded in the last 30 days."
 
 
 async def test_a_war_that_hasnt_started_is_no_war_fought(db, seeded):
@@ -512,8 +756,9 @@ async def test_history_shows_dashes_for_averages_of_nothing(db):
     w = await add_war(db)
     await add_member(db, w, "#B", "Bob", 15, 1)  # never attacked, and nobody attacked him
     h = await wr.player_war_history(db, ["#B"])
-    e = history_embed("Bob", "all time", h, discord.Color.blue())
-    offense, defense, *_ = (f.value for f in e.fields)
+    e = history_embed("Bob", period_bounds("all"), h, discord.Color.blue(), accounts={"#B": "Bob"})
+    assert [f.name for f in e.fields] == ["Offense", "Defense"]  # "0 attacks" says it: no rate of nothing
+    offense, defense = (f.value for f in e.fields)
     assert offense.split("\n") == [
         "⚔️ **0** attacks",
         "▼ **2** missed",
@@ -532,28 +777,15 @@ def test_history_without_a_war_is_one_sentence():
         wars=0, offense=wr.summarize_attacks([]), defense=wr.summarize_defenses([]), recent=[]
     )
     for kind, period, text in (
-        ("Regular wars and CWL", "last 90 days", "No regular wars or CWL recorded in the last 90 days."),
-        ("Regular wars", "last 7 days", "No regular wars recorded in the last 7 days."),
-        ("CWL", "this season", "No CWL wars recorded this season."),
-        ("Friendly wars", "last season", "No friendly wars recorded last season."),
-        ("All wars", "all time", "No wars recorded yet."),
+        ("Regular wars and CWL", "90d", "No regular wars or CWL recorded in the last 90 days."),
+        ("Regular wars", "7d", "No regular wars recorded in the last 7 days."),
+        ("CWL", "season", "No CWL wars recorded since the season started on Nov 2."),
+        ("Friendly wars", "last_season", "No friendly wars recorded in the season Oct 5 – Nov 2, 2026."),
+        ("All wars", "all", "No wars recorded yet."),
     ):
-        e = history_embed("Ann", period, none, discord.Color.blue(), kind_label=kind)
+        time = period_bounds(period, NOW)
+        e = history_embed("Ann", time, none, discord.Color.blue(), accounts={"#A": "Ann"}, kind_label=kind)
         assert (e.description, e.fields) == (f"⚔️ **War history**\n{text}", [])
-
-
-async def test_history_embed_icons(db, seeded, monkeypatch):
-    icons = ("ui_star_old", "ui_star_new", "ui_star_empty", "ui_arrow_down", "th16", "th17")
-    monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:1>" for n in icons})
-    await db.execute("UPDATE war_attacks SET new_stars = 1 WHERE attack_order = 2")  # 1 of its 2 stars new
-    h = await wr.player_war_history(db, ["#A"])
-    h.offense.missed = 1
-    e = history_embed("Alice", "all time", h, discord.Color.blue(), tag="#A")
-    assert "<:ui_arrow_down:1> **1** missed" in e.fields[0].value
-    # Silver for a star an earlier attack already took, gold for new ones, empty for the rest.
-    assert e.fields[3].value.split("\n")[0] == (
-        "<:ui_star_old:1><:ui_star_new:1><:ui_star_empty:1> **80%** <:th16:1> → <:th16:1> vs Opp"
-    )
 
 
 # ------------------------------------------------------------------ commands
@@ -579,7 +811,7 @@ class Sent:
 def interaction_for(db, coc=None):
     from clashhero.cogs.war import War
 
-    bot = NS(db=db, coc=coc)
+    bot = NS(db=db, coc=coc, get_guild=lambda gid: None)
     reply = Sent()
     interaction = NS(client=bot, guild_id=1, channel_id=10, user=NS(id=5), response=reply, followup=reply)
     return War(bot), interaction, reply.sent
@@ -606,7 +838,7 @@ async def test_remaining_pings_in_the_message_when_asked(db, monkeypatch):
     cog, interaction, sent = interaction_for(db, Coc())
     await War.remaining.callback(cog, interaction, None, mention=True)
     [msg] = sent
-    assert msg["content"] == "<@77>"  # mentions inside an embed never notify
+    assert msg["content"] == "<@77>\n(1 more not linked)"  # mentions inside an embed never notify
     assert msg["allowed_mentions"].users is True
     assert "**2.** TH15 Bob <@77>" in msg["embed"].description
     assert msg["embed"].author.name == "Us"
@@ -660,13 +892,13 @@ async def test_calls_show_the_clan_from_the_clan_row_for_old_wars(db, seeded):
         "VALUES ('#C', 'Heroes', 'https://b/h.png', 'x')"
     )
     await db.execute("UPDATE wars SET state = 'inWar' WHERE id = ?", (seeded,))
-    await wr.set_caller(db, 1, seeded, 2, player_tag="#A", user_id=5, note=None, assigned_by=5)
+    await wr.set_caller(db, 1, seeded, 2, player_tag="#B", user_id=6, note=None, assigned_by=6)
     cog, interaction, sent = interaction_for(db)
     await War.caller_list.callback(cog, interaction, None)
     e = sent[0]["embed"]
     assert (e.author.name, e.author.icon_url) == ("Heroes", "https://b/h.png")
     assert e.title == "War calls vs Opp"
-    assert e.description == "**2.** TH16 Yan ★★☆ → **Alice** <@5>"  # Alice took 2★ on Yan
+    assert e.description == "**2.** TH16 Yan ★★☆ → **Bob** <@6>"  # Alice took 2★ on Yan
     assert e.footer.text == "1 of 2 bases claimed"
 
 
@@ -766,7 +998,7 @@ def test_a_note_leaves_room_for_the_other_claims():
 
 async def test_history_for_last_season_leaves_out_this_season(db):
     from clashhero.cogs.war import War
-    from clashhero.utils.seasons import game_season, previous_game_season
+    from clashhero.utils.seasons import game_season, previous_game_season, season_label
 
     async def war_starting(prep: datetime, opp: str) -> int:
         war_id = await db.execute(
@@ -790,7 +1022,8 @@ async def test_history_for_last_season_leaves_out_this_season(db):
     cog, interaction, sent = interaction_for(db)
     await War.history.callback(cog, interaction, None, None, NS(value="last_season"), None)
     e = sent[0]["embed"]
-    assert e.description == "⚔️ **War history** · Regular wars and CWL · last season · **1** war"
+    days = season_label(previous_game_season())
+    assert e.description.startswith(f"⚔️ **War history** · Regular wars and CWL · season {days} · **1** war")
     offense, defense = e.fields[0].value, e.fields[1].value
     assert offense.split("\n")[0] == "⚔️ **2** attacks" and "missed" not in offense
     assert defense.split("\n")[0] == "🛡️ attacked **0** times"
@@ -876,12 +1109,11 @@ async def test_stats_commands_default_to_regular_wars_and_cwl(db):
     await _three_types(db)
     for name in ("stats_attacks", "stats_defense"):
         e = await _run_command(db, name, period=NS(value="all"))
-        assert e.footer.text.startswith("Regular wars and CWL · "), name
-        assert "2 wars" in e.footer.text, name
+        assert " · Regular wars and CWL · all time · 2 wars" in e.footer.text, name
         picked = await _run_command(
             db, name, period=NS(value="all"), war_type=NS(name="Friendly wars", value="friendly")
         )
-        assert picked.footer.text.startswith("Friendly wars · ") and "1 war" in picked.footer.text, name
+        assert " · Friendly wars · all time · 1 war" in picked.footer.text, name
     e = await _run_command(db, "history", period=NS(value="all"))
     assert "Regular wars and CWL" in e.description and "**2** wars" in e.description
     e = await _run_command(db, "history", period=NS(value="all"), war_type=NS(name="All wars", value="all"))
@@ -889,6 +1121,7 @@ async def test_stats_commands_default_to_regular_wars_and_cwl(db):
 
 
 async def test_stats_attacks_counts_and_lists_players_who_never_attacked(db, seeded):
+    await in_clan(db, ("#B", "Bob"))
     e = await _run_command(db, "stats_attacks", period=NS(value="all"))
     totals, _, table = e.description.partition("```")
     assert "**2** attacks · ▼ **2** missed" in totals  # both missed by Bob
@@ -905,44 +1138,59 @@ async def test_players_with_equal_numbers_keep_their_order(db):
     assert [t for t, _ in await wr.attack_leaderboard(db, ["#C"])] == sorted(tags)
 
 
+async def test_defenders_with_equal_numbers_keep_their_order(db):
+    """The same one as on the attack list, whichever of them was attacked first."""
+    war = await add_war(db)
+    tags = [f"#{c}" for c in "GQCYPJRLV"]
+    for n, tag in enumerate(tags, 1):
+        await add_member(db, war, tag, f"P{n}", 16, n)
+        await add_attack(db, war, n, "#X", tag, 3, 100.0, 16, 16, opp=True)
+    assert [t for t, _ in await wr.defense_leaderboard(db, ["#C"])] == sorted(tags)
+
+
 async def test_a_typed_minimum_hides_players_from_the_table_not_from_the_totals(db, seeded):
+    await in_clan(db, ("#B", "Bob"))
     e = await _run_command(db, "stats_attacks", period=NS(value="all"), min_attacks=2)
     totals, _, table = e.description.partition("```")
     assert "**2** attacks · ▼ **2** missed" in totals
     assert "Alice" in table and "Bob" not in table
+    never = "▼ **1** player never attacked (**2** of the missed attacks): Bob\u00a0**2**\n"
+    assert never in totals
     # Nobody made that many: the totals stay, and a sentence says why there's no table.
     e = await _run_command(db, "stats_attacks", period=NS(value="all"), min_attacks=50)
     assert "**2** attacks · ▼ **2** missed" in e.description and "```" not in e.description
     assert "Nobody made 50 attacks or more." in e.description
 
 
-async def test_the_worst_of_those_who_never_attacked_are_named_when_the_table_stops_before_them(db):
-    """The table shows 40 players; whoever never attacked sorts last and would be cut off."""
+async def test_the_worst_of_those_who_never_attacked_are_named_when_there_are_more_pages(db):
+    """A page shows 50 players; whoever never attacked sorts last and would only be on another one."""
     w = await add_war(db)
-    for i in range(1, 41):
+    for i in range(1, 51):
         await add_member(db, w, f"#A{i}", f"Player {i}", 16, i)
         await add_attack(db, w, i, f"#A{i}", "#X", 3, 100.0, 16, 16)
-    for i, name in enumerate(("Bob", "Cy_1", "Dee"), 41):
+    for i, name in enumerate(("Bob", "Cy_1", "Dee"), 51):
         await add_member(db, w, f"#A{i}", name, 15, i)
+        await in_clan(db, (f"#A{i}", name))
     second = await add_war(db, days_ago=3, opp="Second")
-    await add_member(db, second, "#A42", "Cy_1", 15, 1)
+    await add_member(db, second, "#A52", "Cy_1", 15, 1)
     e = await _run_command(db, "stats_attacks", period=NS(value="all"))
     totals, _, table = e.description.partition("```")
-    assert "**40** attacks · ▼ **48** missed" in totals  # 40 with one attack left, 8 never made
+    assert "**50** attacks · ▼ **58** missed" in totals  # 50 with one attack left, 8 never made
     # A no-break space between a name and its number: they stay on one line on a phone.
     named = "Cy\\_1\u00a0**4**, Bob\u00a0**2**, Dee\u00a0**2**"
     assert f"▼ **3** players never attacked (**8** of the missed attacks): {named}\n" in totals
-    assert "Bob" not in table and "top 40 of 43 players" in e.footer.text
+    assert "Bob" not in table and e.footer.text.endswith("53 players · Page 1/2")
 
 
 async def test_with_a_town_hall_picked_the_line_says_never_attacked_at_that_one(db):
     first, second = await add_war(db, days_ago=5), await add_war(db, days_ago=2, opp="Second")
-    for i in range(1, 41):
+    for i in range(1, 51):
         await add_member(db, second, f"#A{i}", f"Player {i}", 16, i)
         await add_attack(db, second, i, f"#A{i}", "#X", 3, 100.0, 16, 16)
     await add_member(db, first, "#Z", "Zed", 15, 1)
     await add_attack(db, first, 1, "#Z", "#X", 3, 100.0, 15, 15)
-    await add_member(db, second, "#Z", "Zed", 16, 41)  # upgraded, and missed that war
+    await add_member(db, second, "#Z", "Zed", 16, 51)  # upgraded, and missed that war
+    await in_clan(db, ("#Z", "Zed"))
     e = await _run_command(db, "stats_attacks", period=NS(value="all"), town_hall=16)
     line = "▼ **1** player never attacked at TH16 (**2** of the missed attacks): Zed\u00a0**2**\n"
     assert line in e.description
@@ -981,7 +1229,7 @@ def test_history_embed_label_defaults_to_regular_wars_and_cwl():
     h = wr.PlayerWarHistory(
         wars=12, offense=wr.summarize_attacks([]), defense=wr.summarize_defenses([]), recent=[]
     )
-    e = history_embed("Ann", "last 90 days", h, discord.Color.blue())
+    e = history_embed("Ann", period_bounds("90d"), h, discord.Color.blue(), accounts={"#A": "Ann"})
     assert DEFAULT_TYPE_LABEL == "Regular wars and CWL"
     assert "War history** · Regular wars and CWL · last 90 days · **12** wars" in e.description
 
@@ -1027,3 +1275,39 @@ async def test_a_round_in_preparation_isnt_a_war_played(db):
     await db.execute("UPDATE wars SET state = 'inWar'")
     assert (await wr.player_war_history(db, ["#A"])).wars == 1
     assert [r["cwl_round"] for r in await wr.player_cwl_history(db, ["#A"])] == [1]
+
+
+def test_level_clans_stand_in_the_same_order_whichever_war_comes_first():
+    """On round 1's battle day everybody has 0 stars. By name, and two of the same name by tag."""
+    names = {"#C": "Bears", "#A": "apes", "#D": "Cats", "#B": "Cats", "#E": None, "#F": "Zebras"}
+    wars = [
+        {
+            **{f"{side}_{key}": 0 for side in ("clan", "opp") for key in ("stars", "destruction", "attacks")},
+            **{"clan_tag": a, "clan_name": names[a], "opp_tag": b, "opp_name": names[b]},
+            **{"team_size": 15, "state": "inWar"},
+        }
+        for a, b in (("#C", "#D"), ("#A", "#E"), ("#F", "#B"))
+    ]
+    wars[2]["clan_stars"] = 3
+    for order in permutations(wars):
+        assert [s.tag for s in wr.cwl_standings(order)] == ["#F", "#E", "#A", "#C", "#B", "#D"]
+
+
+@pytest.mark.parametrize(
+    ("hours", "begun"),
+    [(-26, 2), (-1, 2), (0.5, 2), (2, 3), (24.5, 3), (27, 4), (24 * 20, 7)],
+)
+def test_how_many_rounds_of_a_cwl_have_begun(hours, begun):
+    """By the end of round 2, the newest one that was fought: maintenance can move it by some hours."""
+    end = NOW - timedelta(hours=hours)
+    rounds = [
+        {
+            "cwl_round": n,
+            "cwl_round_count": 7,
+            "state": state,
+            "end_time": (end + timedelta(days=d)).isoformat(),
+        }
+        for n, state, d in ((1, "warEnded", -1), (2, "inWar", 0), (3, "preparation", 1))
+    ]
+    assert wr.cwl_rounds_begun(rounds, NOW) == begun
+    assert wr.cwl_rounds_begun(rounds[2:], NOW) == 0  # nothing was fought yet

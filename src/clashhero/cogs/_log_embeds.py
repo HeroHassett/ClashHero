@@ -4,7 +4,9 @@ so they're easy to test. Colors may be overridden per subscription by outbox.sen
 from __future__ import annotations
 
 import dataclasses
+from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -13,7 +15,7 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs._info_embeds import rush_report, unit_levels
-from clashhero.constants import CLAN_TYPE_LABELS, WAR_FREQUENCY_LABELS
+from clashhero.constants import CLAN_TYPE_LABELS, ROLE_RANK, WAR_FREQUENCY_LABELS
 from clashhero.repos.capital import GAMES_GOAL, RAID_ATTACKS
 from clashhero.repos.war import WarSummary, attacks_per
 from clashhero.services.emojis import EMOJIS
@@ -22,12 +24,15 @@ from clashhero.utils.fmt import (
     chunk_lines,
     clan_link,
     duration,
+    name_and_tag,
     plain_text,
     player_link,
     role_name,
+    shown_name,
     ts,
 )
 from clashhero.utils.ranked import league_name, tier_number
+from clashhero.utils.seasons import day_range
 from clashhero.utils.style import ICONS
 
 GREEN = discord.Color.green()
@@ -83,6 +88,8 @@ DESCRIPTION_CHARS = 4000  # an embed description holds 4,096
 EMBED_CHARS = 5800  # an embed holds 6,000 characters in all; keep a margin
 EMBED_FIELDS = 25
 _MORE_ROOM = 24  # room kept for a "… and 123 more" line
+
+NOBODY: Mapping[str, datetime] = {}  # no player whose changes were found late
 
 Section = tuple[str, Sequence[str]]  # (field name, lines)
 CONTINUED = "\u200b"  # a blank field name: a list going on in the next field reads as one list
@@ -140,9 +147,11 @@ def _fitted(
 
 
 def _described(build: Callable[[], discord.Embed], variants: Sequence[Sequence[str]], name: str = CONTINUED):
-    """``build()`` with the first variant of lines that fits whole: in the description, any
-    overflow in fields after it (named ``name``); the last variant cut to fit when none does."""
-    for lines in variants:
+    """``build()`` with the first variant of lines that fits the description. If none does, the first
+    that fits with its overflow in fields after it (named ``name``), which leaves a gap in the list; the
+    last variant cut to fit when none does."""
+    whole = [v for v in variants if len(chunk_lines(v, DESCRIPTION_CHARS)) == 1]
+    for lines in [*whole, *variants]:
         e = build()
         head = chunk_lines(lines, DESCRIPTION_CHARS)
         e.description = head[0].rstrip("\n")
@@ -169,6 +178,14 @@ def _arrow(direction: str, color: str = "") -> str:
 arrow = _arrow  # public: other embed modules colour their arrows the same way
 
 
+def result_arrow(result: str | None) -> str:
+    """A war's result: green up for a win, red down for a loss, a light dash for a draw (nothing when
+    it isn't known)."""
+    if result == "tie":
+        return EMOJIS.get("ui_draw", "➖")
+    return arrow("up") if result == "win" else arrow("down") if result == "lose" else ""
+
+
 def th_icon(level: int | None) -> str:
     """The Town Hall's game icon, else "TH18"; empty when unknown."""
     if not level:
@@ -176,9 +193,45 @@ def th_icon(level: int | None) -> str:
     return EMOJIS.town_hall(level) or f"TH{level}"
 
 
-def player_ref(name: str, tag: str) -> str:
-    """The player's name as a link to their in-game profile."""
-    return f"[{escape_markdown(name)}]({player_link(tag)})"
+def player_ref(name: str | None, tag: str, linked: bool = True) -> str:
+    """The player's name (their tag, when it shows nothing) as a link to their in-game profile."""
+    shown = escape_markdown(shown_name(name, tag))
+    return f"[{shown}]({player_link(tag)})" if linked else shown
+
+
+def same_names(players: Iterable[tuple[str | None, str | None]]) -> set[str]:
+    """The tags of those of a list's players (name, tag) who share their name with another one of them."""
+    tags = defaultdict(set)
+    for name, tag in players:
+        if tag:
+            tags[shown_name(name, tag)].add(tag)
+    return {tag for group in tags.values() if len(group) > 1 for tag in group}
+
+
+# How a list of players is written, in the order in which it's tried until it fits: (names as links, icons).
+LIST_STYLES = ((True, True), (False, True), (False, False))
+
+
+def _list_line(
+    name: str | None,
+    tag: str | None,
+    town_hall: int | None,
+    linked: bool,
+    icons: bool,
+    twice: Collection[str | None],
+) -> str:
+    """A player in a list: Town Hall icon and name, with the tag behind it if it's in ``twice``."""
+    who = player_ref(name, tag or MISSING, linked and bool(tag)) + (f" ({tag})" if tag in twice else "")
+    return " ".join(x for x in (th_icon(town_hall) if icons else "", who) if x)
+
+
+def _in_one_piece(head: Sequence[str], sections: Iterable[Section]) -> list[str]:
+    """``head``, then each section (heading, lines) after a gap: the lines of a post's description."""
+    out = list(head)
+    for heading, lines in sections:
+        if lines:
+            out += [*([""] if out else []), heading, *lines]
+    return out
 
 
 def war_stars(stars: int, new: int | None = None) -> str:
@@ -188,7 +241,7 @@ def war_stars(stars: int, new: int | None = None) -> str:
     new = stars if new is None else max(0, min(stars, new))
     old_star = EMOJIS.get("ui_star_old", "★")
     new_star = EMOJIS.get("ui_star_new", "★")
-    empty = EMOJIS.get("ui_star_empty", "☆")
+    empty = EMOJIS.get("ui_star_none", "☆")
     return old_star * (stars - new) + new_star * new + empty * (3 - stars)
 
 
@@ -305,8 +358,10 @@ def join_stats(player: Any) -> JoinStats:
 
 
 def _icon_stat(icon: str, value: object, fallback: str) -> str:
-    """``{icon}**18**``, or ``TH **18**`` when the icon isn't uploaded."""
-    return f"{icon}**{value}**" if icon else f"{fallback} **{value}**"
+    """``{icon}**18**``, or ``TH **18**`` when the icon isn't uploaded. Between icon and number is an
+    invisible U+2060: without it a phone may end a line there, and the number stands alone on the next
+    one. (Discord on a computer breaks the line there all the same.)"""
+    return f"{icon}\u2060**{value}**" if icon else f"{fallback} **{value}**"
 
 
 def _member_head(town_hall: int, league: str | None, trophies: int) -> list[str]:
@@ -321,7 +376,7 @@ def _member_embed(member: Any, lines: Sequence[str], color: discord.Color) -> di
 def player_embed(name: str, tag: str, lines: Sequence[str], color: discord.Color) -> discord.Embed:
     """A post about one player: "Name (#TAG)" as the title, linked to their in-game profile."""
     return discord.Embed(
-        title=_truncate(f"{escape_markdown(name)} ({tag})", 256),
+        title=_truncate(name_and_tag(name, tag), 256),
         url=player_link(tag),
         description="\n".join(x for x in lines if x),
         color=color,
@@ -329,14 +384,47 @@ def player_embed(name: str, tag: str, lines: Sequence[str], color: discord.Color
 
 
 def _profile_line(town_hall: int | None, league: str | None, trophies: int | None) -> str:
-    """Town Hall and trophies with their game icons, when the bot has the player's profile."""
-    return " ".join(_member_head(town_hall, league, trophies or 0)) if town_hall else ""
+    """Town Hall and trophies (None: left out) with their game icons, when the bot has the player's
+    profile."""
+    if not town_hall:
+        return ""
+    head = _member_head(town_hall, league, trophies or 0)
+    return " ".join(head if trophies is not None else head[:1])
 
 
 def _clan_footer(e: discord.Embed, text: str, badge_url: str | None, at: datetime | None) -> discord.Embed:
     e.set_footer(text=text, icon_url=badge_url or None)
     e.timestamp = at
     return e
+
+
+def some_time(since: datetime, at: datetime) -> str:
+    """The small line about something found long after the read before (``since``): when it was."""
+    style = "t" if at - since < timedelta(hours=20) else "f"
+    return f"-# Some time between {ts(since, style)} and {ts(at, style)}"
+
+
+def found_late(
+    e: discord.Embed, since: datetime | None, at: datetime | None, *, top: bool = False
+) -> discord.Embed:
+    """Say in a post when it happened, if that may be long ago (None: it was minutes ago). The footer's time
+    goes then: it's when the bot found out."""
+    if since is not None and at is not None:
+        note = some_time(since, at)
+        parts = [note, e.description] if top else [e.description, note]
+        e.description = ("\n\n" if top else "\n").join(x for x in parts if x)
+        e.timestamp = None
+    return e
+
+
+def _late_ones(
+    late: Mapping[str, datetime], tags: Iterable[str]
+) -> tuple[datetime | None, Mapping[str, datetime]]:
+    """Where a post about many players says so (``late``: since when, by player): once at the top, if it goes
+    for all of them; else under each that it goes for, like a member who was away and is back."""
+    if late and all(tag in late for tag in tags):
+        return min(late.values()), {}
+    return None, late
 
 
 def member_join_embed(
@@ -357,10 +445,14 @@ def member_join_embed(
         head += [_icon_stat(EMOJIS.unit(name), level, name) for name, level in stats.heroes]
         more = [_icon_stat(EMOJIS.get("ui_war_star", "⭐"), f"{stats.war_stars:,}", "War stars")]
         if stats.rushed is not None:
-            more.append(f"{ICONS['rushed']} **{stats.rushed:.2f}%** rushed")
+            percent = f"{stats.rushed:.2f}"
+            clean = percent == "0.00"  # by the number people see
+            more.append(
+                f"{ICONS['done']} not rushed" if clean else f"{ICONS['rushed']} **{percent}%** rushed"
+            )
         lines = [" ".join(head), " ".join(more)]
     e = _member_embed(member, lines, GREEN)
-    return _clan_footer(e, f"Joined {clan_name} [{member_count}/50]", badge_url, at)
+    return _clan_footer(e, f"Joined {shown_name(clan_name)} [{member_count}/50]", badge_url, at)
 
 
 def member_leave_embed(
@@ -376,9 +468,15 @@ def member_leave_embed(
     """Town Hall, trophies, and troops donated ▲ / received ▼ in this clan this season."""
     castle = EMOJIS.get("ui_donate_troops", "🏰")
     line = _member_head(member.town_hall, member.league, member.trophies)
-    line.append(f"{castle}**{donated:,}** {_arrow('up')} **{received:,}** {_arrow('down')}")
+    given = _icon_stat(castle, f"{donated:,}", "")
+    line.append(f"{given}\xa0{_arrow('up')} **{received:,}**\xa0{_arrow('down')}")
     e = _member_embed(member, [" ".join(line)], RED)
-    return _clan_footer(e, f"Left {clan_name} [{member_count}/50]", badge_url, at)
+    return _clan_footer(e, f"Left {shown_name(clan_name)} [{member_count}/50]", badge_url, at)
+
+
+def new_clan_text(new_clan_name: str | None, new_clan_tag: str, own_clan: bool) -> str:
+    text = f"Joined {name_and_tag(new_clan_name, new_clan_tag, escape=False)}"
+    return f"{text} · one of this server's clans" if own_clan else text
 
 
 def with_new_clan(
@@ -386,9 +484,7 @@ def with_new_clan(
 ) -> discord.Embed:
     """A posted leave, once we know where the player went: "Joined <clan>" under "Left <clan>"."""
     e = embed.copy()
-    text = f"{e.footer.text or ''}\nJoined {new_clan_name or new_clan_tag} ({new_clan_tag})"
-    if own_clan:
-        text += " · one of this server's clans"
+    text = f"{e.footer.text or ''}\n{new_clan_text(new_clan_name, new_clan_tag, own_clan)}"
     e.set_footer(text=text.strip(), icon_url=e.footer.icon_url)
     return e
 
@@ -401,16 +497,25 @@ def clan_move_embed(
     new_clan_tag: str,
     own_clan: bool = False,
     *,
+    badge_url: str | None = None,
     at: datetime | None = None,
+    since: datetime | None = None,
+    brief: bool = False,
 ) -> discord.Embed:
-    """Follow-up to a leave: where the player went. ``own_clan`` marks one of the server's clans."""
-    new = f"[{escape_markdown(new_clan_name or new_clan_tag)}]({clan_link(new_clan_tag)})"
-    lines = [f"Left **{escape_markdown(old_clan_name)}** · now in **{new}** `{new_clan_tag}`"]
-    if own_clan:
-        lines.append(f"{_arrow('up')} That's one of this server's clans.")
+    """Where a player went, when that can't go into their leave post any more. ``own_clan`` marks one of the
+    server's clans. ``brief``: for a post about many (see MemberPost), all from the same clan."""
+    shown = shown_name(new_clan_name, new_clan_tag)
+    new = f"**[{escape_markdown(shown)}]({clan_link(new_clan_tag)})**"
+    if shown != new_clan_tag:
+        new += f" `{new_clan_tag}`"
+    if brief:
+        lines = [f"Now in {new}"]
+    else:
+        lines = [f"Left **{escape_markdown(shown_name(old_clan_name))}** · now in {new}"]
+        if own_clan:
+            lines.append(f"{_arrow('up')} That's one of this server's clans.")
     e = player_embed(name, tag, lines, GREEN if own_clan else GREY)
-    e.timestamp = at
-    return e
+    return found_late(_clan_footer(e, old_clan_name, badge_url, at), since, at)
 
 
 def role_change_embed(
@@ -425,25 +530,16 @@ def role_change_embed(
     league: str | None = None,
     badge_url: str | None = None,
     at: datetime | None = None,
+    brief: bool = False,
 ) -> discord.Embed:
     """Laid out like the join and leave posts: the player (linked to their profile) as the title,
     the new role with the old one after it, their Town Hall and trophies when known, and the clan
     with its badge and the time in the footer. Green for a promotion, red for a demotion."""
-    from clashhero.constants import ROLE_RANK
-
     promoted = ROLE_RANK.get(new or "", 0) > ROLE_RANK.get(old or "", 0)
-    arrow = _arrow("up" if promoted else "down")
-    verb = "Promoted" if promoted else "Demoted"
-    lines = [f"{arrow} {verb} to **{role_name(new)}** · was {role_name(old)}"]
-    if town_hall:
-        lines.append(" ".join(_member_head(town_hall, league, trophies or 0)))
-    e = discord.Embed(
-        title=f"{escape_markdown(name)} ({tag})",
-        url=player_link(tag),
-        description="\n".join(lines),
-        color=GREEN if promoted else RED,
-    )
-    return _clan_footer(e, clan_name, badge_url, at)
+    words = f"{_arrow('up')} Promoted to" if promoted else f"{_arrow('down')} Demoted to"
+    ctx = PlayerContext(town_hall, league, trophies or 0, clan_name, badge_url, at, brief=brief)
+    line = _opening(ctx, words, f"**{role_name(new)}** · was {role_name(old)}")
+    return _player_post(name, tag, [line], GREEN if promoted else RED, ctx)
 
 
 @dataclass(frozen=True)
@@ -457,60 +553,159 @@ class PlayerContext:
     clan_name: str | None = None
     badge_url: str | None = None
     at: datetime | None = None
+    brief: bool = False  # for a post about many (``MemberPost``): a line less, without its headings' words
 
 
 def _player_post(
     name: str, tag: str, lines: Sequence[str], color: discord.Color, ctx: PlayerContext | None
 ) -> discord.Embed:
     ctx = ctx or PlayerContext()
-    e = player_embed(name, tag, [*lines, _profile_line(ctx.town_hall, ctx.league, ctx.trophies)], color)
+    lines = [x for x in (*lines, _profile_line(ctx.town_hall, ctx.league, ctx.trophies)) if x]
+    if ctx.brief:  # the last two as one: any more on it is too long for a phone
+        lines = [*lines[:-2], " · ".join(lines[-2:])]
+    e = player_embed(name, tag, lines, color)
     if ctx.clan_name:
         e.set_footer(text=ctx.clan_name, icon_url=ctx.badge_url or None)
     e.timestamp = ctx.at
     return e
 
 
+def _opening(ctx: PlayerContext | None, words: str, what: str = "") -> str:
+    """The first line of a post about a player: ``words`` ("▲ Promoted to"), which a post about many has as
+    a heading, and what it is."""
+    return what if ctx and ctx.brief else f"{words} {what}".strip()
+
+
 def name_change_embed(tag: str, old: str, new: str, ctx: PlayerContext | None = None) -> discord.Embed:
-    return _player_post(new, tag, [f"Changed their name from **{escape_markdown(old)}**"], BLUE, ctx)
+    before = f"**{escape_markdown(shown_name(old))}**"
+    line = f"was {before}" if ctx and ctx.brief else f"Changed their name from {before}"
+    return _player_post(new, tag, [line], BLUE, ctx)
 
 
 def town_hall_embed(
     name: str, tag: str, old: int, new: int, ctx: PlayerContext | None = None
 ) -> discord.Embed:
-    line = f"{_arrow('up')} Upgraded to **Town Hall {new}** · was {old}"
-    icons = f"{th_icon(old)} → {th_icon(new)}" if EMOJIS.town_hall(new) else ""
-    ctx = dataclasses.replace(ctx or PlayerContext(), town_hall=None)  # the icons above say it
-    return _player_post(name, tag, [line, icons], GOLD, ctx)
+    old_icon, new_icon = EMOJIS.town_hall(old), EMOJIS.town_hall(new)
+    lines = [
+        _opening(ctx, f"{_arrow('up')} Upgraded to", f"{new_icon} **Town Hall {new}**".strip()),
+        " ".join(x for x in ("was", old_icon, f"Town Hall {old}") if x),
+    ]
+    ctx = dataclasses.replace(ctx or PlayerContext(), town_hall=None)  # the lines above say it
+    return _player_post(name, tag, lines, GOLD, ctx)
 
 
 def war_preference_embed(
     name: str, tag: str, opted_in: bool, ctx: PlayerContext | None = None
 ) -> discord.Embed:
     line = f"{_arrow('up')} Opted **in** to war" if opted_in else f"{_arrow('down')} Opted **out** of war"
-    return _player_post(name, tag, [line], GREEN if opted_in else RED, ctx)
+    return _player_post(name, tag, [_opening(ctx, line)], GREEN if opted_in else RED, ctx)
 
 
 def league_change_embed(
-    name: str,
-    tag: str,
-    old: str | None,
-    new: str | None,
-    trophies: int,
-    ctx: PlayerContext | None = None,
+    name: str, tag: str, old: str | None, new: str | None, ctx: PlayerContext | None = None
 ) -> discord.Embed:
-    """A new league tier: up (green) or down (red) when the tiers' order is known."""
+    """A new league tier: up (green) or down (red) when the tiers' order is known. Without trophies:
+    after the weekly change they're 0 for everybody."""
     before, after = tier_number(old), tier_number(new)
     up = before is not None and after is not None and after > before
     down = before is not None and after is not None and after < before
-    arrow = _arrow("up") if up else _arrow("down") if down else ""
-    verb = "Promoted to" if up else "Dropped to" if down else "Now in"
+    words = f"{_arrow('up')} Promoted to" if up else f"{_arrow('down')} Dropped to" if down else "Now in"
     old_icon, new_icon = EMOJIS.league(old), EMOJIS.league(new)
     lines = [
-        " ".join(x for x in (arrow, verb, new_icon, f"**{new or 'Unranked'}**") if x),
+        _opening(ctx, words, f"{new_icon} **{new or 'Unranked'}**".strip()),
         " ".join(x for x in ("was", old_icon, old or "Unranked") if x),
     ]
-    ctx = dataclasses.replace(ctx or PlayerContext(), league=new, trophies=trophies)
+    ctx = dataclasses.replace(ctx or PlayerContext(), trophies=None)
     return _player_post(name, tag, lines, GREEN if up else RED if down else BLUE, ctx)
+
+
+# Posts about many members: the title, what they are, and the headings by the color of a member's own post.
+CROWDS: dict[str, tuple[str, str, dict[discord.Color, str]]] = {
+    "join_leave": ("Joins and leaves", "change", {GREEN: "Joined", RED: "Left"}),
+    "clan_move": ("Clan moves", "move", {GREEN: "To this server's clans", GREY: "To other clans"}),
+    "role_change": ("Role changes", "change", {GREEN: "Promoted", RED: "Demoted"}),
+    "name_change": ("Name changes", "change", {}),
+    "town_hall": ("Town Hall upgrades", "upgrade", {}),
+    "league_change": ("League changes", "change", {GREEN: "Promoted", RED: "Dropped", BLUE: "Now in"}),
+    "war_preference": ("War preferences", "change", {GREEN: "Opted in", RED: "Opted out"}),
+    "capital_contributions": ("Capital Gold contributions", "contribution", {}),
+    "capital_raids": ("Raid attacks", "raider", {}),
+}
+NEW_CLAN_CHARS = 100  # room below a leaver for where they went, which may only be found later
+
+
+@dataclass
+class MemberPost:
+    """Something about one member: ``embed`` is a post of its own. When there's much of a kind at once, it
+    goes into one about many: ``brief`` is the same without the words of the headings there."""
+
+    tag: str
+    embed: discord.Embed
+    brief: discord.Embed
+    since: datetime | None = None  # it may have been long before the bot found it
+    order: int = 0  # among many the lowest comes first, then it goes by name
+    member_count: int | None = None  # of the clan, when it's somebody who joined or left
+    leave: Any = None  # who left, for cogs/logs.py to say where they went
+
+    @property
+    def who(self) -> str:
+        """The member's line in a post about many: the title of their own, linked to the same profile."""
+        return f"**[{self.brief.title}]({self.brief.url})**"
+
+
+def crowd_embeds(
+    log_type: str,
+    posts: Sequence[MemberPost],
+    clan: tuple[str | None, str | None, str | None],
+    *,
+    at: datetime | None = None,
+) -> list[discord.Embed]:
+    """Many changes of a kind in a clan (name, tag, badge) as one post: below headings like "Joined" and
+    "Left" every member, and all that a post of their own would say. Split across several embeds when long."""
+    title, noun, words = CROWDS[log_type]
+    arrows = {GREEN: _arrow("up"), RED: _arrow("down")}
+    heads = {color: f"{arrows.get(color, '')} **{word}**".strip() for color, word in words.items()}
+    colors = list(heads)
+    since, each = _late_ones({p.tag: p.since for p in posts if p.since}, [p.tag for p in posts])
+
+    def place(p: MemberPost) -> int:
+        return colors.index(p.brief.color) if p.brief.color in colors else len(colors)
+
+    pages: list[str] = []
+    room, above = 0, None
+    for p in sorted(posts, key=lambda p: (place(p), p.order, p.who.lower())):
+        head = heads.get(p.brief.color, "")
+        late = some_time(each[p.tag], at) if p.tag in each else ""
+        text = "\n".join(x for x in (p.who, p.brief.description, late) if x)
+        block = f"{head}\n{text}".strip()
+        spare = NEW_CLAN_CHARS if p.leave else 0
+        more = f"\n{text}" if head == above else f"\n\n{block}"
+        if len(more) + spare > room:  # on a new page, which has the heading again
+            pages.append("")
+            room, more = DESCRIPTION_CHARS, block
+        pages[-1] += more
+        room, above = room - len(more) - spare, head
+    footer = f"{len(posts)} {noun}{'s' * (len(posts) != 1)}"
+    if posts[0].member_count is not None:
+        footer += f" · now {posts[0].member_count}/50"
+    shades = {p.brief.color for p in posts}
+    color = shades.pop() if len(shades) == 1 else BLUE
+    return _titled(title, pages, color or BLUE, footer, clan=clan, at=at, since=since)
+
+
+def is_about(e: discord.Embed, who: str) -> bool:
+    """Whether a page of a post about many has this member (``MemberPost.who``)."""
+    return who in (e.description or "").split("\n")
+
+
+def write_new_clan(
+    e: discord.Embed, who: str, new_clan_name: str | None, new_clan_tag: str, own_clan: bool
+) -> None:
+    """Say in a post about many where a leaver went, below what it has about them."""
+    lines = (e.description or "").split("\n")
+    text = escape_markdown(new_clan_text(new_clan_name, new_clan_tag, own_clan))
+    lines.insert(lines.index(who) + 2, f"-# {text}")
+    e.description = "\n".join(lines)
 
 
 @dataclass(frozen=True)
@@ -523,6 +718,7 @@ class Donation:
     received: int
     town_hall: int | None = None
     in_clan: bool = True
+    tag: str = MISSING
 
 
 def donations_embed(
@@ -534,6 +730,7 @@ def donations_embed(
     badge_url: str | None = None,
     member_count: int | None = None,
     at: datetime | None = None,
+    since: datetime | None = None,
 ) -> discord.Embed:
     """The clan (linked, its badge as the thumbnail), then who donated and who received, most
     first: each line a Town Hall icon, the amount and the name. ``numbers``: coloured number
@@ -543,7 +740,7 @@ def donations_embed(
     def line(d: Donation, amount: int, kind: str) -> str:
         th = EMOJIS.town_hall(d.town_hall) if d.town_hall else ""
         number = numbers.get(kind, {}).get(amount) or f"**{amount:,}**"
-        name = escape_markdown(d.name)
+        name = player_ref(d.name, d.tag, linked=False)
         return " ".join(x for x in (th, number, name if d.in_clan else f"~~{name}~~") if x)
 
     sections = []
@@ -555,14 +752,15 @@ def donations_embed(
         if rows:
             sections.append((f"{arrow} **{label}**", [line(d, amount(d), kind) for d in rows]))
     e = discord.Embed(
-        title=_truncate(f"{escape_markdown(clan_name)} ({clan_tag})", 256),
+        title=_truncate(name_and_tag(clan_name, clan_tag), 256),
         url=clan_link(clan_tag),
         description=_fit_sections(sections, 4000),
         color=BLUE,
     )
     if badge_url:
         e.set_thumbnail(url=badge_url)
-    return _clan_footer(e, f"{member_count}/50" if member_count is not None else clan_name, badge_url, at)
+    _clan_footer(e, f"{member_count}/50" if member_count is not None else clan_name, badge_url, at)
+    return found_late(e, since, at, top=True)
 
 
 def _fit_sections(sections: Sequence[tuple[str, list[str]]], limit: int) -> str:
@@ -603,20 +801,24 @@ def clan_games_progress_embed(
     clan_tag: str | None = None,
     badge_url: str | None = None,
     at: datetime | None = None,
+    late: Mapping[str, datetime] = NOBODY,
 ) -> discord.Embed:
     """Who earned Clan Games points, most first: Town Hall icon, points gained, linked name and
     their total so far: ``3,900/4,000`` on the way to the personal goal, then ``10,450`` with an up
     arrow. Everyone is listed: names lose their links when that's what it takes to fit."""
     icon = EMOJIS.get("ui_clan_games")
+    since, each = _late_ones(late, [p.tag for p in entries])
 
     def lines(linked: bool) -> list[str]:
         out = []
         for p in sorted(entries, key=lambda x: (-x.points, x.name.lower())):
             total = f"{p.total:,}" + (f" {_arrow('up')}" if p.total >= GAMES_GOAL else f"/{GAMES_GOAL:,}")
-            name = player_ref(p.name, p.tag) if linked else escape_markdown(p.name)
+            name = player_ref(p.name, p.tag, linked)
             out.append(
                 " ".join(x for x in (th_icon(p.town_hall), f"**+{p.points:,}**", name, f"· {total}") if x)
             )
+            if p.tag in each:
+                out.append(some_time(each[p.tag], at))
         return out
 
     def build() -> discord.Embed:
@@ -625,7 +827,7 @@ def clan_games_progress_embed(
         e.timestamp = at
         return e
 
-    return _described(build, [lines(True), lines(False)])
+    return found_late(_described(build, [lines(True), lines(False)]), since, at, top=True)
 
 
 # ------------------------------------------------------------------ upgrades / boosts / settings
@@ -671,9 +873,10 @@ def _titled(
     *,
     clan: tuple[str | None, str | None, str | None] | None = None,
     at: datetime | None = None,
+    since: datetime | None = None,
 ) -> list[discord.Embed]:
     """``pages`` as embeds titled ``title`` ("(2/3)" when split), the clan (name, tag, badge) as
-    the author and the time on each."""
+    the author and the time on each; found late (``since``), the first says so."""
     embeds = []
     for i, page in enumerate(pages, 1):
         suffix = f" ({i}/{len(pages)})" if len(pages) > 1 else ""
@@ -681,8 +884,8 @@ def _titled(
         if clan is not None:
             clan_author(e, *clan)
         e.set_footer(text=footer)
-        e.timestamp = at
-        embeds.append(e)
+        e.timestamp = at if since is None else None
+        embeds.append(found_late(e, since, at, top=True) if i == 1 else e)
     return embeds
 
 
@@ -694,23 +897,26 @@ def upgrades_embeds(
     clan_tag: str | None = None,
     badge_url: str | None = None,
     at: datetime | None = None,
+    late: Mapping[str, datetime] = NOBODY,
 ) -> list[discord.Embed]:
     """entries: (player name, tag, town hall, unit changes) aggregated over the batch window.
     One block per player (linked name and Town Hall icon, then each unit with its icon); split
-    across several embeds when long."""
+    across several embeds when long. ``late``: since when, for who was read long ago."""
     entries = [x for x in entries if x[3]]
     if not entries:
         return []
+    since, each = _late_ones(late, [x[1] for x in entries])
     blocks = []
     for name, tag, th, changes in sorted(entries, key=lambda x: (-len(x[3]), x[0].lower())):
         ordered = sorted(changes, key=lambda c: (UNIT_KIND_ORDER.get(c[0], 9), c[1]))
-        head = " ".join(x for x in (th_icon(th), f"**{player_ref(name, tag)}**") if x)
-        blocks.append([head, *(_unit_line(u, old, new) for _, u, old, new in ordered)])
+        head = [" ".join(x for x in (th_icon(th), f"**{player_ref(name, tag)}**") if x)]
+        if tag in each:
+            head.append(some_time(each[tag], at))
+        blocks.append([*head, *(_unit_line(u, old, new) for _, u, old, new in ordered)])
     total = sum(len(x[3]) for x in entries)
     footer = f"{total} upgrade{'s' * (total != 1)} by {len(entries)} player{'s' * (len(entries) != 1)}"
-    return _titled(
-        "Upgrades", _pack(blocks, limit), GOLD, footer, clan=(clan_name, clan_tag, badge_url), at=at
-    )
+    clan = (clan_name, clan_tag, badge_url)
+    return _titled("Upgrades", _pack(blocks, limit), GOLD, footer, clan=clan, at=at, since=since)
 
 
 def super_troops_embeds(
@@ -721,25 +927,28 @@ def super_troops_embeds(
     clan_tag: str | None = None,
     badge_url: str | None = None,
     at: datetime | None = None,
+    late: Mapping[str, datetime] = NOBODY,
 ) -> list[discord.Embed]:
     """entries: (player name, tag, super troops newly boosted in the batch window)."""
     entries = [x for x in entries if x[2]]
     if not entries:
         return []
-    lines = [
-        f"**{player_ref(name, tag)}** boosted "
-        + ", ".join(" ".join(x for x in (EMOJIS.unit(t), f"**{t}**") if x) for t in troops)
-        for name, tag, troops in sorted(entries, key=lambda x: x[0].lower())
-    ]
+    since, each = _late_ones(late, [x[1] for x in entries])
+    blocks = []
+    for name, tag, troops in sorted(entries, key=lambda x: x[0].lower()):
+        shown = ", ".join("\xa0".join(x for x in (EMOJIS.unit(t), f"**{t}**") if x) for t in troops)
+        note = [some_time(each[tag], at)] if tag in each else []
+        blocks.append([f"**{player_ref(name, tag)}** boosted {shown}", *note])
     total = sum(len(x[2]) for x in entries)
     footer = f"{total} boost{'s' * (total != 1)}"
     return _titled(
         "Super troop boosts",
-        _pack([[ln] for ln in lines], limit, "\n"),
+        _pack(blocks, limit, "\n"),
         BLUE,
         footer,
         clan=(clan_name, clan_tag, badge_url),
         at=at,
+        since=since,
     )
 
 
@@ -818,12 +1027,18 @@ def war_label(war: Mapping[str, Any]) -> str:
     return "Friendly war" if war.get("war_type") == "friendly" else "War"
 
 
+def _side_name(war: Mapping[str, Any], side: str) -> str:
+    """The name of a war's "clan" (ours) or "opponent" for a line that goes on after it, its tag when that
+    shows nothing; "" when neither is known."""
+    return shown_name(war.get(f"{side}_name"), war.get(f"{side}_tag") or "")
+
+
 def _war_scores(e: discord.Embed, war: Mapping[str, Any], *, bonus: int = 0) -> None:
     """Both clans' stars and destruction, side by side, ours first. ``bonus``: the CWL win bonus
     stars, shown beside our stars."""
     star = star_icon()
     for side, prefix in (("clan", "clan"), ("opponent", "opponent")):
-        name = war.get(f"{side}_name") or ("Us" if side == "clan" else "Opponent")
+        name = _side_name(war, side) or ("Us" if side == "clan" else "Opponent")
         stars = war.get(f"{prefix}_stars") or 0
         destruction = war.get(f"{prefix}_destruction") or 0
         extra = f" + {bonus} bonus" if bonus and side == "clan" else ""
@@ -835,7 +1050,8 @@ def _war_scores(e: discord.Embed, war: Mapping[str, Any], *, bonus: int = 0) -> 
 
 def _war_footer(e: discord.Embed, war: Mapping[str, Any], text: str, at: datetime | None) -> discord.Embed:
     """The opponent's badge with "vs <opponent>" and ``text``, and the time."""
-    vs = f"vs {war['opponent_name']}" if war.get("opponent_name") else ""
+    opp = _side_name(war, "opponent")
+    vs = f"vs {opp}" if opp else ""
     e.set_footer(text=" · ".join(x for x in (vs, text) if x), icon_url=war.get("opponent_badge_url") or None)
     e.timestamp = at
     return e
@@ -851,13 +1067,13 @@ def war_attack_embed(
 ) -> discord.Embed:
     """One war attack: our clan (badge) as the author; who attacked whom, each with their map
     position, linked name and Town Hall; the stars (silver = already taken, gold = new) and
-    destruction; then both clans' totals, and the opponent in the footer. Green for our attack,
-    red for theirs."""
+    destruction; then both clans' totals, and in the footer the opponent and whose attack of how many it
+    was. Green for our attack, red for theirs."""
     ours = not attack["is_opponent"]
     icon = EMOJIS.get("ui_sword", "⚔️") if ours else EMOJIS.get("ui_shield", "🛡️")
 
     def side(name: str, tag: str | None, pos: Any, th: Any) -> str:
-        who = player_ref(name, tag) if tag else f"**{escape_markdown(name)}**"
+        who = player_ref(name, tag) if tag else f"**{escape_markdown(shown_name(name))}**"
         return " ".join(x for x in (f"**{pos}.**" if pos else "", who, th_icon(th)) if x)
 
     hitter = side(attacker, attack.get("attacker_tag"), attack.get("attacker_pos"), attack.get("attacker_th"))
@@ -870,12 +1086,36 @@ def war_attack_embed(
     clan_author(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
     _war_scores(e, war)
     total = (war.get("team_size") or 0) * (war.get("attacks_per_member") or 0)
-    used = war.get("clan_attacks" if ours else "opponent_attacks") or 0
-    attacks = f"{used}/{total} attacks" if total else ""
-    return _war_footer(e, war, " · ".join(x for x in (war_label(war), attacks) if x), at)
+    count = war.get("clan_attacks" if ours else "opponent_attacks")
+    which = f"{'our' if ours else 'their'} attack {count} of {total}" if count and total else ""
+    return _war_footer(e, war, " · ".join(x for x in (war_label(war), which) if x), at)
 
+
+@dataclass(frozen=True)
+class LineupPlayer:
+    name: str
+    tag: str
+    town_hall: int | None = None
+
+
+LineupChanges = tuple[Sequence[LineupPlayer], Sequence[LineupPlayer]]  # (who came in, who went out)
+NO_CHANGES: LineupChanges = ((), ())
 
 CWL_WIN_BONUS = 10  # bonus stars a CWL round win adds to the clan's league tally
+TH_PER_LINE = 4  # Town Hall levels in a line of a lineup: a small phone cuts a fifth icon off from its number
+
+
+def _lineup_fields(e: discord.Embed, ours: Iterable[int | None], theirs: Iterable[int | None]) -> None:
+    """How many of each Town Hall both sides of a war have, on its preparation day."""
+    from clashhero.cogs._war_embeds import th_spread_line  # _war_embeds imports this module
+
+    for name, town_halls in (("Our lineup", ours), ("Their lineup", theirs)):
+        e.add_field(name=name, value=th_spread_line((th for th in town_halls if th), TH_PER_LINE))
+
+
+def _day_ahead(when: datetime | str) -> str:
+    """When a war's next day begins, or its last one ends: ``4:00 AM (in 23 hours)``."""
+    return f"{ts(when, 't')} ({ts(when)})"
 
 
 def _war_summary_fields(e: discord.Embed, war: Mapping[str, Any], summary: WarSummary) -> None:
@@ -883,7 +1123,7 @@ def _war_summary_fields(e: discord.Embed, war: Mapping[str, Any], summary: WarSu
     missed, triples and the top attackers."""
     sword = EMOJIS.get("ui_sword", "⚔️")
     if summary.possible:
-        used = f"{sword} **{summary.used}**/{summary.possible} used"
+        used = f"{sword} **{summary.used}**/{summary.possible}"
         gone = (
             f"{_arrow('down')} **{summary.missed}** missed"
             if summary.missed
@@ -913,6 +1153,8 @@ def _war_summary_fields(e: discord.Embed, war: Mapping[str, Any], summary: WarSu
             elif t.triples:
                 parts.append(f"{t.triples} {'triple' if t.triples == 1 else 'triples'}")
             lines.append(" · ".join(parts))
+        if summary.level:
+            lines.append(f"and **{summary.level}** more did the same")
         e.add_field(name="Top attackers", value=_truncate("\n".join(lines), FIELD_CHARS), inline=False)
 
 
@@ -921,24 +1163,27 @@ def war_state_embed(
     new_state: str,
     *,
     at: datetime | None = None,
+    members: Iterable[Mapping[str, Any]] = (),
     summary: WarSummary | None = None,
-    place: str = "",
+    changes: LineupChanges = NO_CHANGES,
 ) -> discord.Embed:
     """A war's preparation day, battle day or result: our clan as the author, the opponent
-    (linked, its badge as the thumbnail) in the title, the times, and the score once it's on.
+    (linked, its badge as the thumbnail) in the title, when it goes on, and the score once anybody has
+    attacked. The preparation day shows both lineups' Town Halls (``members``: the war's, as stored).
     A result with its ``summary`` also lists attacks, triples and top attackers, and a CWL round
-    adds the win bonus and the clan's ``place``."""
-    opp = war.get("opponent_name")
+    adds the win bonus (``with_place``: the clan's place too). ``changes``: in a CWL round's lineup since
+    the round before, for its battle day."""
+    opp = _side_name(war, "opponent")
     size = war.get("team_size")
     label = war_label(war)
     title = f"{label} vs {escape_markdown(opp)}" if opp else label
     sizes = f"{size} vs {size}" if size else ""
     if new_state == "preparation":
-        starts = f"Battle day starts {ts(war['start_time'], 'F')}" if war.get("start_time") else ""
+        starts = f"Battle day starts {_day_ahead(war['start_time'])}" if war.get("start_time") else ""
         desc = "\n".join(x for x in (" · ".join(x for x in ("**Preparation day**", sizes) if x), starts) if x)
         color = BLUE
     elif new_state == "inWar":
-        ends = f"Ends {ts(war['end_time'], 'R')}" if war.get("end_time") else ""
+        ends = f"Ends {_day_ahead(war['end_time'])}" if war.get("end_time") else ""
         desc = "\n".join(x for x in (" · ".join(x for x in ("**Battle day**", sizes) if x), ends) if x)
         color = GOLD
     else:
@@ -953,29 +1198,51 @@ def war_state_embed(
                 word = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}.get(result, "War ended")
         else:
             word = {"win": "Victory", "lose": "Defeat", "tie": "Tie"}.get(result, "War ended")
-        arrow = _arrow("up") if result == "win" else _arrow("down") if result == "lose" else ""
-        desc = " ".join(x for x in (arrow, f"**{word}**", f"· {sizes}" if sizes else "") if x)
+        said = " ".join(x for x in (result_arrow(result), f"**{word}**", f"· {sizes}" if sizes else "") if x)
+        desc = "\n".join([said, *_ended(war.get("end_time"), at)])
         color = {"win": GREEN, "lose": RED}.get(result, GREY)
-    e = discord.Embed(
-        title=_truncate(title, 256),
-        url=clan_link(war["opponent_tag"]) if war.get("opponent_tag") else None,
-        description=desc,
-        color=color,
-    )
-    clan_author(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
-    if war.get("opponent_badge_url"):
-        e.set_thumbnail(url=war["opponent_badge_url"])
-    if new_state != "preparation":
-        cwl_win = new_state == "warEnded" and war.get("war_type") == "cwl" and war.get("result") == "win"
-        _war_scores(e, war, bonus=CWL_WIN_BONUS if cwl_win else 0)
-        if new_state == "warEnded":
-            if summary is not None:
+
+    sides: tuple[list[Any], list[Any]] = ([], [])
+    for m in members:
+        sides[bool(m["is_opponent"])].append(m["town_hall"])
+    fought = new_state == "warEnded" or war.get("clan_attacks") or war.get("opponent_attacks")
+
+    def build() -> discord.Embed:
+        e = discord.Embed(
+            title=_truncate(title, 256),
+            url=clan_link(war["opponent_tag"]) if war.get("opponent_tag") else None,
+            color=color,
+        )
+        clan_author(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
+        if war.get("opponent_badge_url"):
+            e.set_thumbnail(url=war["opponent_badge_url"])
+        if new_state == "preparation":
+            if any(sides):
+                _lineup_fields(e, *sides)
+        elif fought:
+            cwl_win = new_state == "warEnded" and war.get("war_type") == "cwl" and war.get("result") == "win"
+            _war_scores(e, war, bonus=CWL_WIN_BONUS if cwl_win else 0)
+            if new_state == "warEnded" and summary is not None:
                 _war_summary_fields(e, war, summary)
-            if place:
-                e.add_field(name="Standing", value=_truncate(place, FIELD_CHARS), inline=False)
-    e.set_footer(text=label)
-    e.timestamp = at
-    return e
+        e.set_footer(text=label)
+        e.timestamp = happened(war.get(WAR_TIMES.get(new_state, "end_time")), at)
+        return e
+
+    return _described(
+        build,
+        [
+            _in_one_piece(desc.split("\n"), _changes_section(war.get("cwl_round") or 0, *changes, *style))
+            for style in LIST_STYLES
+        ],
+    )
+
+
+def with_place(embed: discord.Embed, place: str, *, final: bool = False) -> discord.Embed:
+    """A CWL round's posted result, once the clan's ``place`` after the round is known (``final``: after the
+    last one)."""
+    e = discord.Embed.from_dict(deepcopy(embed.to_dict()))  # Embed.copy shares its fields with the original
+    name = "Final standing" if final else "Standing"
+    return e.add_field(name=name, value=_truncate(place, FIELD_CHARS), inline=False)
 
 
 # How long after a war changes state its announcement still counts as news. A change the bot only
@@ -985,16 +1252,23 @@ STATE_NEWS_WINDOW = timedelta(minutes=30)
 # over. A war found ended long ago (the bot was down, or missed the end) is updated without posts.
 # The same goes for a raid weekend and for the Clan Games.
 RESULT_NEWS_WINDOW = timedelta(hours=6)
+# A post that comes this long after the end it's about (the bot was off) says how long ago that was. Some
+# minutes are as usual: the raid log is read every ten minutes, and the API's answers can be minutes old.
+LATE = timedelta(minutes=15)
+# What a stored war's states began with.
+WAR_TIMES = {"preparation": "preparation_start", "inWar": "start_time", "warEnded": "end_time"}
+
+
+def _as_time(at: datetime | str) -> datetime:
+    if isinstance(at, str):
+        at = datetime.fromisoformat(at)
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
 
 
 def is_news(at: datetime | str, now: datetime, window: timedelta = RESULT_NEWS_WINDOW) -> bool:
     """Whether what happened at ``at`` (by default the end of something) is recent enough to post
     about, or still to come."""
-    if isinstance(at, str):
-        at = datetime.fromisoformat(at)
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=UTC)
-    return now - at <= window
+    return now - _as_time(at) <= window
 
 
 def state_is_news(war: Mapping[str, Any], new_state: str, now: datetime) -> bool:
@@ -1002,10 +1276,21 @@ def state_is_news(war: Mapping[str, Any], new_state: str, now: datetime) -> bool
     end whose result isn't known (the bot missed it and the war log doesn't have it) isn't."""
     if new_state == "warEnded" and not war.get("result"):
         return False
-    key = {"preparation": "preparation_start", "inWar": "start_time", "warEnded": "end_time"}.get(new_state)
+    key = WAR_TIMES.get(new_state)
     if key is None or not war.get(key):
         return True
     return is_news(war[key], now, RESULT_NEWS_WINDOW if new_state == "warEnded" else STATE_NEWS_WINDOW)
+
+
+def happened(at: datetime | str | None, now: datetime | None) -> datetime | None:
+    """The time for the footer of a post about what happened at ``at``: that one, or ``now`` if it isn't
+    known. When the post itself was sent, Discord shows beside the bot's name."""
+    return min(_as_time(at), now) if at and now else now
+
+
+def _ended(at: datetime | str | None, now: datetime | None, words: str = "Ended") -> list[str]:
+    """``Ended 4 hours ago``, a line in a post that comes late; else nothing."""
+    return [f"{words} {ts(at)}"] if at and now and now - _as_time(at) > LATE else []
 
 
 def missed_attacks(
@@ -1050,37 +1335,41 @@ def missed_attacks_embed(
     and linked name, with a note (and a count) of those who had left the clan (``outside``).
     Everyone is listed (names lose their links when that's what it takes)."""
     gone = sum(m.get("player_tag") in outside for m, _ in missed)
+    twice = same_names((m.get("name"), m.get("player_tag")) for m, _ in missed)
+    head = []
+    if not missed:
+        head.append(f"{_arrow('up')} Everyone used all their attacks.")
+    elif gone and len(missed) > 1:
+        total = sum(per_member - used for _, used in missed)
+        head.append(
+            f"{_arrow('down')} **{total}** attacks missed · **{len(missed)}** players"
+            + outside_count(gone, ended=True)
+        )
+    head += _ended(war.get("end_time"), at, "War ended")
 
     def build() -> discord.Embed:
         e = discord.Embed(title="Missed attacks", color=RED if missed else GREEN)
         clan_author(e, war.get("clan_name"), war.get("clan_tag"), war.get("clan_badge_url"))
-        if not missed:
-            e.description = f"{_arrow('up')} Everyone used all their attacks."
-        elif gone and len(missed) > 1:
-            total = sum(per_member - used for _, used in missed)
-            e.description = (
-                f"{_arrow('down')} **{total}** attacks missed · **{len(missed)}** players"
-                + outside_count(gone, ended=True)
-            )
-        return _war_footer(e, war, war_label(war), at)
+        return _war_footer(e, war, war_label(war), happened(war.get("end_time"), at))
 
-    def sections(linked: bool) -> list[Section]:
+    def lines(linked: bool, icons: bool) -> list[str]:
         by_missing: dict[int, list[str]] = {}
         for m, used in missed:
-            name = m.get("name") or m.get("player_tag") or MISSING
             tag = m.get("player_tag")
-            who = player_ref(name, tag) if linked and tag else escape_markdown(name)
             pos = f"**{m['map_position']}.**" if m.get("map_position") else ""
+            who = _list_line(m.get("name"), tag, m.get("town_hall"), linked, icons, twice)
             by_missing.setdefault(per_member - used, []).append(
-                " ".join(x for x in (pos, th_icon(m.get("town_hall")), who) if x)
-                + (outside_note(ended=True) if tag in outside else "")
+                " ".join(x for x in (pos, who) if x) + (outside_note(ended=True) if tag in outside else "")
             )
-        return [
-            (f"{_arrow('down')} {n} {'attack' if n == 1 else 'attacks'} missed", by_missing[n])
-            for n in sorted(by_missing, reverse=True)
-        ]
+        return _in_one_piece(
+            head,
+            [
+                (f"{_arrow('down')} **{n} {'attack' if n == 1 else 'attacks'} missed**", by_missing[n])
+                for n in sorted(by_missing, reverse=True)
+            ],
+        )
 
-    return _fitted(build, [sections(True), sections(False)])
+    return _described(build, [lines(*style) for style in LIST_STYLES])
 
 
 def month_label(month: str) -> str:
@@ -1091,11 +1380,17 @@ def month_label(month: str) -> str:
         return str(month)
 
 
-@dataclass(frozen=True)
-class LineupPlayer:
-    name: str
-    tag: str
-    town_hall: int | None = None
+def _changes_section(
+    round_no: int, added: Sequence[LineupPlayer], removed: Sequence[LineupPlayer], linked: bool, icons: bool
+) -> list[Section]:
+    """Who came into the lineup of a CWL round (▲) and who went out (▼) since the round before."""
+    twice = same_names((p.name, p.tag) for p in (*added, *removed))
+    lines = [
+        f"{_arrow(direction)} {_list_line(p.name, p.tag, p.town_hall, linked, icons, twice)}"
+        for direction, players in (("up", added), ("down", removed))
+        for p in players
+    ]
+    return [(f"**Lineup changes from round {round_no - 1}**", lines)]
 
 
 def cwl_lineup_embed(
@@ -1117,27 +1412,19 @@ def cwl_lineup_embed(
         e.timestamp = at
         return e
 
-    def sections(linked: bool) -> list[Section]:
-        out = []
-        for label, arrow, players in (("Added", _arrow("up"), added), ("Removed", _arrow("down"), removed)):
-            if players:
-                lines = [
-                    " ".join(
-                        x
-                        for x in (
-                            th_icon(p.town_hall),
-                            player_ref(p.name, p.tag) if linked else escape_markdown(p.name),
-                        )
-                        if x
-                    )
-                    for p in players
-                ]
-                out.append((f"{arrow} {label}" + (f" ({len(players)})" if len(players) > 1 else ""), lines))
-        return out
+    twice = same_names((p.name, p.tag) for p in (*added, *removed))
 
-    variants = [sections(True), sections(False)]
-    side_by_side = all(len("\n".join(lines)) <= FIELD_CHARS for _, lines in variants[0])
-    return _fitted(build, variants, inline=side_by_side)
+    def lines(linked: bool, icons: bool) -> list[str]:
+        sections = [
+            (
+                f"{_arrow(direction)} **{label}**" + (f" ({len(players)})" if len(players) > 1 else ""),
+                [_list_line(p.name, p.tag, p.town_hall, linked, icons, twice) for p in players],
+            )
+            for direction, label, players in (("up", "Added", added), ("down", "Removed", removed))
+        ]
+        return _in_one_piece([], sections)
+
+    return _described(build, [lines(*style) for style in LIST_STYLES])
 
 
 # ------------------------------------------------------------------ capital
@@ -1147,7 +1434,7 @@ def capital_contribution_embed(
     name: str, tag: str, amount: int, ctx: PlayerContext | None = None
 ) -> discord.Embed:
     gold = EMOJIS.get("res_capital_gold")
-    line = " ".join(x for x in ("Contributed", gold, f"**{amount:,}**", "Capital Gold") if x)
+    line = _opening(ctx, "Contributed", f"{gold} **{amount:,}** Capital Gold".strip())
     return _player_post(name, tag, [line], GOLD, ctx)
 
 
@@ -1167,11 +1454,11 @@ def raid_attack_embed(
         " ".join(
             x for x in (EMOJIS.get("ui_sword"), f"**{attacks}** {noun} ·", gold, f"**{loot:,}** looted") if x
         ),
-        f"{total}/{limit} attacks used this raid weekend",
+        f"{total}/{limit} used" if ctx and ctx.brief else f"{total}/{limit} attacks used this raid weekend",
     ]
     if tag:
         return _player_post(name, tag, lines, BLUE, ctx)
-    return discord.Embed(title=escape_markdown(name), description="\n".join(lines), color=BLUE)
+    return discord.Embed(title=escape_markdown(shown_name(name)), description="\n".join(lines), color=BLUE)
 
 
 def raid_medal_lines(season: Mapping[str, Any]) -> list[str]:
@@ -1197,46 +1484,52 @@ def raid_summary_embed(
     badge_url: str | None = None,
     at: datetime | None = None,
 ) -> discord.Embed:
-    """A raid weekend's totals with their icons, then the raiders by loot."""
+    """Which raid weekend it was, its totals with their icons, how many left attacks unused, then the
+    raiders by loot."""
     from clashhero.cogs._war_embeds import bold_count  # _war_embeds imports this module
 
+    start, end = _get(season, "start_time"), _get(season, "end_time")
     gold, sword = EMOJIS.get("res_capital_gold"), EMOJIS.get("ui_sword")
     attacks = bold_count(_get(season, "attack_count", 0), "attack")
     districts = bold_count(_get(season, "districts_destroyed", 0), "district")
-    lines = [
+    head = [
+        *([day_range(_as_time(start), _as_time(end))] if start and end else []),  # for every reader the same
+        *_ended(end, at),
         f"{gold} **{_get(season, 'total_loot', 0):,}** Capital Gold looted".strip(),
         f"{sword} {attacks} · {districts} destroyed".strip(),
         *raid_medal_lines(season),
     ]
     ranked = sorted(members, key=lambda m: -(m["loot"] or 0))
-
-    def raiders(icons: bool) -> list[str]:
-        return [
-            " ".join(
-                x
-                for x in (
-                    f"**{i}.**",
-                    escape_markdown(m["name"] or MISSING),
-                    "·",
-                    gold if icons else "",
-                    f"**{m['loot'] or 0:,}**",
-                )
-                if x
-            )
-            + f" · {m['attacks']}/{m['attack_limit']}"
-            for i, m in enumerate(ranked, 1)
-        ]
+    twice = same_names((m["name"], _get(m, "player_tag")) for m in ranked)
+    not_all, everyone = sum(m["attacks"] < m["attack_limit"] for m in ranked), len(ranked)
+    if not_all and everyone > 1:
+        head.append(f"{_arrow('down')} **{not_all}** of {everyone} raiders left attacks unused")
+    elif everyone > 1:
+        all_of_them = "Both" if everyone == 2 else f"All **{everyone}**"
+        head.append(f"{_arrow('up')} {all_of_them} raiders used every attack")
 
     def build() -> discord.Embed:
-        e = discord.Embed(title="Raid weekend summary", description="\n".join(lines), color=GOLD)
+        e = discord.Embed(title="Raid weekend summary", color=GOLD)
         clan_author(e, clan_name, clan_tag, badge_url)
-        e.timestamp = at
+        e.timestamp = happened(end, at)
         return e
 
-    if not ranked:
-        return build()
-    name = f"Raiders ({len(ranked)})" if len(ranked) > 1 else "Raiders"
-    return _fitted(build, [[(name, raiders(True))], [(name, raiders(False))]])
+    def raider(i: int, m: Mapping[str, Any], linked: bool, icons: bool, unused_linked: bool = False) -> str:
+        unused = m["attacks"] < m["attack_limit"]
+        linked = linked or unused and unused_linked
+        who = _list_line(m["name"], _get(m, "player_tag"), _get(m, "town_hall"), linked, icons, twice)
+        left = f" · {_arrow('down')} {m['attacks']}/{m['attack_limit']}" if unused else ""
+        return f"**{i}.** {who} · **{m['loot'] or 0:,}**{left}"
+
+    # Too long with every name as a link: those who left attacks unused stay links, for leaders to look at.
+    all_linked, *shorter = LIST_STYLES
+    return _described(
+        build,
+        [
+            _in_one_piece(head, [("**Raiders**", [raider(i, m, *style) for i, m in enumerate(ranked, 1)])])
+            for style in (all_linked, (False, True, True), *shorter)
+        ],
+    )
 
 
 def maintenance_embed(
@@ -1292,36 +1585,32 @@ def cwl_prep_embed(
 ) -> discord.Embed:
     """A CWL round's preparation day: the matchup, both Town Hall spreads and, from the second
     round on, who joined and who left the lineup since the round before."""
-    from clashhero.cogs._war_embeds import th_spread_line  # _war_embeds imports this module
-
-    opp = event.opponent_name
+    opp = shown_name(event.opponent_name, event.opponent_tag or "")
     title = f"CWL round {event.round_no}" + (f" vs {escape_markdown(opp)}" if opp else "")
     size = event.team_size or len(event.lineup)
     sizes = f"{size} vs {size}" if size else ""
-    lines = [" · ".join(x for x in ("**Preparation day**", sizes) if x)]
-    lines.append(f"Battle day starts {ts(event.locks_at, 'F')}")
+    head = [
+        " · ".join(x for x in ("**Preparation day**", sizes) if x),
+        f"Battle day starts {_day_ahead(event.locks_at)}",
+    ]
 
     def build() -> discord.Embed:
         e = discord.Embed(
             title=_truncate(title, 256),
             url=clan_link(event.opponent_tag) if event.opponent_tag else None,
-            description="\n".join(lines),
             color=BLUE,
         )
         clan_author(e, clan_name, event.clan_tag, clan_badge_url)
         if event.opponent_badge_url:
             e.set_thumbnail(url=event.opponent_badge_url)
-        e.add_field(name="Our lineup", value=th_spread_line(th for _, _, th in event.lineup if th))
-        e.add_field(name="Their lineup", value=th_spread_line(th for _, _, th in event.opponent_lineup if th))
+        _lineup_fields(e, (th for _, _, th in event.lineup), (th for _, _, th in event.opponent_lineup))
         e.timestamp = at
         return e
 
-    def sections(linked: bool) -> list[Section]:
-        rows = []
-        for arrow_name, players in (("up", added), ("down", removed)):
-            for p in players:
-                who = player_ref(p.name, p.tag) if linked else escape_markdown(p.name)
-                rows.append(" ".join(x for x in (_arrow(arrow_name), th_icon(p.town_hall), who) if x))
-        return [(f"Lineup changes from round {event.round_no - 1}", rows)] if rows else []
-
-    return _fitted(build, [sections(True), sections(False)])
+    return _described(
+        build,
+        [
+            _in_one_piece(head, _changes_section(event.round_no, added, removed, *style))
+            for style in LIST_STYLES
+        ],
+    )

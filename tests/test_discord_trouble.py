@@ -3,6 +3,7 @@ for hours. Posts arrive once and in time, or not at all when they're old news by
 
 import asyncio
 import gc
+import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
@@ -16,7 +17,7 @@ from test_push_flows import OVER, world
 from test_roster_flows import FakeGuild
 
 from clashhero.cogs import _cwl_base_rounds as rounds
-from clashhero.cogs import _legend_embeds, _push_views, _roster_views, flags
+from clashhero.cogs import _push_views, _roster_views, flags
 from clashhero.cogs import autoboards as autoboards_cog
 from clashhero.cogs import legends as legends_cog
 from clashhero.cogs import logs as logs_cog
@@ -51,15 +52,22 @@ class Place:
         self.tries = []  # when, and the post's nonce
         self.posts = []
         self.edits = []  # when
+        self.gone = []  # the messages the bot deleted
+        self.missing = set()  # the messages somebody else deleted
         self.deleted = set()  # the nonces of posts that were deleted a moment ago
 
     def get_partial_message(self, message_id):
         async def edit(**kw):
             if error := await self.app.answer(self.id):
                 raise error
+            if message_id in self.missing:
+                raise discord.NotFound(NS(status=404, reason="Not Found", headers={}), "Unknown Message")
             self.edits.append(self.app.clock())
 
-        return NS(edit=edit)
+        async def delete():
+            self.gone.append(message_id)
+
+        return NS(edit=edit, delete=delete)
 
     async def send(self, **kw):
         self.tries.append((self.app.clock(), kw.get("nonce")))
@@ -267,6 +275,8 @@ async def test_posts_that_discord_holds_up_dont_hold_up_another_servers(quick_cl
 
 async def test_a_try_that_fails_after_it_was_given_up_leaves_nothing_in_the_log(quick_clock, caplog):
     app = App(clock=quick_clock)
+    gc.collect()  # what earlier tests left behind says so now
+    caplog.clear()
 
     class Slow(Place):
         async def send(self, **kw):
@@ -356,6 +366,17 @@ async def test_a_channel_that_cant_be_looked_up_still_gets_the_post(quick_clock)
     assert await outbox.send_to_channel(app, HERE, content="hi", once="reminder:1")
 
 
+async def test_a_post_with_a_name_is_known_to_discord_but_not_left_for_later(quick_clock):
+    """Its sender may start over after a restart, and doesn't come back with it after trouble."""
+    app = App(clock=quick_clock)
+    for _ in range(2):
+        await outbox.send_to_channel(app, HERE, content="hi", known_as="reminder:1 page 2")
+    assert app.place(HERE).said == ["hi"]
+    start, app.away = quick_clock(), quick_clock() + 1800
+    assert await outbox.send_to_channel(app, HERE, content="hi", known_as="reminder:1 page 3") is None
+    assert 60 < quick_clock() - start < 130  # like any other post
+
+
 async def test_a_post_that_is_refused_isnt_left_for_later(quick_clock):
     app = App(clock=quick_clock)
     app.faults = [refused(), refused()]
@@ -443,6 +464,32 @@ async def test_trouble_in_one_channel_doesnt_hold_up_the_other_clans_logs(logs, 
     await logs.flush_now()
     assert [m.at - start < 5 for m in app.place(THERE).posts] == [True, True]
     assert len(app.place(HERE).posts) == 1
+
+
+async def test_trouble_in_one_channel_doesnt_hold_up_the_next_minutes_logs(logs, quick_clock):
+    app = logs.bot
+    app.away, app.only = quick_clock() + 90, {HERE}
+    for posts in (2, 3):
+        async with asyncio.timeout(60):  # after which the next minute is over, too
+            await logs.flush_batches()
+        await asyncio.sleep(5)
+        assert (len(app.place(HERE).posts), len(app.place(THERE).posts)) == (0, posts)
+        await logs.on_clash_donations(DonationsChanged("#D", "Clan", "#A", "Alice", 5, 0))
+    await asyncio.sleep(120)
+    assert len(app.place(HERE).posts) == 1  # it's still tried again there
+
+
+async def test_trouble_in_one_channel_doesnt_cost_the_others_the_last_minute(logs, quick_clock):
+    """The bot stops while a channel still holds up a post of the minute before."""
+    app = logs.bot
+    app.away, app.only = quick_clock() + 3600, {HERE}
+    before = asyncio.create_task(logs.flush_batches())
+    await asyncio.sleep(5)
+    await logs.on_clash_donations(DonationsChanged("#D", "Clan", "#A", "Alice", 5, 0))
+    began = quick_clock()
+    await logs.cog_unload()
+    assert len(app.place(THERE).posts) == 3 and quick_clock() - began < 5
+    before.cancel()
 
 
 async def test_a_surprise_in_one_clans_log_doesnt_cost_the_others_theirs(logs, monkeypatch):
@@ -566,6 +613,35 @@ async def test_a_live_message_whose_answer_got_lost_isnt_posted_twice(db, quick_
     assert len(app.place(HERE).posts) == 1 and row["message_id"] == app.place(HERE).posts[0].id
 
 
+async def test_a_deleted_live_message_whose_answer_got_lost_isnt_posted_twice(db, quick_clock):
+    """Each round asks for the old one first, as long as nobody knows that it's gone."""
+    await db.upsert_live_message(1, "war_embed", "#C", HERE, 7)
+    app = App(db, quick_clock)
+    here = app.place(HERE)
+    here.missing = {7}  # somebody deleted it
+    app.faults = [None, *[("lost", trouble(504))] * 12]  # it's told so, then nothing for a round
+    for _ in range(2):  # every two minutes
+        (row,) = await db.live_messages("war_embed")
+        await outbox.update_live_message(app, row, embeds=[news()])
+        await asyncio.sleep(120)
+        app.faults = []
+    (row,) = await db.live_messages("war_embed")
+    [post] = here.posts
+    assert row["message_id"] == post.id
+
+
+async def test_a_live_message_refreshed_twice_at_the_same_time_is_posted_once(db, quick_clock):
+    """Somebody sets it up, and in the same second there's news."""
+    await db.upsert_live_message(1, "war_embed", "#C", HERE, None)
+    (row,) = await db.live_messages("war_embed")
+    app = App(db, quick_clock)
+    app.takes = 1
+    await asyncio.gather(*(outbox.update_live_message(app, row, embeds=[news()]) for _ in range(3)))
+    (row,) = await db.live_messages("war_embed")
+    [post] = app.place(HERE).posts
+    assert row["message_id"] == post.id and not app.place(HERE).gone
+
+
 async def test_a_live_message_set_up_again_at_once_is_there_again(db, quick_clock):
     app = App(db, quick_clock)
     here = app.place(HERE)
@@ -579,7 +655,7 @@ async def test_a_live_message_set_up_again_at_once_is_there_again(db, quick_cloc
     assert len(here.posts) == 3
 
 
-async def test_a_live_message_isnt_repeated_while_discord_takes_it_but_fails(db, quick_clock):
+async def test_a_live_message_isnt_repeated_while_discord_takes_it_but_fails(db, clock, quick_clock):
     await db.upsert_live_message(1, "war_embed", "#C", HERE, None)
     app = App(db, quick_clock)
     app.away, app.loses = quick_clock() + 3600, True
@@ -654,6 +730,42 @@ async def test_a_reminder_discord_couldnt_take_arrives_once_it_can(db, clock, qu
     assert app.place(HERE).posts[0].at - app.away < 80
 
 
+async def test_a_reminder_for_two_clans_stays_one_post_through_it_all(db, clock, quick_clock):
+    """Discord can't take it for a while, and then its answers get lost: both clans are due again."""
+    app = App(db, quick_clock)
+    cog = reminders_cog.Reminders(app)
+    for clan in ("#C", "#D"):
+        await war(db, clan, START + timedelta(minutes=50))
+        await db.add_guild_clan(1, clan)
+    rid = await R.create_reminder(db, 1, "war", ["#C", "#D"], 3600, "Attack!", HERE, False, 9)
+    app.away = quick_clock() + 600
+    await every_minute(clock, 9, lambda: cog.reminder_loop.coro(cog))
+    assert not await R.was_sent(db, rid, "war:1") and not await R.was_sent(db, rid, "war:2")
+    await asyncio.sleep(app.away - quick_clock())
+    app.faults = [("lost", trouble(504))] * 5
+    await every_minute(clock, 10, lambda: cog.reminder_loop.coro(cog))
+    [post] = app.place(HERE).posts
+    assert not app.faults and post.sent["content"].count("Alice") == 2
+    assert await R.was_sent(db, rid, "war:1") and await R.was_sent(db, rid, "war:2")
+
+
+async def test_a_clan_that_joins_a_lost_post_is_reminded_too(db, clock, quick_clock):
+    """The first clan's post arrived, but not its answer. A minute later a second clan is due with it."""
+    app = App(db, quick_clock)
+    cog = reminders_cog.Reminders(app)
+    end = START + timedelta(minutes=50)
+    for clan in ("#C", "#D"):
+        await db.add_guild_clan(1, clan)
+    await R.create_reminder(db, 1, "war", ["#C", "#D"], 3600, "Attack!", HERE, False, 9)
+    await war(db, "#C", end)
+    app.faults = [("lost", trouble(504))] * 9
+    await every_minute(clock, 1, lambda: cog.reminder_loop.coro(cog))
+    app.faults = []
+    await war(db, "#D", end)
+    await every_minute(clock, 2, lambda: cog.reminder_loop.coro(cog))
+    assert [post.sent["content"].count("Alice") for post in app.place(HERE).posts] == [1, 2]
+
+
 async def test_no_reminder_arrives_after_what_it_reminds_of(db, clock, quick_clock):
     app = App(db, quick_clock)
     cog = reminders_cog.Reminders(app)
@@ -679,6 +791,58 @@ async def test_a_reminder_cut_off_by_a_restart_is_due_again(db, clock, quick_clo
     sending.cancel()  # as when the bot stops
     await asyncio.gather(sending, return_exceptions=True)
     assert not await R.was_sent(db, rid, "war:1")
+
+
+async def three_messages(db, app):
+    """A raid reminder for three clans, each with fifty people to ping. A message takes five seconds."""
+    app.takes, clans = 5, ["#C1", "#C2", "#C3"]
+    end = START + timedelta(minutes=50)
+    for n, clan in enumerate(clans):
+        await db.add_guild_clan(1, clan)
+        await db.execute(
+            "INSERT INTO raid_seasons (clan_tag, start_time, end_time, state) VALUES (?, 's', ?, 'ongoing')",
+            (clan, end.isoformat()),
+        )
+        for user in range(n * 50, n * 50 + 50):
+            await db.execute(
+                "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, 'Alice', ?, 'x')",
+                (f"#P{user}", clan),
+            )
+            await db.link_player(f"#P{user}", 10**17 + user)
+    return await R.create_reminder(db, 1, "raid", clans, 3600, "Attack!", HERE, False, 9)
+
+
+@pytest.mark.parametrize("stopped_after", [2, 7, 12], ids=["the first", "the second", "the third"])
+async def test_a_restart_in_the_middle_of_a_reminder_pings_nobody_twice(
+    db, clock, quick_clock, stopped_after
+):
+    """Nor does it lose anybody: the messages that aren't out yet follow."""
+    app = App(db, quick_clock)
+    await three_messages(db, app)
+    cog = reminders_cog.Reminders(app)
+    sending = asyncio.create_task(cog.reminder_loop.coro(cog))
+    await asyncio.sleep(stopped_after)
+    sending.cancel()
+    await asyncio.gather(sending, return_exceptions=True)
+    again = reminders_cog.Reminders(app)
+    await every_minute(clock, 5, lambda: again.reminder_loop.coro(again))
+    messages = [p.sent["content"] for p in app.place(HERE).posts]
+    pinged = [user for text in messages for user in re.findall(r"<@(\d+)>", text)]
+    assert len(messages) == 3 and len(pinged) == len(set(pinged)) == 150
+
+
+async def test_trouble_with_a_later_message_doesnt_start_a_reminder_over(db, clock, quick_clock):
+    app = App(db, quick_clock)
+    rid = await three_messages(db, app)
+    cog = reminders_cog.Reminders(app)
+    sending = asyncio.create_task(cog.reminder_loop.coro(cog))
+    await asyncio.sleep(7)  # the second is on its way
+    app.away = quick_clock() + 1200
+    await sending
+    await every_minute(clock, 30, lambda: cog.reminder_loop.coro(cog))
+    messages = [p.sent["content"] for p in app.place(HERE).posts]
+    assert len(messages) == len(set(messages)) == 2
+    assert await R.was_sent(db, rid, "raid:#C3:s")
 
 
 # ------------------------------------------------------------------ Legend League
@@ -720,37 +884,21 @@ async def follow_alice(db, *, user=1, channel=0):
 async def test_a_legend_reminder_discord_couldnt_take_arrives_while_theres_time(db, clock, legends):
     await alice(db)
     await follow_alice(db, user=1)
-    await follow_alice(db, user=2, channel=HERE)
+    for user in (2, 3):  # in a channel it's one reminder for both
+        await follow_alice(db, user=user, channel=HERE)
     clock.set(RESET - timedelta(hours=1, minutes=5))
     app = legends.bot
     app.away = app.clock() + 35 * 60  # until half an hour before the reset
     await every_minute(clock, 64, lambda: legends.reminder_loop.coro(legends))
     [by_dm], [in_channel] = app.place(1).posts, app.place(HERE).posts
     assert by_dm.at - app.away < 80 and in_channel.at - app.away < 80
-    assert "**1 hour left**" not in by_dm.sent["embed"].description
-    assert "**30 minutes left**" in by_dm.sent["embed"].description
-
-
-@pytest.mark.parametrize(
-    "seconds, said",
-    [(3600, "1 hour"), (2690, "1 hour"), (1775, "30 minutes"), (80, "1 minute"), (20, "1 minute")],
-)
-def test_a_late_reminder_counts_the_minutes_as_discord_does_beside_it(seconds, said):
-    embed = _legend_embeds.reminder_embed(
-        name="Alice",
-        tag="#A",
-        left=3,
-        cap=8,
-        ends_at=RESET,
-        now=RESET - timedelta(seconds=seconds),
-        weekly=False,
-    )
-    assert f"**{said} left**" in embed.description
+    # Discord counts the time that's left, so it's right for a late one too.
+    assert by_dm.sent["embed"].description.endswith(f"reset: <t:{int(RESET.timestamp())}:R>")
 
 
 async def test_the_daily_summary_goes_again_only_where_discord_couldnt_take_it(db, clock, legends):
     await follow(db, HERE, THERE, 7, log_type="legend_daily", ping_role_id=9, color=0x123456)
-    clock.set(RESET + timedelta(minutes=2))
+    clock.set(RESET + timedelta(minutes=14))
     app, start = legends.bot, legends.bot.clock()
     app.away, app.only = start + 1800, {HERE}
     await every_minute(clock, 45, lambda: legends.daily_loop.coro(legends))
@@ -763,14 +911,14 @@ async def test_the_daily_summary_goes_again_only_where_discord_couldnt_take_it(d
 async def test_every_clan_gets_its_daily_summary_in_a_channel_they_share(db, clock, legends):
     for clan in ("#C", "#D", "#E"):
         await db.set_clan_log(1, clan, "legend_daily", HERE)
-    clock.set(RESET + timedelta(minutes=5))
+    clock.set(RESET + timedelta(minutes=20))
     await every_minute(clock, 3, lambda: legends.daily_loop.coro(legends))
     assert len(legends.bot.place(HERE).posts) == 3
 
 
 async def test_a_daily_summary_nobody_got_is_still_due_after_a_restart(db, clock, legends):
     await follow(db, HERE, THERE, log_type="legend_daily")
-    clock.set(RESET + timedelta(minutes=5))
+    clock.set(RESET + timedelta(minutes=20))
     app = legends.bot
     app.away = app.clock() + 600
     await every_minute(clock, 5, lambda: legends.daily_loop.coro(legends))
@@ -782,7 +930,7 @@ async def test_a_daily_summary_nobody_got_is_still_due_after_a_restart(db, clock
 async def test_one_clans_trouble_doesnt_cost_the_others_their_daily_summary(db, clock, legends, monkeypatch):
     for clan, channel in (("#C", HERE), ("#D", THERE)):
         await db.set_clan_log(1, clan, "legend_daily", channel)
-    clock.set(RESET + timedelta(minutes=5))
+    clock.set(RESET + timedelta(minutes=20))
     real = legends_repo.clan_day_rows
 
     async def broken_for_one(db_, clan, day):
@@ -865,6 +1013,29 @@ async def test_a_board_discord_couldnt_take_is_posted_once_it_can(db, clock, qui
     assert len(app.place(HERE).posts) == 1 and app.place(HERE).posts[0].at - app.away < 80
 
 
+async def test_a_final_board_is_completed_once_discord_is_back(db, clock, quick_clock):
+    """It was posted while the season's last war was on, and the war ends while Discord is away."""
+    app = App(db, quick_clock)
+    cog = autoboards_cog.Autoboards(app)
+    end = datetime(2026, 12, 28, 5, tzinfo=UTC)
+    clock.set(end - timedelta(hours=1))
+    await db.add_guild_clan(1, "#C")
+    season_end = autoboards_repo.Schedule("season_end")
+    await autoboards_repo.create_board(db, 1, "war_results", None, HERE, season_end, 9, clock())
+    await db.execute(
+        "INSERT INTO wars (clan_tag, war_type, state, preparation_start, end_time) "
+        "VALUES ('#C', 'random', 'inWar', ?, ?)",
+        ((end - timedelta(days=1)).isoformat(), (end + timedelta(days=1)).isoformat()),
+    )
+    clock.set(end + timedelta(minutes=15))
+    await cog.board_loop.coro(cog)
+    await db.execute("UPDATE wars SET state = 'warEnded', result = 'win'")
+    app.away = quick_clock() + 1800
+    await every_minute(clock, 45, lambda: cog.board_loop.coro(cog))
+    [edited] = app.place(HERE).edits
+    assert 0 < edited - app.away < 80 and len(app.place(HERE).posts) == 1
+
+
 async def test_a_board_cut_off_by_a_restart_is_due_again(db, clock, quick_clock):
     app = App(db, quick_clock)
     cog = autoboards_cog.Autoboards(app)
@@ -875,6 +1046,23 @@ async def test_a_board_cut_off_by_a_restart_is_due_again(db, clock, quick_clock)
     posting.cancel()  # as when the bot stops
     await asyncio.gather(posting, return_exceptions=True)
     await cog.board_loop.coro(cog)
+    assert len(app.place(HERE).posts) == 1
+
+
+async def test_a_final_result_that_was_refused_isnt_forgotten_while_discord_is_away(db, clock, quick_clock):
+    """After the final result of the Clan Games a board has nothing to post for weeks."""
+    app = App(db, quick_clock)
+    cog = autoboards_cog.Autoboards(app)
+    clock.set(datetime(2026, 12, 28, 11, tzinfo=UTC))
+    await db.add_guild_clan(1, "#C")
+    daily = autoboards_repo.Schedule("daily", 12, 0)
+    await autoboards_repo.create_board(db, 1, "clan_games", None, HERE, daily, 9, clock())
+    clock.set(datetime(2026, 12, 28, 12, tzinfo=UTC))
+    app.faults = [refused()]
+    await cog.board_loop.coro(cog)
+    clock.set(datetime(2026, 12, 29, 12, tzinfo=UTC))
+    app.away = quick_clock() + 1800
+    await every_minute(clock, 45, lambda: cog.board_loop.coro(cog))
     assert len(app.place(HERE).posts) == 1
 
 
@@ -1057,6 +1245,54 @@ async def test_a_cwl_base_held_up_for_one_player_doesnt_hold_up_the_others(db, c
     first, second = (m.sent["embed"].description for m in summaries)
     assert "sent to 1 player" in first and "Alpha" in first and "keep trying" in first
     assert "sent to 1 player" in second and "Alpha" not in second
+
+
+@pytest.mark.parametrize("loses", [False, True])
+async def test_a_list_of_cwl_bases_discord_couldnt_take_is_posted_once(db, clock, cwl, loses):
+    """Nobody can message Bravo. ``loses``: the post is there, but its answer got lost."""
+    await db.unlink_player("#P2")
+    round_id = await draft(cwl)
+    clock.set(START + timedelta(minutes=61))
+    cwl.away, cwl.only, cwl.loses = cwl.clock() + 90, {HERE}, loses
+    await tick_for(cwl, clock, 1)
+    stored = await rows_by_tag(db, round_id)
+    assert {t: r["status"] for t, r in stored.items()} == {"#P1": "sent", "#P2": "draft"}
+    await tick_for(cwl, clock, 5)
+    lists = [m for m in cwl.place(HERE).posts if "**Bravo**" in (m.sent["embed"].description or "")]
+    assert len(lists) == 1 and len(cwl.place(1).posts) == 1
+    bravo = (await rows_by_tag(db, round_id))["#P2"]
+    assert (bravo["status"], bravo["delivered_via"]) == ("sent", "list")
+
+
+async def test_a_list_of_cwl_bases_cut_off_by_a_restart_goes_out_afterwards(db, clock, cwl):
+    for tag, *_ in LINEUP:
+        await db.unlink_player(tag)
+    round_id = await draft(cwl)
+    clock.set(START + timedelta(minutes=61))
+    cwl.faults = ["no answer"]
+    sending = asyncio.create_task(rounds.tick(cwl, clock()))
+    await asyncio.sleep(1)
+    sending.cancel()  # as when the bot stops
+    await asyncio.gather(sending, return_exceptions=True)
+    assert {r["status"] for r in (await rows_by_tag(db, round_id)).values()} == {"draft"}
+    await tick_for(cwl, clock, 3)
+    assert len(cwl.place(HERE).posts) == 2  # the panel and the list
+    assert {r["status"] for r in (await rows_by_tag(db, round_id)).values()} == {"sent"}
+
+
+async def test_one_reminder_for_everybody_isnt_repeated_to_whoever_got_a_message(db, clock, cwl):
+    """Direct messages arrive and the channel takes nothing: only Bravo, who can't be messaged, is
+    left to remind. The next minute the channel is back."""
+    settings = await cwl_bases.get_settings(db, 1, "#C")
+    await cwl_bases.save_settings(db, 1, "#C", replace(settings, delivery="both"), by=7)
+    await db.unlink_player("#P2")
+    await rounds.send_round(cwl, await draft(cwl), by=7)
+    clock.set(LOCKS - timedelta(hours=4))
+    posts, cwl.away, cwl.only = len(cwl.place(HERE).posts), cwl.clock() + 90, {HERE}
+    await tick_for(cwl, clock, 5)
+    assert len(cwl.place(1).posts) == 2  # the base, and one reminder
+    (reminder,) = cwl.place(HERE).posts[posts:]
+    assert "Bravo" in reminder.sent["embed"].description and "Alpha" not in reminder.sent["embed"].description
 
 
 async def test_a_3_star_swap_discord_couldnt_take_arrives_once_it_can(db, clock, cwl):

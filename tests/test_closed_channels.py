@@ -85,9 +85,9 @@ async def board(db, channel):
     await autoboards.create_board(db, 1, "donations", None, channel, daily, 7, datetime.now(UTC))
 
 
-async def alert(db, channel):
+async def alert(db, channel, **options):
     await legends.add_subscription(
-        db, guild_id=1, user_id=7, player_tag="#2QQ", channel_id=channel, created_by=7
+        db, guild_id=1, user_id=7, player_tag="#2QQ", channel_id=channel, created_by=7, **options
     )
 
 
@@ -116,8 +116,8 @@ async def warnings(bot, name):
     cog, command, _ = LISTS[name]
     it = FakeInteraction(bot)
     await command.callback(cog(bot), it)
-    embeds = it.response.last("send")["embeds"]
-    lines = [line for e in embeds for line in (e.description or "").splitlines()]
+    sent = it.response.last("send") or it.followup.sent[-1][1]  # one that may take long defers first
+    lines = [line for e in sent["embeds"] for line in (e.description or "").splitlines()]
     return [line for line in lines if line.startswith("⚠️")]
 
 
@@ -167,12 +167,14 @@ async def test_the_base_settings_say_it_until_another_channel_is_picked(db, bot,
     await base_views.SettingsView.show(it, bot, 1, CLAN)
     sent = it.response.last("send")
     lines = sent["embed"].description.splitlines()
-    assert lines[1].endswith(f"channel: <#{CLOSED}>")
-    assert lines[2] == f"⚠️ Nothing arrives in <#{CLOSED}>: I need Send Messages."
-    assert "New bases" in lines[3] and "has no effect" in lines[4]  # the other warning stays in its place
+    (channel,) = [i for i, line in enumerate(lines) if f"Channel: <#{CLOSED}>" in line]
+    assert lines[channel + 1] == f"⚠️ Nothing arrives in <#{CLOSED}>: I need Send Messages."
+    # The other warning stays in its place, below its switch.
+    (switch,) = [i for i, line in enumerate(lines) if "Only if 3-starred: **on**" in line]
+    assert "has no effect" in lines[switch + 1]
     await sent["view"]._set(it, "channel_id", FINE)
     now = it.original_edits[-1]["embeds"][-1].description
-    assert f"channel: <#{FINE}>" in now and "Nothing arrives" not in now
+    assert f"Channel: <#{FINE}>" in now and "Nothing arrives" not in now
 
 
 async def test_reminders_and_roster_pings_need_no_embeds(db, bot):
@@ -212,6 +214,25 @@ async def test_a_thread_has_its_own_permission_to_write(db, bot, perms, missing)
     else:
         assert closed == {}
         _base.check_can_post(asked, thread)
+
+
+@pytest.mark.parametrize("name", ["/track list", "/setup list"])
+async def test_discord_is_asked_once_about_a_channel(db, bot, name):
+    """Not once for each kind of post there: battles and a reminder with a picture, or logs and reminders
+    in plain text. Discord takes 50 requests a second from a bot, and a list can name 100 channels."""
+    await db.add_guild_clan(1, CLAN)
+    await alert(db, DELETED, reminder=True)
+    await log(db, DELETED)
+    await reminder(db, DELETED)
+    asked, answer = [], bot.fetch_channel
+
+    async def fetch_channel(channel_id):
+        asked.append(channel_id)
+        return await answer(channel_id)
+
+    bot.fetch_channel = fetch_channel
+    assert await warnings(bot, name) == [f"⚠️ Nothing arrives in <#{DELETED}>: deleted, or hidden from me."]
+    assert asked == [DELETED]
 
 
 async def test_a_list_doesnt_wait_long_for_discord(bot, monkeypatch):

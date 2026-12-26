@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -20,13 +22,14 @@ from clashhero.commands_doc import (
 from clashhero.constants import COMMANDS_URL, SUPERCELL_DISCLAIMER
 from clashhero.repos import overview
 from clashhero.utils.checks import has_permission
-from clashhero.utils.fmt import chunk_lines, guild_color, make_embed
+from clashhero.utils.fmt import chunk_lines, guild_color, make_embed, plain_text
 from clashhero.utils.style import ICONS, SEP, embed_pages, list_embeds
 
 
-def _unit(name: str) -> str:
-    """A unit's emoji, or its name until the emoji is uploaded."""
-    return unit_icon(name) or name
+def _gear(names: list[str]) -> str:
+    """A hero's pet and equipment as emojis. Until one is uploaded its name stands there, and then dots
+    between them, or the name would seem to be the one of the emoji before it."""
+    return (" " if all(map(unit_icon, names)) else SEP).join(unit_icon(name) or name for name in names)
 
 
 def _count_line(name: str, n: int) -> str:
@@ -34,34 +37,39 @@ def _count_line(name: str, n: int) -> str:
     return f"{icon} `{n:>2}x` {name}" if icon else f"`{n:>3}x` {name}"
 
 
+def _with_space(title: str, space: int | None) -> str:
+    return title if space is None else f"{title} ({space} space)"
+
+
 def army_embed_fields(summary: ArmySummary) -> list[tuple[str, str]]:
     """Heroes (with their pet and equipment as icons), troops, spells and Clan Castle, one unit per
-    line with its game icon."""
+    line with its game icon. Spells drop " Spell" where the field's title says it."""
     fields = []
     if summary.heroes:
         lines = []
         for hero, pet, eq in summary.heroes:
-            gear = " ".join(_unit(x) for x in [pet, *eq] if x)
-            lines.append(f"{unit_icon(hero)} **{hero}**".strip() + (f" · {gear}" if gear else ""))
+            gear = _gear([x for x in (pet, *eq) if x])
+            lines.append(f"{unit_icon(hero)} **{hero}**".strip() + (f"{SEP}{gear}" if gear else ""))
         fields.append(("Heroes", "\n".join(lines)))
     if summary.troops:
-        fields.append(
-            (
-                f"Troops ({summary.troop_space} space)",
-                "\n".join(_count_line(name, n) for name, n, _ in summary.troops),
-            )
-        )
+        lines = [_count_line(name, n) for name, n, _ in summary.troops]
+        fields.append((_with_space("Troops", summary.troop_space), "\n".join(lines)))
     if summary.spells:
-        fields.append(
-            (
-                f"Spells ({summary.spell_space} space)",
-                "\n".join(_count_line(name, n) for name, n, _ in summary.spells),
-            )
-        )
+        lines = [_count_line(name.removesuffix(" Spell"), n) for name, n, _ in summary.spells]
+        fields.append((_with_space("Spells", summary.spell_space), "\n".join(lines)))
     cc = [_count_line(name, n) for name, n in summary.cc_troops + summary.cc_spells]
     if cc:
         fields.append(("Clan Castle", "\n".join(cc)))
     return fields
+
+
+def add_army_fields(e: discord.Embed, fields: Iterable[tuple[str, str]]) -> None:
+    """Put the ``army_embed_fields`` into an embed: heroes over its whole width, as a third of it is too
+    narrow for one with a pet and two pieces of equipment, and the rest side by side."""
+    for title, value in fields:
+        for i, chunk in enumerate(chunk_lines(value.split("\n"), 1000)):
+            name = title if i == 0 else f"{title} (cont.)"
+            e.add_field(name=name, value=chunk.rstrip(), inline=title != "Heroes")
 
 
 class Army(BaseCog):
@@ -69,8 +77,13 @@ class Army(BaseCog):
 
     army = app_commands.Group(name="army", description="Army link tools")
 
-    @army.command(name="link", description="Show the troops, spells, heroes and CC in an army link")
-    @app_commands.describe(link="In-game 'share army' link", name="Optional name for this army")
+    @army.command(
+        name="link", description="Show the troops, spells, heroes and Clan Castle troops in an army link"
+    )
+    @app_commands.describe(
+        link="In-game 'share army' link",
+        name="Name for this army (optional)",
+    )
     async def army_link_cmd(
         self,
         interaction: discord.Interaction,
@@ -87,13 +100,12 @@ class Army(BaseCog):
             recipe = self.coc.parse_army_link(param)
         except Exception as e:
             raise app_commands.AppCommandError("Couldn't parse that army link.") from e
-        summary = summarize_army(recipe)
-        if not (summary.troops or summary.spells or summary.heroes or summary.cc_troops):
+        fields = army_embed_fields(summarize_army(recipe))
+        if not fields:
             raise app_commands.AppCommandError("That army link is empty or unrecognized.")
-        e = await make_embed(self.bot, interaction.guild_id, title=name or "Army")
-        for title, value in army_embed_fields(summary):
-            for i, chunk in enumerate(chunk_lines(value.split("\n"), 1000)):
-                e.add_field(name=title if i == 0 else f"{title} (cont.)", value=chunk, inline=True)
+        title = plain_text(name)[:256] or "Army"
+        e = await make_embed(self.bot, interaction.guild_id, title=title)
+        add_army_fields(e, fields)
         view = discord.ui.View()
         view.add_item(
             discord.ui.Button(label="Copy army in game", style=discord.ButtonStyle.link, url=army_link(param))

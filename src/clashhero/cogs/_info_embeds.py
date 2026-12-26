@@ -9,7 +9,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import unquote
 
 from coc import (
     DARK_ELIXIR_TROOP_ORDER,
@@ -23,6 +23,7 @@ from coc import (
 from discord.utils import escape_markdown
 
 from clashhero.services.army import housing_space, parse_army
+from clashhero.services.cards import busiest_window
 from clashhero.services.country_flags import flag_emoji
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import home_units
@@ -37,6 +38,7 @@ from clashhero.services.units import (  # noqa: F401 (re-exported for the player
     _max_for,
     _static_unit,
     _unit_levels_from_models,
+    costs_from,
     remaining_cost,
     rushed_progress,
     static_top_town_hall,
@@ -44,10 +46,10 @@ from clashhero.services.units import (  # noqa: F401 (re-exported for the player
     unit_levels,
     upgrade_progress,
 )
-from clashhero.utils.fmt import MISSING, clan_link, display_width, duration, pad, role_name, ts
+from clashhero.utils.fmt import MISSING, clan_link, display_width, duration, pad, role_name, shown_name, ts
 from clashhero.utils.ranked import LEGEND_ONE, league_name
 from clashhero.utils.seasons import season_by_id, season_label
-from clashhero.utils.style import ICONS, SEP, bar, chip, chip_width, grid, header, summary
+from clashhero.utils.style import ICONS, SEP, bar, chip, chip_width, grid, header
 
 # ------------------------------------------------------------------ time
 
@@ -93,6 +95,24 @@ def activity_days(rows: Iterable[tuple[str, int]], now: datetime, window: int = 
         return window
     span = (now - min(hours)).total_seconds() / 86400
     return max(1, min(window, math.ceil(span)))
+
+
+def zone_label(offset_minutes: int) -> str:
+    """ "UTC", "UTC+05:30"."""
+    if not offset_minutes:
+        return "UTC"
+    hours, minutes = divmod(abs(offset_minutes), 60)
+    return f"UTC{'+' if offset_minutes > 0 else '-'}{hours:02d}:{minutes:02d}"
+
+
+def busiest_hours(buckets: Sequence[int], offset_minutes: int, now: datetime) -> str | None:
+    """The busiest three hours of an ``activity_histogram`` as a line of text, where Discord shows
+    everybody their own time; None without any activity."""
+    if not any(buckets):
+        return None
+    hour = (busiest_window(buckets) - offset_minutes // 60) % 24  # of UTC
+    start = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+    return f"{ICONS['time']} Busiest for you: {ts(start, 't')} to {ts(start + timedelta(hours=3), 't')}"
 
 
 def render_histogram(buckets: Sequence[int], width: int = 20) -> str:
@@ -192,7 +212,8 @@ MORE_NOT_SHOWN = "-# … more not shown (too long for one Discord message)"
 _ICON_NAME = re.compile(r"<a?:(\w+):\d+>")
 _LEVEL_CHIP = re.compile(r"`[^`]*\d/[^`]*`")  # one unit: its level against its max
 
-UNIT_GROUPS = ("troops", "dark", "squads", "spells", "heroes", "pets", "equipment", "sieges")
+# Equipment last: it's the longest section, and siege machines belong to the army.
+UNIT_GROUPS = ("troops", "dark", "squads", "spells", "heroes", "pets", "sieges", "equipment")
 GROUP_TITLES = {
     "troops": "Troops",
     "dark": "Dark Troops",
@@ -295,13 +316,18 @@ def progress_bar(done: int, total: int, width: int = 12) -> str:
 def chip_grid(
     cells: Sequence[tuple[str, str, str]], *, columns: int = GRID_COLUMNS, max_per_row: int = 3
 ) -> list[str]:
-    """Rows of ``Name  10/14✓`` chips. Cells are (name, level text, mark). Takes as many chips
-    per row as fit in ``columns`` monospace columns, and pads each column's chips to one width so
-    the columns line up."""
+    """Rows of ``Name  10/14✓`` chips, with the unit's icon in place of its name once that is
+    uploaded. Cells are (name, level text, mark). Takes as many icons per row as fit on a phone, or as
+    many names as fit in ``columns`` monospace columns (``max_per_row`` at most), and pads each column's
+    chips to one width so the columns line up."""
     if not cells:
         return []
     icons = [unit_icon(name) for name, _, _ in cells]
-    if all(icons):  # every unit has an uploaded icon: icon + level chip, more per row
+    if any(icons) and not all(icons):  # units too new for an icon: a line each below the others
+        named = [cell for cell, icon in zip(cells, icons, strict=True) if not icon]
+        others = [cell for cell, icon in zip(cells, icons, strict=True) if icon]
+        return chip_grid(others) + chip_grid(named, max_per_row=1)
+    if all(icons):  # icon + level chip, more per row
         # Levels right-aligned and marks in their own column, so every "/" lines up.
         lw, mw = chip_width(lv for _, lv, _ in cells), chip_width(mark for _, _, mark in cells)
         chips = [
@@ -325,15 +351,27 @@ def chip_grid(
 
 
 def locked_block(locked: Iterable[UnitLevel]) -> list[str]:
-    """The section for units the player hasn't unlocked: how many, and one line of their icons (as
-    many as fit on a phone, then the number of the rest). Their names until the icons are uploaded."""
-    units = [u for _, members in group_units(locked) for u in members]
-    icons = [unit_icon(u.name) for u in units]
-    cells, sep = (icons, " ") if all(icons) else ([escape_markdown(unit_label(u)) for u in units], SEP)
-    room = int((PHONE_POINTS + SPACE_POINTS) // (ICON_POINTS + SPACE_POINTS))
-    if len(cells) > room:  # the number takes the room of two icons
-        cells = [*cells[: room - 2], f"+{len(cells) - (room - 2)}"]
-    return [header("Not unlocked yet", "lock", f"· {plural(len(units), 'unit')}"), sep.join(cells)]
+    """The section for units the player hasn't unlocked: how many, and which. Up to three have their
+    name beside the icon. More are one line of icons (as many as fit on a phone, then the number of
+    the rest), and a line of names for the ones without an icon."""
+    units = [(unit_icon(u.name), escape_markdown(u.name)) for _, us in group_units(locked) for u in us]
+    rows: list[str] = []
+    if len(units) <= 3:
+        for cell in (with_icon(icon, name) for icon, name in units):
+            if rows and row_width(f"{rows[-1]}{SEP}{cell}") <= PHONE_POINTS:
+                rows[-1] += f"{SEP}{cell}"
+            else:
+                rows.append(cell)
+    else:
+        room = int((PHONE_POINTS + SPACE_POINTS) // (ICON_POINTS + SPACE_POINTS))
+        icons = [icon for icon, _ in units if icon]
+        names = [name for icon, name in units if not icon]
+        for cells, sep in ((icons, " "), (names, SEP)):
+            if len(cells) > room:  # the number takes the room of two icons
+                cells = [*cells[: room - 2], f"+{len(cells) - (room - 2)}"]
+            if cells:
+                rows.append(sep.join(cells))
+    return [header("Not unlocked yet", "lock", f"· {plural(len(units), 'unit')}"), *rows]
 
 
 def shorten_icons(blocks: Sequence[Sequence[str]], budget: int) -> Sequence[Sequence[str]]:
@@ -412,8 +450,6 @@ def pack_blocks(
 
 
 NO_UNITS = "No units found for this player."
-UNKNOWN_NOTE = "unknown: levels newer than ClashHero's game data, so their time and cost aren't shown"
-BASE_COST_NOTE = "Times and costs are the game's base values (no Gold Pass or boosts)."
 # Where upgrades happen, each running alongside the others: (title, icon key, categories).
 UPGRADE_BUCKETS = (
     ("Lab", "🧪", ("troops", "spells", "sieges")),
@@ -438,24 +474,31 @@ def resource_text(resource: str, amount: int) -> str:
     return f"{icon} {compact(amount)}"
 
 
+def cost_time(seconds: int) -> str:
+    """``12d 4h``, and whole days from 100 on (``1,434d``)."""
+    days = seconds // 86400
+    return f"{days:,}d" if days >= 100 else duration(seconds)
+
+
 def cost_rows(place: str, units: Sequence[UnitLevel]) -> list[str]:
-    """What ``units`` still take in one ``place``: time, resources, and how many of their levels have
-    no known cost ("+2 levels unknown"; just "unknown" when none has one). When that's too wide for a
-    phone, which would part an icon from its amount, the resources get a row of their own."""
+    """What ``units`` still take in one ``place``: time, resources, and how many of their levels are
+    too new for the game data to have a cost ("+2 newer levels"; without the + when none has one). When
+    that's too wide for a phone, which would part an icon from its amount, the resources get a row of
+    their own."""
     known = [u.cost for u in units if u.cost is not None]
     total = sum(known, UpgradeCost())
     amounts = dict(total.resources)
     order = [r for r in _RESOURCE_ORDER if r in amounts]
     order += [r for r in amounts if r not in _RESOURCE_ORDER]
-    time = [duration(total.seconds)] if total.seconds else []
+    time = [cost_time(total.seconds)] if total.seconds else []
     resources = [resource_text(r, amounts[r]) for r in order if amounts[r]]
     levels = sum(u.unknown_levels for u in units)
-    unknown = [f"+{plural(levels, 'level')} unknown" if known else "unknown"] if levels else []
-    unknown = [text.replace(" ", "\xa0") for text in unknown]  # moves to the next row as a whole
-    row = f"{place} {SEP.join([*time, *resources, *unknown] or [MISSING])}"
+    newer = [f"{'+' if known else ''}{plural(levels, 'newer level')}"] if levels else []
+    newer = [text.replace(" ", "\xa0") for text in newer]  # moves to the next row as a whole
+    row = f"{place} {SEP.join([*time, *resources, *newer] or [MISSING])}"
     if not resources or row_width(row) <= PHONE_POINTS:
         return [row]
-    return [f"{place} {SEP.join([*time, *unknown])}".rstrip(), SEP.join(resources)]
+    return [f"{place} {SEP.join([*time, *newer])}".rstrip(), SEP.join(resources)]
 
 
 def cost_lines(pending: Sequence[UnitLevel]) -> list[str]:
@@ -468,6 +511,30 @@ def cost_lines(pending: Sequence[UnitLevel]) -> list[str]:
     return lines
 
 
+def cost_notes(pending: Sequence[UnitLevel], town_hall: int) -> list[str]:
+    """What the rows of ``cost_lines`` and the units below them need explained, as small lines."""
+    notes = []
+    if any(counts_as_rushed(u) for u in pending):
+        notes.append(f"`R` rushed: below the TH{town_hall - 1} max")
+    if any(u.approximate for u in pending):
+        notes.append(APPROX_NOTE)
+    if any(u.unknown_levels for u in pending):
+        notes.append("Newer levels: time and cost not known yet.")
+    # Not for equipment: the game lowered what troops, spells, heroes and pets cost, and neither the
+    # Gold Pass nor a boost saves ore.
+    if any(u.cost is not None and u.category != "equipment" for u in pending):
+        if month := costs_from():
+            notes.append(f"As of {month}: the game has lowered many since.")
+        notes.append("Without Gold Pass or boosts.")
+    return [f"-# {note}" for note in notes]
+
+
+def max_levels_line(prog: Progress) -> str:
+    """``▰▰▰▱ **72.3%** of max levels``."""
+    share = percent(prog.done, prog.total, empty=100)
+    return f"{progress_bar(prog.done, prog.total)} **{share}** of max levels"
+
+
 def units_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str]]:
     """/player units: every unit's level against its max at the player's Town Hall."""
     if not units:
@@ -477,8 +544,7 @@ def units_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str]]:
     blocks = [
         [
             header("Units", th_header_icon(town_hall, "📊"), f"at TH{town_hall}{SEP}{maxed}"),
-            f"{progress_bar(prog.done, prog.total)} **{percent(prog.done, prog.total, empty=100)}**"
-            " of max levels",
+            max_levels_line(prog),
         ]
     ]
     for group, members in group_units(units):
@@ -496,9 +562,9 @@ def units_blocks(units: Sequence[UnitLevel], town_hall: int) -> list[list[str]]:
 def upgrades_blocks(
     units: Sequence[UnitLevel], town_hall: int, locked: Sequence[UnitLevel] = ()
 ) -> list[list[str]]:
-    """/player upgrades: units below their max at the player's Town Hall, per section, with the
-    time and resources left for each place upgrades happen (lab, heroes, pets, ...), and the units
-    they haven't unlocked (``locked``), which no number counts."""
+    """/player upgrades: the time and resources left for each place upgrades happen (lab, heroes,
+    pets, ...), the units below their max at the player's Town Hall per section, and the ones they
+    haven't unlocked (``locked``), which no number counts."""
     icon = th_header_icon(town_hall, "⬆️")
     if not units:
         return [[header("Upgrades", icon, f"at TH{town_hall}"), NO_UNITS]]
@@ -512,8 +578,10 @@ def upgrades_blocks(
     blocks = [
         [
             header("Upgrades left", icon, f"at TH{town_hall}"),
+            max_levels_line(prog),
             f"{plural(len(pending), 'upgrade', bold=True)}{SEP}{plural(levels_left, 'level', bold=True)}",
             *cost_lines(pending),
+            *cost_notes(pending, town_hall),
         ]
     ]
     for group, members in group_units(units):
@@ -521,49 +589,25 @@ def upgrades_blocks(
         if not todo:
             continue
         _, gp = upgrade_progress(members)
-        names = [unit_label(u) for u in todo]
-        levels = [level_text(u.level, u.max_for_th, u.approximate) for u in todo]
-        nw, lw = chip_width(names), chip_width(levels)
-        rows = [
-            chip(f"{pad(name, nw)} {pad(lv, lw, right=True)}")
-            + (f" {chip('R')}" if counts_as_rushed(u) else "")
-            for name, lv, u in zip(names, levels, todo, strict=True)
+        cells = [
+            (
+                unit_label(u),
+                level_text(u.level, u.max_for_th, u.approximate),
+                " R" if counts_as_rushed(u) else "",
+            )
+            for u in todo
         ]
-        blocks.append(
-            [
-                group_header(group),
-                *rows,
-                summary(
-                    "time",
-                    plural(len(todo), "upgrade"),
-                    plural(sum(u.remaining for u in todo), "level"),
-                    f"{percent(gp.done, gp.total, digits=0, empty=100)} done",
-                ),
-            ]
-        )
-    blocks += still_locked
-    blocks.append(
-        [
-            f"{progress_bar(prog.done, prog.total)} **{percent(prog.done, prog.total, empty=100)}**"
-            " of max levels"
-        ]
-    )
-    notes = []
-    if any(counts_as_rushed(u) for u in pending):
-        notes.append(f"`R` rushed: below the TH{town_hall - 1} max")
-    if any(u.approximate for u in pending):
-        notes.append(APPROX_NOTE)
-    if any(u.unknown_levels for u in pending):
-        notes.append(UNKNOWN_NOTE)
-    notes.append(BASE_COST_NOTE)
-    blocks.append([f"-# {note}" for note in notes])
-    return blocks
+        done = f"· {percent(gp.done, gp.total, digits=0, empty=100)} done"
+        # Until icons are uploaded, a line for each name: a phone has no room for two and their levels.
+        blocks.append([group_header(group, done), *chip_grid(cells, max_per_row=1)])
+    return blocks + still_locked
 
 
 @dataclass(frozen=True)
 class RushReport:
     lab: Progress  # done = levels missing below the previous TH's max
     heroes: Progress
+    pets: Progress
     overall: Progress
     rushed: list[UnitLevel]
     skipped: int  # units whose previous-TH max isn't known (coc.py's data is behind the game)
@@ -576,14 +620,15 @@ def prev_max_unknown(u: UnitLevel) -> bool:
 
 
 def rush_report(units: Iterable[UnitLevel]) -> RushReport:
-    """Rushed % for the lab (troops, spells, siege machines), heroes and overall (also pets).
-    Equipment isn't counted (see rushed_progress)."""
+    """Rushed % for the lab (troops, spells, siege machines), heroes, pets and overall. Equipment
+    isn't counted (see rushed_progress)."""
     units = list(units)
     rushed, overall = rushed_progress(units)
     _, lab = rushed_progress(u for u in units if u.category in LAB_CATEGORIES)
     _, heroes = rushed_progress(u for u in units if u.category == "heroes")
+    _, pets = rushed_progress(u for u in units if u.category == "pets")
     skipped = sum(1 for u in units if u.category in RUSH_CATEGORIES and prev_max_unknown(u))
-    return RushReport(lab, heroes, overall, rushed, skipped)
+    return RushReport(lab, heroes, pets, overall, rushed, skipped)
 
 
 def rushed_blocks(
@@ -596,17 +641,14 @@ def rushed_blocks(
     r = rush_report(units)
     prev = town_hall - 1
     if r.rushed:
+        shares = [("🧪", "Lab", r.lab), (ICONS["heroes"], "Heroes", r.heroes)]
+        if r.pets.total:
+            shares.append((ICONS["pets"], "Pets", r.pets))
+        shares.append((th_header_icon(town_hall, "📊"), "Overall", r.overall))
         # One short line each, the percentage in bold beside its icon.
         top = [
             header("Rushed", "rushed", f"vs TH{prev} max"),
-            *(
-                f"{icon} {name} **{percent(p.done, p.total, round_up=True)}**"
-                for icon, name, p in (
-                    ("🧪", "Lab", r.lab),
-                    (ICONS["heroes"], "Heroes", r.heroes),
-                    (th_header_icon(town_hall, "📊"), "Overall", r.overall),
-                )
-            ),
+            *(f"{icon} {name} **{percent(p.done, p.total, round_up=True)}**" for icon, name, p in shares),
         ]
     else:
         top = [header("Not rushed", "done", "🎉")]
@@ -673,6 +715,19 @@ def sym(name: str, fallback: str = "") -> str:
 
 def with_icon(icon: str, text: str) -> str:
     return f"{icon} {text}" if icon else text
+
+
+def requirements(town_hall: int | None, trophies: int | None, builder_trophies: int | None) -> str:
+    """What a clan asks of who wants to join, a line each. The game has Town Hall 1 and 0 trophies for a
+    clan that asks for nothing."""
+    lines = []
+    if town_hall and town_hall > 1:
+        lines.append(with_icon(EMOJIS.town_hall(town_hall), f"**TH{town_hall}+**"))
+    if trophies:
+        lines.append(f"{ICONS['trophy']} **{trophies:,}**")
+    if builder_trophies:
+        lines.append(f"{ICONS['trophy']} **{builder_trophies:,}** Builder Base")
+    return "\n".join(lines) or "None"
 
 
 def _stat(icon: str, label: str, value: str) -> str:
@@ -758,7 +813,8 @@ def profile_text(
     ]
     lines = [" ".join(head), f"{EMOJIS.league(league)} {league}".strip()]
     if country:
-        lines[-1] += f"{SEP}{flag_emoji(country.country_code)} {country.country_name}"
+        flag = flag_emoji(country.country_code)
+        lines[-1] += SEP + f"{flag} {country.country_name}".strip()
 
     # Season: donations (blue ▲ given, red ▼ received, as in the donation log) and wins.
     given, received = season_donations(season, p)
@@ -782,7 +838,7 @@ def profile_text(
     clan = getattr(p, "clan", None)
     if clan:
         role = _enum(getattr(p, "role", None))
-        clan_text = f"[{escape_markdown(clan.name or clan.tag)}]({clan_link(clan.tag)})"
+        clan_text = clan_once(clan.name, clan.tag, set())
         if role:
             clan_text += f" ({role_name(role)})"
     else:
@@ -857,7 +913,8 @@ MOVES_SHOWN = 20  # joins and leaves listed for a player; the older ones are onl
 def clan_once(name: str | None, tag: str, linked: set[str]) -> str:
     """A clan's name (its tag while the name isn't known), linked the first time it's on a page:
     ``linked`` are the clans that already were."""
-    text = escape_markdown(name) if name else tag
+    shown = shown_name(name, tag)
+    text = tag if shown == tag else escape_markdown(shown)
     if tag in linked:
         return text
     linked.add(tag)
@@ -924,28 +981,22 @@ def history_blocks(
     return blocks
 
 
-# ------------------------------------------------------------------ CSV
-
-
-def rows_from(records: Iterable[Any], columns: Sequence[str]) -> list[list[Any]]:
-    """Pick ``columns`` out of sqlite Rows / dicts."""
-    return [[r[c] for c in columns] for r in records]
-
-
 # ------------------------------------------------------------------ armies
 
 
+_ARMY_CODE = r"([a-z]\d[a-z0-9_-]*(?<=\d))"  # the last thing in a code is a unit's number
+# A blank inside a code, as in a link that was broken into two lines: behind a letter or a sign, where
+# no code ends, or before what can only be more of it ("-6x7", "s2x5", "8-6x7").
+_BLANK_IN_CODE = re.compile(r"(?<=\d[a-z_-])[\s\u200b]+(?=\d)|(?<=\d)[\s\u200b]+(?=\d*[hidusp-]\d+[empx]\d)")
+
+
 def army_param(link: str) -> str:
-    """Extract the ``army`` value from a share link, or return the input if it's already raw."""
-    link = link.strip()
-    if "army=" not in link:
-        if link and link[0] in "hidus" and any(ch.isdigit() for ch in link):
-            return link
-        raise ValueError("That doesn't look like an army link.")
-    q = parse_qs(urlparse(link).query)
-    if "army" in q:
-        return q["army"][0]
-    return link.split("army=", 1)[1].split("&", 1)[0]
+    """The army code in a share link, or a code alone, without what was pasted along with it: a
+    bracket, a quote or a word more would go into the link that copies the army."""
+    text = _BLANK_IN_CODE.sub("", unquote(link).strip())
+    if found := re.search(rf"army=\s*{_ARMY_CODE}", text) or re.match(_ARMY_CODE, text):
+        return found[1]
+    raise ValueError("That doesn't look like an army link.")
 
 
 def army_link(param: str) -> str:
@@ -954,19 +1005,26 @@ def army_link(param: str) -> str:
 
 @dataclass
 class ArmySummary:
-    troops: list[tuple[str, int, int]]  # (name, count, housing each)
-    spells: list[tuple[str, int, int]]
+    troops: list[tuple[str, int, int | None]]  # (name, count, housing each: None when it isn't known)
+    spells: list[tuple[str, int, int | None]]
     cc_troops: list[tuple[str, int]]
     cc_spells: list[tuple[str, int]]
     heroes: list[tuple[str, str | None, list[str]]]  # (hero, pet, equipment)
 
     @property
-    def troop_space(self) -> int:
-        return sum(n * hs for _, n, hs in self.troops)
+    def troop_space(self) -> int | None:
+        return _space(self.troops)
 
     @property
-    def spell_space(self) -> int:
-        return sum(n * hs for _, n, hs in self.spells)
+    def spell_space(self) -> int | None:
+        return _space(self.spells)
+
+
+def _space(units: Sequence[tuple[str, int, int | None]]) -> int | None:
+    """The housing space ``units`` take together, or None while it isn't known for one of them."""
+    if any(each is None for _, _, each in units):
+        return None
+    return sum(n * each for _, n, each in units)
 
 
 def _housing(unit: Any) -> int:
@@ -995,9 +1053,9 @@ def summarize_army(recipe: Any) -> ArmySummary:
         )
     heroes = []
     for h in recipe.heroes_loadout or []:
-        hero = getattr(getattr(h, "hero", None), "name", None) or "?"
+        hero = getattr(getattr(h, "hero", None), "name", None) or "New hero"
         pet = getattr(getattr(h, "pet", None), "name", None)
-        eq = [getattr(e, "name", "?") for e in (getattr(h, "equipment", None) or []) if e]
+        eq = [getattr(e, "name", "New equipment") for e in (getattr(h, "equipment", None) or []) if e]
         heroes.append((hero, pet, eq))
     return ArmySummary(
         troops=[(t.name, n, _housing(t)) for t, n in recipe.troops],

@@ -6,6 +6,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 from PIL import Image
+from test_cards import open_png
 
 from clashhero.cogs import legends as cog
 from clashhero.repos import ranks
@@ -22,12 +23,6 @@ def flag_png(color=(200, 30, 40), size=(80, 42)) -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", size, color).save(buf, "PNG")
     return buf.getvalue()
-
-
-def open_rgb(data: bytes) -> Image.Image:
-    im = Image.open(io.BytesIO(data))
-    im.load()
-    return im.convert("RGB")
 
 
 def day_card(**kw) -> bytes:
@@ -50,8 +45,8 @@ def _near(c, target, tolerance=12):
 @pytest.mark.parametrize("render", [day_card, week_card])
 def test_the_flag_is_drawn_left_of_the_tabs(render):
     cx, cy = (round(v) for v in cards.FLAG_CENTER)
-    plain = open_rgb(render())
-    flagged = open_rgb(render(flag=flag_png()))
+    plain = open_png(render())
+    flagged = open_png(render(flag=flag_png()))
     assert _near(plain.getpixel((cx, cy)), cards.GW_FRAME)  # nothing there without a flag
     assert _near(flagged.getpixel((cx, cy)), (200, 30, 40))
     assert cards.GW_EDGE < cx - cards.FLAG_MAX[0] / 2 and cx + cards.FLAG_MAX[0] / 2 < cards.GW_TAB_X0
@@ -68,7 +63,7 @@ def test_no_flag_or_an_unreadable_one_changes_nothing():
 
 
 def test_light_flags_keep_an_outline_and_their_shape():
-    im = open_rgb(day_card(flag=flag_png((255, 255, 255), (80, 40))))  # a white 2:1 flag
+    im = open_png(day_card(flag=flag_png((255, 255, 255), (80, 40))))  # a white 2:1 flag
     cx, cy = (round(v) for v in cards.FLAG_CENTER)
     assert _near(im.getpixel((cx, cy)), (255, 255, 255), 6)
     left = round(cards.FLAG_CENTER[0] - cards.FLAG_MAX[0] / 2) - 1  # its 36 px width fills the box

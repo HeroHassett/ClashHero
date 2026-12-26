@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, Self
 
 import aiohttp
@@ -17,10 +18,19 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from clashhero.services.collector import ClashNotSignedIn, key_refused, unreachable
-from clashhero.services.outbox import FAILURES
-from clashhero.utils.fmt import MISSING, and_list, chunk_lines, maintenance_notice, make_embed, player_link
+from clashhero.services.outbox import FAILURES, take_down
+from clashhero.utils.fmt import (
+    MISSING,
+    and_list,
+    chunk_lines,
+    maintenance_notice,
+    make_embed,
+    plain_name,
+    player_link,
+    shown_name,
+)
 from clashhero.utils.resolve import ResolveError, WrongKind, give_tag, parse_tag, tag_or_none
-from clashhero.utils.style import ICONS, SEP, embed_pages, fail_embed
+from clashhero.utils.style import ICONS, SEP, embed_pages, fail_embed, ok_embed
 
 if TYPE_CHECKING:
     from clashhero.bot import ClashHeroBot
@@ -67,6 +77,12 @@ class BaseCog(commands.Cog):
 
     parse_tag = staticmethod(parse_tag)
 
+    async def _clan(self, clan_tag: str) -> str:
+        """The clan's name for a sentence, or its tag when the bot has no name of it."""
+        row = await self.db.get_clan_row(clan_tag)
+        name = discord.utils.escape_markdown(shown_name(row["name"] if row else None, fallback=""))
+        return f"**{name}**" if name else f"`{clan_tag}`"
+
 
 REFRESH_EMOJI = "🔄"
 
@@ -80,6 +96,50 @@ NOT_RESPONDING = (
     "The Clash of Clans API isn't responding right now. Try again in a minute; "
     "`/status` shows when it's back."
 )
+
+
+CLANS_NAMED = 12  # in one line about clans, at most
+
+
+def clans_text(clans: Sequence[str]) -> str:
+    """Clans (their names, ready to show) for one line, in which "and 28 more" stands for a long rest."""
+    shown, more = [f"**{clan}**" for clan in clans[:CLANS_NAMED]], len(clans) - CLANS_NAMED
+    return and_list([*shown, f"{more} more"] if more > 0 else shown)
+
+
+def picked_line(tags: Sequence[str], names: Mapping[str, str]) -> str:
+    """The first line of an answer about some of a server's clans (``names``: all of them, by tag): which
+    ones. "" for all of them, and for a single one, which stands on top with its badge (``set_clan``)."""
+    if len(tags) == 1 or set(tags) >= set(names):
+        return ""
+    return f"{clans_text([plain_name(names.get(t), t) for t in tags])}\n"
+
+
+def make_log_public(clans: int) -> str:
+    """What helps when the war logs of this many clans are private, behind the sentence that says so."""
+    if clans == 1:
+        return "Its leader can make it public in the clan's settings in the game."
+    return "Their leaders can make them public in the clan settings in the game."
+
+
+def private_log_line(clans: Sequence[str]) -> str:
+    """What it means for these clans (their names, ready to show) that their war logs are private."""
+    if len(clans) == 1:
+        text = "has a private war log, so I can't see its wars and nothing is posted for it."
+    else:
+        text = "have private war logs, so I can't see their wars and nothing is posted for them."
+    return f"{clans_text(clans)} {text} {make_log_public(len(clans))}"
+
+
+# In place of the pings, when a command was asked to ping people and can reach none of them.
+NOBODY_PINGED = "None of them have a linked Discord account on this server, so nobody was pinged."
+
+
+def not_pinged_lines(away: Sequence[str], unlinked: int) -> list[str]:
+    """Below the pings, whom they don't reach: the players (their names, ready to show) whose Discord user
+    isn't on the server, and how many have no linked one."""
+    lines = ["Not on this server: " + ", ".join(away)] if away else []
+    return [*lines, f"({unlinked} more not linked)"] if unlinked else lines
 
 
 def error_message(error: BaseException, client: Any = None) -> str | None:
@@ -132,8 +192,9 @@ async def _drop_public_placeholder(interaction: discord.Interaction) -> None:
 
 # What a question to the game can fail with (a timeout is an OSError too).
 API_ERRORS = (coc.ClashOfClansException, aiohttp.ClientError, OSError)
-# The options that take a tag, and what it has to be the tag of.
-TAG_OPTIONS = {"clan": "clan", "clan_tag": "clan", "player": "player", "player_tag": "player"}
+# The options that take a tag, and what it has to be the tag of. The player first: a command with both
+# that asks the game about a player (/war remaining) doesn't need the clan then.
+TAG_OPTIONS = {"player": "player", "player_tag": "player", "clan": "clan", "clan_tag": "clan"}
 
 
 def _typed_tag(interaction: discord.Interaction) -> tuple[str, str] | None:
@@ -223,11 +284,12 @@ async def send_embeds(
 # ------------------------------------------------------------------ players ClashHero doesn't follow
 
 
-def no_record(name: str, when: str = "yet") -> str:
-    """What a page says of a player when ClashHero has nothing about the time it's for."""
-    name = discord.utils.escape_markdown(name)
-    who = "It follows members of linked clans and linked accounts."
-    return f"ClashHero has no record of **{name}** {when}. {who}"
+NOT_FOLLOWED = "It follows members of linked clans and linked accounts."
+
+
+def no_record(name: str, when: str = "yet", why: str = NOT_FOLLOWED) -> str:
+    """What a page says of a player when ClashHero has nothing about the time it's for, and ``why``."""
+    return f"ClashHero has no record of **{discord.utils.escape_markdown(name)}** {when}. {why}".rstrip()
 
 
 async def answered_not_followed(interaction: discord.Interaction, tag: str) -> bool:
@@ -319,6 +381,30 @@ def check_can_give(interaction: discord.Interaction, *roles: discord.Role | None
     """Refuse roles the bot could never give people, before any of them is saved."""
     if problems := role_problems(interaction.guild, [r for r in roles if r is not None]):
         raise ResolveError("\n".join(problems))
+
+
+def cant_ping_line(roles: Sequence[discord.Role]) -> str:
+    """What to do about roles the bot can't ping: one line for all of them."""
+    them = "the role" if len(roles) == 1 else "the roles"
+    return (
+        f"{ICONS['warning']} I can't ping {and_list([role.mention for role in roles])} yet: make {them} "
+        "mentionable, or give me Mention Everyone."
+    )
+
+
+def check_can_ping(interaction: discord.Interaction, role: discord.Role, channel: Any) -> str | None:
+    """Refuse @everyone as the role to ping with posts: the bot never pings it. For a role it can't
+    ping in ``channel`` (None: one it doesn't know), a line for the answer that says what to do about
+    it: the posts come without the ping."""
+    if role.id == interaction.guild_id:
+        raise ResolveError("I never ping @everyone. Pick another role.")
+    me = interaction.guild and interaction.guild.me
+    if me is None:
+        return None
+    rights = me.guild_permissions if channel is None else channel.permissions_for(me)
+    if rights.mention_everyone or role.mentionable:
+        return None
+    return cant_ping_line([role])
 
 
 def add_maintenance_notice(client: Any, embed: discord.Embed) -> discord.Embed:
@@ -422,14 +508,25 @@ async def rights_in(
     return {c: found[c] for c in ids if c in found}
 
 
-async def closed_channels(bot: Any, channel_ids: Iterable[int], *, embeds: bool = True) -> dict[int, str]:
-    """The channels among these that take no posts, each with the reason (``closed_lines`` says it)."""
+async def closed_channels(
+    bot: Any, channel_ids: Iterable[int], *, embeds: bool = True, files: bool = False
+) -> dict[int, str]:
+    """The channels among these that take no posts, each with the reason (``closed_lines`` says it).
+    ``embeds`` and ``files``: see ``missing_to_post``."""
+    return closed_among(await rights_in(bot, channel_ids), embeds=embeds, files=files)
+
+
+def closed_among(
+    rights: Mapping[int, tuple[Any, discord.Permissions] | None], *, embeds: bool = True, files: bool = False
+) -> dict[int, str]:
+    """``closed_channels`` among those whose ``rights_in`` are known already: for posts of two kinds, Discord
+    is asked about them once."""
     closed = {}
-    for channel_id, there in (await rights_in(bot, channel_ids)).items():
+    for channel_id, there in rights.items():
         why = "deleted, or hidden from me"
         if there is not None:
             channel, perms = there
-            missing = missing_to_post(perms, channel, embeds=embeds)
+            missing = missing_to_post(perms, channel, embeds=embeds, files=files)
             if not missing:
                 continue
             why = f"I need {missing[0]}"
@@ -452,6 +549,67 @@ def closed_lines(
         names += f" and {more} more" if more > 0 else ""
         lines.append(f"{ICONS['warning']} {what} arrives in {names}: {why}.")
     return lines
+
+
+async def set_up_live(
+    bot: Any,
+    which: tuple[int, str, str],
+    channel: Any,
+    draw: Callable[..., Awaitable[int | None]],
+    what: str,
+    *notes: str,
+    options: dict | None = None,
+) -> discord.Embed:
+    """Set a live message up in ``channel`` and return what to answer. One that's there already goes on, one
+    in another channel is deleted. ``which``: its server, kind and scope. ``draw(row, again=True)`` draws it
+    and returns the id of its message, None when Discord didn't take it. ``what`` names it in the answer,
+    and ``notes`` are further lines."""
+    async with bot.db.batch():  # in one step, as in delete_live_message
+        old = await bot.db.live_message(*which)
+        moved = old is not None and old["channel_id"] != channel.id
+        before = None if old is None or moved else old["message_id"]
+        await bot.db.upsert_live_message(*which, channel.id, before, options)
+    stayed = stayed_line(await take_down(bot, [old]) if moved else [])
+    here = partial(bot.db.live_message, *which, channel.id)  # None once somebody else stops or moves it
+    row = await here()
+    shown = await draw(row, again=True) if row is not None else None
+    if shown is not None:
+        done = "updated" if shown == before else "posted"
+        text = f"{what} is {done} in {channel.mention} and keeps itself up to date."
+    elif await here() is not None:
+        text = (
+            f"{what} is set up for {channel.mention}.\n{ICONS['warning']} Discord didn't take the message "
+            "just now. I keep trying, so it shows up there by itself."
+        )
+    else:
+        text = f"{what} isn't set up in {channel.mention}"
+        if closed := closed_lines(await closed_channels(bot, [channel.id])):
+            text = "\n".join([f"{text}.", *closed])
+        else:
+            text += ": somebody stopped or moved it meanwhile. See `/live list`."
+        return fail_embed("\n".join(filter(None, [text, stayed])))
+    return ok_embed("\n".join(filter(None, [text, *notes, stayed])))
+
+
+def live_stopped(what: str, row: Any, stayed: Sequence[int]) -> str:
+    """The answer to a command that stops the live message of a ``live_messages`` row. ``stayed``: what
+    ``outbox.take_down`` said of it."""
+    text = f"Stopped {what}"
+    if row["message_id"] and not stayed:
+        text += f" and removed its message in <#{row['channel_id']}>"
+    return "\n".join(filter(None, [f"{text}.", stayed_line(stayed)]))
+
+
+def stayed_line(channel_ids: Sequence[int]) -> str:
+    """Under an answer: the old live messages in these channels couldn't be deleted; "" for none."""
+    where = [f"<#{channel_id}>" for channel_id in dict.fromkeys(channel_ids)]
+    if not where:
+        return ""
+    if len(channel_ids) == 1:
+        text = "message in {}. Please delete it yourself: it isn't updated any more."
+    else:
+        text = "messages in {}. Please delete them yourself: they aren't updated any more."
+    return f"{ICONS['warning']} I couldn't delete the old {text.format(and_list(where))}"
 
 
 TOKEN_MARGIN = timedelta(minutes=1)  # grey out a view this long before the token editing it runs out

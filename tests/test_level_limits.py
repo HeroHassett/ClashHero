@@ -94,7 +94,8 @@ def test_a_unit_that_was_locked_before_isnt_called_unknown(client):
 
 def test_the_tables_name_real_units():
     """A typo would go unnoticed: the limit would just not count."""
-    assert {*units.NEWER_LEVELS, *units.NEWER_UNITS} <= set(army._names().values())
+    tables = (units.NEWER_LEVELS, units.NEWER_UNITS, units.NEWER_EQUIPMENT)
+    assert {name for table in tables for name in table} <= set(army._names().values())
 
 
 # ------------------------------------------------------------------ learned from players

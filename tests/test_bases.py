@@ -58,6 +58,27 @@ def test_filter_bases():
     assert len(repo.filter_bases(rows, "")) == 3
 
 
+PACK = [f"Pack CWL | {n} | box" for n in range(1, 13)]
+
+
+def test_base_names_sort_by_their_numbers():
+    names = ["1 | box", "Box²", "Pack | 2 | box", "pack | 2 | ring", "Pack | 10 | box", "Ring"]
+    assert sorted(reversed(names), key=repo.name_order) == names
+
+
+def test_suggestions_come_in_the_order_of_their_numbers():
+    rows = [{"name": n, "town_hall": 17, "type": "cwl"} for n in sorted(PACK)]
+    assert [r["name"] for r in repo.filter_bases(rows, "")] == PACK
+
+
+async def test_the_lists_come_in_the_order_of_their_numbers(db):
+    for name in sorted(PACK):
+        base_id = await repo.add_base(db, 1, name, 17, added_by=9)
+        await repo.record_usage(db, base_id, "2026-11", 1, None)
+    assert [r["name"] for r in await repo.list_bases_with_usage(db, 1, "2026-11")] == PACK
+    assert [r["base_name"] for r in await repo.usage_report(db, 1, "2026-11")] == PACK
+
+
 LINK = "https://link.clashofclans.com/en?action=OpenLayout&id=TH16%3AWB%3AAAAA-b_c"
 
 
@@ -93,29 +114,25 @@ def test_nothing_but_a_base_from_the_game_can_be_copied(link):
 
 
 def test_base_list_and_usage_lines():
-    row = {
-        "town_hall": 9,
-        "name": "Ring",
-        "type": "war",
-        "uses": 2,
-        "link": LINK,
-    }
-    assert base_list_line(row, 4) == f"` TH9` **Ring** · ⚔️ War · used **2×** · [Copy base]({LINK})"
-    assert (
-        base_list_line({**row, "uses": 0, "link": None, "type": "cwl"}) == "`TH9` **Ring** · 🏆 CWL · unused"
-    )
+    row = {"name": "Ring_1", "type": "war", "uses": 2, "link": LINK}
+    assert base_list_line(row) == rf"[Ring\_1]({LINK}) · ⚔️ War · used **2×**"
+    assert base_list_line({**row, "uses": 1, "link": None, "type": "cwl"}) == r"Ring\_1"
     use = {
-        "war_round": None,
-        "town_hall": 17,
-        "base_name": "Box",
-        "player_name": None,
+        "war_round": 3,
+        "town_hall": 9,
+        "player_name": "Ann",
         "player_tag": "#P",
         "used_at": "2026-11-02T10:00:00+00:00",
+        "stars_conceded": 2,
+        "war_ended": 1,
     }
-    assert usage_line(use).startswith(f"` —` `TH17` **Box** · [#P]({player_link('#P')}) · <t:")
-    named = usage_line({**use, "player_name": "Ann"})
-    assert f"· [Ann]({player_link('#P')}) ·" in named
-    assert usage_line({**use, "war_round": 3, "player_tag": None}).startswith("`R3` `TH17` **Box** · — · ")
+    ann = f"[Ann]({player_link('#P')})"
+    assert usage_line(use, "Box", 4) == f"` TH9` ★★☆ Box · {ann}"
+    assert usage_line(use, "Box", linked=False) == "`TH9` ★★☆ Box · Ann"
+    assert usage_line({**use, "stars_conceded": 0}, "Box") == f"`TH9` ☆☆☆ Box · {ann}"
+    assert usage_line({**use, "stars_conceded": None}, "Box") == f"`TH9` Box · {ann} · not attacked"
+    assert usage_line({**use, "stars_conceded": None, "war_ended": 0}, "Box") == f"`TH9` Box · {ann}"
+    assert usage_line({**use, "stars_conceded": None, "player_tag": None}, "Box") == "`TH9` Box"
 
 
 def test_a_base_card_leaves_out_who_added_it_once_they_deleted_their_data():
@@ -136,7 +153,7 @@ def test_lines_and_card_use_town_hall_icons(monkeypatch):
 
     monkeypatch.setattr(EMOJIS, "_by_name", {"th16": "<:th16:1>", "ui_sword": "<:ui_sword:2>"})
     row = {"town_hall": 16, "name": "Ring", "type": "war", "uses": 0, "link": None}
-    assert base_list_line(row, 4) == "<:th16:1> **Ring** · <:ui_sword:2> War · unused"
+    assert base_list_line(row) == "Ring · <:ui_sword:2> War"
     base = {**row, "notes": None, "image_url": None, "added_by": 9}
     card = render_base_card(base, discord.Color.blue())
     assert card.title == "Ring"

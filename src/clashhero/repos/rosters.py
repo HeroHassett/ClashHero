@@ -10,7 +10,7 @@ from typing import Any
 
 from clashhero.db.database import Database, Row
 from clashhero.repos.roster_weights import ScoringSetting, encode
-from clashhero.utils.csv_file import to_csv
+from clashhero.utils.csv_file import csv_time, to_csv
 from clashhero.utils.ranked import trophy_order
 from clashhero.utils.tags import is_valid_tag, normalize_tag, player_links_to_tags
 
@@ -235,7 +235,7 @@ def members_csv(members: Sequence[Mapping[str, Any]], namer: Callable[[int], str
                 m["group_name"],
                 m["user_id"] or "",
                 namer(m["user_id"]) if m["user_id"] else "",
-                m["signed_up_at"],
+                csv_time(m["signed_up_at"]),
             )
             for m in members
         ],

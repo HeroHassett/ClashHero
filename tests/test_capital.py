@@ -2,8 +2,11 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from test_name_last_tables import code_blocks
+from test_phone_tables import widest
 
 from clashhero.repos import capital as cr
+from clashhero.utils.seasons import clan_games_by_id
 
 
 async def seed_raid(db):
@@ -27,12 +30,17 @@ async def seed_raid(db):
     )
 
 
+@pytest.fixture
+def raid_saturday(monkeypatch):
+    """The capital pages read a time during the weekend of November 6."""
+    for module in ("utils.seasons", "cogs.capital"):
+        monkeypatch.setattr(f"clashhero.{module}.utcnow", lambda: datetime(2026, 11, 7, 12, tzinfo=UTC))
+
+
 async def test_raid_weekends(db):
     await seed_raid(db)
-    latest = await cr.raid_weekend(db, "#C")
-    assert latest["total_loot"] == 50000
-    assert (await cr.raid_weekend(db, "#C", 1))["state"] == "ended"
-    assert await cr.raid_weekend(db, "#C", 5) is None
+    latest, before = await cr.raid_weekends(db, "#C")
+    assert latest["total_loot"] == 50000 and before["state"] == "ended"
     members = await cr.raid_members(db, "#C", latest["start_time"])
     assert [m["player_tag"] for m in members] == ["#A", "#B"]
     missing = await cr.raid_non_participants(db, "#C", latest["start_time"])
@@ -73,9 +81,51 @@ async def test_clan_games_rows(db):
         [("2026-11", "#A", 1200), ("2026-10", "#B", 4000)],
     )
     rows = await cr.clan_games_rows(db, "#C", "2026-11")
-    assert rows == [{"player_tag": "#A", "points": 1200, "name": "Alice"}]
+    assert rows == [{"player_tag": "#A", "points": 1200, "name": "Alice", "gone": 0}]
     missing = await cr.clan_games_missing(db, "#C", "2026-11")
     assert [m["player_tag"] for m in missing] == ["#B", "#D"]
+
+
+async def test_whoever_is_too_low_to_take_part_isnt_missing(db):
+    """Raids and Clan Games begin at Town Hall 6. Somebody whose Town Hall isn't known may be higher."""
+    await seed_raid(db)
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, town_hall, clan_tag, updated_at) VALUES (?, ?, ?, '#C', 'x')",
+        [("#E", "Eve", 5), ("#F", "Finn", 6), ("#G", "Gus", None)],
+    )
+    raid = await cr.raid_non_participants(db, "#C", "2026-11-06T07:00:00+00:00")
+    games = await cr.clan_games_missing(db, "#C", "2026-11")
+    assert [m["name"] for m in raid] == ["Dan", "Finn", "Gus"]
+    assert [m["name"] for m in games] == ["Alice", "Bob", "Dan", "Finn", "Gus"]
+
+
+async def test_lists_and_equal_players_are_in_the_order_of_the_alphabet(db):
+    """Without regard to capital letters, or "alice" would come after "Zoe"."""
+    await seed_raid(db)
+    await db.execute("DELETE FROM players")
+    names = {"#G": "Zoe", "#J": "alice", "#L": "Émile", "#P": "BOB", "#Q": "élan", "#R": "carl"}
+    await db.executemany(
+        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, ?, '#C', 'x')",
+        list(names.items()),
+    )
+    order = ["alice", "BOB", "carl", "Zoe", "élan", "Émile"]
+    raid = await cr.raid_non_participants(db, "#C", "2026-11-06T07:00:00+00:00")
+    assert [m["name"] for m in raid] == order
+    assert [m["name"] for m in await cr.clan_games_missing(db, "#C", "2026-11")] == order
+    await db.executemany(
+        "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
+        "VALUES ('2026-11', ?, ?, 4000, 'x')",
+        [(tag, clan) for tag, clan in zip(names, ["#C", "#C", "#C", "#E", "#E", "#E"], strict=True)],
+    )
+    equal = cr.summarize_games(await cr.clan_games_rows(db, "#C", "2026-11")).rows
+    assert [m["name"] for m in equal] == ["alice", "Zoe", "Émile"]
+    elsewhere = await cr.clan_games_elsewhere(db, "#C", "2026-11")
+    assert [m["name"] for m in elsewhere] == ["BOB", "carl", "élan"]
+    await db.executemany(
+        "INSERT INTO season_stats (season_id, player_tag, clan_tag, capital_gold) VALUES (?, ?, '#C', 500)",
+        [("S1", tag) for tag in names],
+    )
+    assert [m["name"] for m in await cr.capital_contributions(db, "#C", "S1")] == order
 
 
 # ------------------------------------------------------------------ displays
@@ -125,7 +175,7 @@ def interaction(db, guild_id=None):
     ), bot
 
 
-def test_raid_weekend_text():
+def test_raid_weekend_text(raid_saturday):
     from clashhero.cogs.capital import raid_weekend_text
     from clashhero.utils.fmt import ts
 
@@ -139,18 +189,19 @@ def test_raid_weekend_text():
         "offensive_reward": 216,  # for each attack
         "defensive_reward": 350,
     }
-    members = [{"name": "Alice", "attacks": 6, "attack_limit": 6, "loot": 30000}]
-    head, board = raid_weekend_text(summary, members).split("\n\n")
-    assert head.split("\n") == [
-        f"**Ended** · {ts(summary['start_time'], 'd')} – {ts(summary['end_time'], 'd')}",
+    members = [{"player_tag": "#A", "name": "Alice", "attacks": 6, "attack_limit": 6, "loot": 30000}]
+    head, board = raid_weekend_text(summary, members).split("```", 1)
+    assert head.splitlines() == [
+        f"Ended {ts(summary['end_time'])}",
         "**50,000** Capital Gold looted",
         "**30** attacks · **12** districts destroyed",
         "**216** medals per attack · **350** for defense",
         "**1,646** with all 6 attacks",
     ]
-    assert board.startswith("```") and "30,000" in board and "6/6" in board
+    assert board.split("\n")[1:3] == ["#  ATK  LOOT    NAME", "1  6/6  30,000  Alice"]
+    on = {"start_time": "2026-11-06T07:00:00+00:00", "end_time": "2026-11-09T07:00:00+00:00"}
     ongoing = raid_weekend_text(
-        {**summary, "state": "ongoing", "offensive_reward": 0, "defensive_reward": 0}, []
+        {**summary, **on, "state": "ongoing", "offensive_reward": 0, "defensive_reward": 0}, []
     )
     assert ongoing.startswith("**Ongoing** · ends <t:") and "medals" not in ongoing
     assert ongoing.endswith("Nobody has raided yet.")
@@ -168,21 +219,7 @@ def test_raid_weekend_text_icons(monkeypatch):
     assert lines[2].startswith("<:ui_sword:2> **0** attacks")
 
 
-def test_history_text():
-    from clashhero.cogs.capital import history_text
-
-    rows = [
-        {"start_time": "2026-11-06T07:00", "name": "Alice", "attacks": 6, "attack_limit": 6, "loot": 30000},
-        {"start_time": "2026-10-30T07:00", "name": "Alice", "attacks": 5, "attack_limit": 6, "loot": 20000},
-    ]
-    text = history_text(rows, one_player=True)
-    assert text.startswith("**50,000** Capital Gold looted in **2** raid weekends\n**11** attacks")
-    assert "WEEKEND" in text and "PLAYER" not in text
-    assert "PLAYER" in history_text(rows, one_player=False)
-    assert history_text([], one_player=False) == "No raids recorded yet."
-
-
-async def test_raids_and_history_commands(db):
+async def test_raids_and_history_commands(db, raid_saturday):
     from clashhero.cogs.capital import Capital
 
     await seed_raid(db)
@@ -191,11 +228,13 @@ async def test_raids_and_history_commands(db):
     await Capital.raids.callback(Capital(bot), inter, None, 0)
     [msg] = inter.followup.sent
     e = msg["embed"]
-    assert (
-        e.title == "Raid weekend" and e.author.name == "Main" and e.author.icon_url == "https://badge/c.png"
-    )
+    assert e.title == "Raid Weekend · Nov 6 – 9"
+    assert e.author.name == "Main" and e.author.icon_url == "https://badge/c.png"
     assert "**50,000** Capital Gold looted" in e.description and "Alice" in e.description
-    assert e.fields[0].name == "▼ Not raided yet (1)" and e.fields[0].value == "Dan"  # still on
+    assert [(f.name, f.value) for f in e.fields] == [  # still on
+        ("▼ Attacks left (1)", "Bob 2/6"),
+        ("▼ Not raided yet (1)", "Dan"),
+    ]
     await Capital.raids.callback(Capital(bot), inter, None, 1)
     assert inter.followup.sent[-1]["embed"].fields[0].name == "▼ Didn't raid (3)"
 
@@ -204,7 +243,9 @@ async def test_raids_and_history_commands(db):
     await Capital.history.callback(Capital(bot), inter, None, None)
     e = inter.response.sent[0]["embed"]
     assert e.title == "Alice (#A)" and e.url.endswith("tag=A")
-    assert e.description.startswith("**30,000** Capital Gold looted in **1** raid weekend\n")
+    assert e.description.startswith(
+        "Raid history · **1** Raid Weekend\n**6** attacks · **30,000** Capital Gold\n"
+    )
 
 
 # ------------------------------------------------------------------ who didn't raid
@@ -232,12 +273,36 @@ async def raids_page(db, weeks_back=0):
 
 
 @pytest.fixture
-async def clan(db):
+async def clan(db, raid_saturday):
     """The clan with a weekend that ended on November 2 at 07:00 without anybody's attack, and one that
     is on."""
     await seed_raid(db)
     await add_clan(db)
     await db.execute("UPDATE guild_clans SET added_at = '2026-10-01 12:00:00'")
+
+
+@pytest.mark.parametrize("page", ["raids", "contributions", "clangames", "inactive"])
+async def test_the_clan_stays_on_top_while_the_api_is_down(db, clan, page):
+    """The notice is a small line, as on /clan members. The badge at the side took the tables' room."""
+    from clashhero.cogs.capital import Capital
+    from clashhero.cogs.clangames import ClanGames
+    from clashhero.cogs.todo import Todo
+
+    inter, bot = interaction(db, guild_id=1)
+    bot.collector = SimpleNamespace(in_maintenance=True, maintenance_since=None)
+    if page == "raids":
+        await Capital.raids.callback(Capital(bot), inter, None, 0)
+    elif page == "contributions":
+        await Capital.contributions.callback(Capital(bot), inter, None, None)
+    elif page == "clangames":
+        await ClanGames.clangames.callback(ClanGames(bot), inter, None, None, None, False)
+    else:
+        await Todo.inactive.callback(Todo(bot), inter, None, 3, False)
+    [message] = inter.response.sent + inter.followup.sent
+    e = message["embed"]
+    assert (e.author.name, e.author.icon_url) == ("Main", "https://badge/c.png")
+    assert e.description.startswith("-# 🛠️ Clash of Clans API maintenance")
+    assert e.thumbnail.url is None and "Main" not in e.title
 
 
 @pytest.mark.parametrize(
@@ -264,7 +329,7 @@ async def test_who_didnt_raid_was_a_member_when_the_weekend_ended(db, clan, move
 
 async def test_who_can_still_raid_is_a_member_now(db, clan):
     await moved(db, "#D", "join", nov(7))
-    [field] = (await raids_page(db)).fields
+    field = (await raids_page(db)).fields[-1]
     assert (field.name, field.value) == ("▼ Not raided yet (1)", "Dan")
 
 
@@ -288,7 +353,7 @@ async def test_a_weekend_from_before_the_clan_was_added_says_whose_list_it_is(db
         "Alice, Bob, Dan",
         f"-# Members as of {ts(nov(3), 'D')}, when ClashHero started tracking this clan.",
     ]
-    assert "-#" not in (await raids_page(db)).fields[0].value
+    assert not any("-#" in field.value for field in (await raids_page(db)).fields)
 
 
 # ------------------------------------------------------------------ since when it's counted
@@ -348,6 +413,73 @@ async def test_a_season_from_before_the_clan_was_added_has_no_total_of_zero(coun
     assert (await counted_since(dec(22), word=""))[-1] == "No contributions recorded yet."
 
 
+@pytest.fixture
+async def contributions(db, monkeypatch):
+    """The description of /capital contributions on December 24, for what everybody gave this season:
+    (tag, name, gold, the clan they're in now)."""
+    from clashhero.cogs.capital import Capital
+
+    for module in ("utils.seasons", "cogs.capital"):
+        monkeypatch.setattr(f"clashhero.{module}.utcnow", lambda: dec(24, 10))
+    await add_clan(db)
+    await db.execute("UPDATE guild_clans SET added_at = '2026-10-01 12:00:00'")
+
+    async def page(*givers):
+        await db.executemany(
+            "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES (?, ?, ?, 'x')",
+            [(tag, name, clan) for tag, name, _, clan in givers],
+        )
+        await db.executemany(
+            "INSERT INTO season_stats (season_id, player_tag, clan_tag, capital_gold) "
+            "VALUES ('2026-11-30', ?, '#C', ?)",
+            [(tag, gold) for tag, _, gold, _ in givers],
+        )
+        inter, bot = interaction(db, guild_id=1)
+        await Capital.contributions.callback(Capital(bot), inter, None, None)
+        return inter.response.sent[0]["embed"].description
+
+    return page
+
+
+HAS_LEFT = "\n-# \\* = has left the clan since"
+
+
+async def test_contributions_mark_who_has_left_the_clan(contributions):
+    """Their gold counts, but they aren't its members any more, also when they're in a sister clan."""
+    text = await contributions(
+        ("#2PP", "Alice", 500, "#C"), ("#2QQ", "Bob", 900, "#2VV"), ("#2LL", "Carol", 100, None)
+    )
+    assert text.startswith("**1,500** from **3** players\n")
+    table = "```\n#  GOLD  NAME\n1   900  Bob*\n2   500  Alice\n3   100  Carol*\n```"
+    assert text.endswith(f"{table}{HAS_LEFT}")
+
+
+async def test_nothing_is_explained_while_everybody_is_still_there(contributions):
+    text = await contributions(("#2PP", "Alice", 1500, "#C"))
+    assert text.startswith("**1,500** from **1** player\n") and text.endswith("1  1,500  Alice\n```")
+
+
+async def test_the_mark_of_who_has_left_is_never_cut(contributions):
+    from clashhero.cogs._war_embeds import SMALL_PHONE_WIDTH
+
+    long = [(f"#2P{n}", name, 1_234_567, None) for n, name in enumerate(("Sir Lancelot 15", "江" * 15))]
+    text = await contributions(*long)
+    [_, *rows] = code_blocks(text)[0]
+    assert rows[0].endswith("  Sir Lancelot 15*") and rows[1].endswith("江…*")
+    assert widest(text) <= SMALL_PHONE_WIDTH
+
+
+async def test_givers_with_one_name_show_their_tags(contributions):
+    text = await contributions(("#2PP", "Alice", 500, "#C"), ("#2QQ", "Alice", 900, None))
+    assert "Alice #2QQ*\n" in text and "Alice #2PP\n" in text
+
+
+async def test_a_new_season_starts_without_a_total_of_zero(contributions):
+    text = await contributions()
+    assert text.startswith("Season ends <t:") and "0" not in text.split("\n")[-1]
+    assert text.endswith("\n\nNo contributions recorded yet.") and "**0**" not in text
+
+
 @pytest.mark.parametrize(
     ("moves", "since"),
     [
@@ -373,7 +505,11 @@ WHOLE = "-# Donations cover the whole season."  # the game counts them itself
 
 
 async def added_on(db, days):
-    """The server's clans, each added at its time."""
+    """The server's clans, each added at its time, with Alice in the first of them."""
+    await db.execute(
+        "INSERT OR IGNORE INTO players (player_tag, name, clan_tag, updated_at) "
+        "VALUES ('#A', 'Alice', '#C', 'x')"
+    )
     for tag, at in days.items():
         await db.add_guild_clan(1, tag)
         await db.execute("UPDATE guild_clans SET added_at = ? WHERE clan_tag = ?", (at.isoformat(), tag))
@@ -423,8 +559,9 @@ def best_lines(db, monkeypatch):
             "VALUES (?, '#A', '#C', 900)",
             (recorded,),
         )
-        cog = Summary(SimpleNamespace(db=db, coc=None))
-        return ((await cog._page_best(1, list(days), NAMES, season)).description or "").splitlines()
+        e = await Summary(SimpleNamespace(db=db, coc=None))._page_best(1, list(days), NAMES, season)
+        notes = [f.value for f in e.fields if f.name == "\u200b"]  # behind the lists, if there are any
+        return [line for text in (e.description or "", *notes) for line in text.splitlines()]
 
     return lines
 
@@ -459,18 +596,20 @@ async def test_the_best_of_last_season_say_which_numbers_cover_it_all(best_lines
     assert await best_lines({"#C": dec(10)}, "previous", "2026-11-02") == [after_line(dec(10))]
 
 
-def test_games_embed_text():
-    from clashhero.cogs.clangames import games_embed_text, month_label
+def test_games_text():
+    from clashhero.cogs._live_embeds import games_text
+    from clashhero.cogs.clangames import month_label
 
-    s = cr.summarize_games(
-        [
-            {"player_tag": "#A", "name": "A", "points": 4000},
-            {"player_tag": "#B", "name": "B", "points": 1000},
-        ]
+    rows = [
+        {"player_tag": "#B", "name": "B", "points": 1000},
+        {"player_tag": "#A", "name": "A", "points": 4000},
+    ]
+    text = games_text(rows, clan_games_by_id("2026-10"))
+    head, board = text.split("\n```\n", 1)
+    assert head == (
+        "**5,000** clan points · tier **1**/6\n▰▰▰▰▰▱▱▱▱▱▱▱ **2,500** to tier 2\n"
+        "**2** players took part · ✅ **1** reached **4,000**\n-# Up to **10,000** points count per player"
     )
-    text = games_embed_text(s, "Ends soon")
-    head, board = text.split("\n\n")
-    assert head == "**5,000** clan points · tier **1**/6\n▰▰▰▰▰▱▱▱▱▱▱▱ **2,500** to tier 2\nEnds soon"
     assert "  4,000  A ✅" in board and "B ✅" not in board  # the mark goes after the name, last
     assert month_label("2026-11") == "November 2026" and month_label("soon") == "soon"
 
@@ -480,6 +619,7 @@ async def test_clangames_command(db):
 
     await seed_raid(db)
     await add_clan(db)
+    await db.execute("UPDATE guild_clans SET added_at = '2026-10-01 12:00:00'")
     await db.execute(
         "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
         "VALUES ('2026-10', '#A', '#C', 4000, 'x')"
@@ -487,12 +627,9 @@ async def test_clangames_command(db):
     inter, bot = interaction(db, guild_id=1)
     await ClanGames.clangames.callback(ClanGames(bot), inter, None, "2026-10", None, True)
     e = inter.response.sent[0]["embed"]
-    assert e.title == "Clan Games October 2026" and e.author.name == "Main"
+    assert e.title == "Clan Games · October 2026" and e.author.name == "Main"
     assert e.description.startswith("**4,000** clan points · tier **1**/6\n")
-    assert (e.fields[0].name, e.fields[0].value) == (
-        "▼ No points recorded (2 of today's members)",
-        "Bob, Dan",
-    )
+    assert (e.fields[0].name, e.fields[0].value) == ("▼ No points recorded (2)", "Bob, Dan")
 
 
 async def test_clangames_counts_each_player_up_to_10000_unless_a_cap_is_given(db):
@@ -500,6 +637,7 @@ async def test_clangames_counts_each_player_up_to_10000_unless_a_cap_is_given(db
 
     await seed_raid(db)
     await add_clan(db)
+    await db.execute("UPDATE guild_clans SET added_at = '2026-10-01 12:00:00'")
     await db.execute(
         "INSERT INTO clan_games_points (games_id, player_tag, clan_tag, points, updated_at) "
         "VALUES ('2026-10', '#A', '#C', 10450, 'x'), ('2026-10', '#B', '#C', 1000, 'x')"
@@ -507,10 +645,12 @@ async def test_clangames_counts_each_player_up_to_10000_unless_a_cap_is_given(db
     inter, bot = interaction(db, guild_id=1)
     await ClanGames.clangames.callback(ClanGames(bot), inter, None, "2026-10", None, False)
     usual = inter.response.sent[0]["embed"].description
-    assert usual.startswith("**11,000** clan points") and "cap **" not in usual  # 10,450 counts as 10,000
+    assert usual.startswith("**11,000** clan points")  # 10,450 counts as 10,000
+    assert "Up to **10,000** points count per player" in usual
     await ClanGames.clangames.callback(ClanGames(bot), inter, None, "2026-10", 12000, False)
     raised = inter.response.sent[1]["embed"].description
-    assert raised.startswith("**11,450** clan points") and "cap **12,000** per player" in raised
+    assert raised.startswith("**11,450** clan points")
+    assert "Up to **12,000** points count per player" in raised
 
 
 def test_a_raised_cap_can_be_given():
@@ -519,4 +659,4 @@ def test_a_raised_cap_can_be_given():
 
     for command in (ClanGames.clangames, Live.live_games):
         cap = next(p for p in command.parameters if p.name == "cap")
-        assert "(default 10000)" in cap.description and cap.max_value > cr.GAMES_PLAYER_CAP
+        assert "(default: 10,000)" in cap.description and cap.max_value > cr.GAMES_PLAYER_CAP

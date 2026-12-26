@@ -3,6 +3,7 @@ Overview · Lineup · Matchup · Attacks · 🔄 buttons, the CWL round menu (an
 and 🔄 under /war remaining."""
 
 import asyncio
+import io
 import re
 from collections import Counter
 from datetime import UTC, datetime
@@ -12,9 +13,10 @@ import aiohttp
 import coc as coc_lib
 import discord
 import pytest
+from test_roster_flows import FakeGuild
 
 from clashhero.cogs import _war_views as V
-from clashhero.cogs._war_embeds import lineup_embed, matchup_embed
+from clashhero.cogs._war_embeds import lineup_embed, matchup_embed, with_notice
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.snapshots import home_hero_total
 from clashhero.utils.resolve import ResolveError
@@ -199,6 +201,31 @@ def test_matchup_says_who_is_ahead_and_marks_unknowns():
     assert "ahead" not in e.description and "Even" not in e.description
 
 
+def test_matchup_without_hero_levels_has_no_columns_of_dashes():
+    e = matchup_embed(make_war(), "#2QQ", COLOR, heroes={})
+    assert code_blocks(e.description) == [["#  TH      TH", "1  19  vs  19", "2  18  vs  19"]]
+    assert "\nHero levels couldn't be read right now. Try 🔄 in a moment.\n" in e.description
+    assert e.footer.text == "Us on the left"
+
+
+@pytest.mark.parametrize(
+    ("heroes", "footer"),
+    [({}, "Us on the left"), (HEROES, "Us on the left · GAP = our hero levels minus theirs")],
+)
+def test_matchup_names_our_clan_once_under_a_notice(heroes, footer):
+    """The notice takes the clan's line at the top, and this footer has its name already."""
+    war = make_war()
+    war.opponent.badge = NS(url="https://badge/us.png")
+    e = with_notice(matchup_embed(war, "#2QQ", COLOR, heroes=heroes), "⚠️ Round 3 couldn't be loaded")
+    assert (e.author.name, e.footer.text) == ("⚠️ Round 3 couldn't be loaded", footer)
+    assert e.footer.icon_url == "https://badge/us.png"
+
+
+def test_a_clan_called_like_a_word_of_the_footer_is_still_named():
+    e = discord.Embed().set_author(name="BASE").set_footer(text="BASE = the enemy base attacked")
+    assert with_notice(e, "Maintenance").footer.text == "BASE · BASE = the enemy base attacked"
+
+
 def test_matchup_fits_fifty_a_side():
     war = make_war()
     for s, prefix in ((war.opponent, "#O"), (war.clan, "#T")):
@@ -272,6 +299,37 @@ def test_round_menu_describes_every_round():
     ]
 
 
+def test_the_round_menu_keeps_the_score_after_an_arabic_name():
+    """Without the invisible mark behind the name Discord turns the numbers around: 29–39, a defeat."""
+    war = make_war("warEnded", stars=(39, 29))
+    war.clan.name = "ملوك الحرب"  # the API may list either clan first
+    [option] = V.round_options([(1, war)], "#2QQ", shown=1)
+    assert option.description == "Victory · vs ملوك الحرب\u200e · 39–29"
+
+
+def test_the_round_menu_names_a_clan_whose_name_shows_nothing_by_its_tag():
+    war = make_war("warEnded", stars=(39, 29))
+    war.clan.name = "\u200b"
+    [option] = V.round_options([(1, war)], "#2QQ", shown=1)
+    assert option.description == "Victory · vs #THEM · 39–29"
+
+
+def test_clan_menus_name_a_clan_whose_name_shows_nothing_by_its_tag():
+    clans = [NS(tag="#2PP", name="\u200b\u2060", members=[])]
+    assert [o.label for o in V.roster_options(clans, None)] == ["#2PP"]
+    assert [o.label for o in V.clan_options([("#2PP", "\u200b\u2060"), ("#2QQ", "Us")], "#2QQ")] == [
+        "#2PP",
+        "Us",
+    ]
+
+
+def test_the_round_menu_has_a_sign_for_every_result(monkeypatch):
+    names = ("ui_arrow_up", "ui_arrow_down", "ui_draw")
+    monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:{10**18}>" for n in names})
+    wars = [(n, make_war("warEnded", stars=s)) for n, s in enumerate([(30, 25), (20, 25), (25, 25)], 1)]
+    assert [o.emoji.name for o in V.round_options(wars, "#2QQ", shown=1)] == list(names)
+
+
 def test_round_menu_names_no_winner_of_a_round_that_ended_unseen(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {"ui_arrow_up": f"<:ui_arrow_up:{10**18}>"})
     seen, unseen = (make_war("warEnded", stars=(30, 25)) for _ in range(2))
@@ -293,8 +351,11 @@ def test_cwl_view_has_the_pages_and_the_round_menu():
         "cv:matchup:2PP:2612:3",
         "cv:attacks:2PP:2612:3",
         "cv:matchup:2PP:2612:3:r",
+        "cs:r:stats:2PP:2612",
         "cv:round:matchup:2PP:2612",
     ]
+    rows = [[c.get("label") for c in row["components"]] for row in view.to_components()]
+    assert rows == [["Overview", "Lineup", "Matchup", "Attacks", None], ["Standings"], [None]]
     m = re.fullmatch(V.CWL_PAGE_TEMPLATE, "cv:lineup:2PP:2612:3:r")
     assert (m["page"], m["tag"], m["season"], m["round"], bool(m["refresh"])) == (
         "lineup",
@@ -308,7 +369,7 @@ def test_cwl_view_has_the_pages_and_the_round_menu():
     one_round = V.cwl_page_view(
         "overview", "#2PP", "2026-12", 1, V.round_options(season_wars()[:1], "#2QQ", shown=1)
     )
-    assert len(one_round.children) == 5  # no menu with a single round to pick
+    assert len(one_round.children) == 6  # no menu with a single round to pick
 
 
 # ------------------------------------------------------------------ the CWL cog
@@ -379,6 +440,18 @@ async def test_overview_opens_on_battle_day_and_the_lineup_on_preparation(cwl_co
 async def test_a_round_that_has_not_started_says_which_have(cwl_cog):
     cog, _ = cwl_cog
     with pytest.raises(ResolveError, match="Round 5 hasn't started yet. Rounds so far: 1–3."):
+        await cog.render_page(1, "#2QQ", "overview", 5)
+
+
+@pytest.mark.parametrize(("state", "word"), [("inWar", "has"), ("ended", "had")])
+async def test_a_round_beyond_the_last_says_how_many_there_are(cwl_cog, state, word):
+    """A group of six clans plays five rounds."""
+    cog, coc = cwl_cog
+    coc.group.number_of_rounds, coc.group.state = 5, state
+    with pytest.raises(ResolveError) as raised:
+        await cog.render_page(1, "#2QQ", "overview", 6)
+    assert str(raised.value) == f"This CWL {word} 5 rounds."
+    with pytest.raises(ResolveError, match="Round 5 hasn't started yet"):
         await cog.render_page(1, "#2QQ", "overview", 5)
 
 
@@ -544,8 +617,6 @@ async def test_an_old_season_message_says_the_season_is_over(cwl_cog):
     coc.group_error = coc_lib.NotFound(404, "notFound")  # the group is gone after the season
     with pytest.raises(ResolveError, match="from the November 2026 CWL season, which is over"):
         await cog.render_page(1, "#2QQ", "overview", 2, season="2026-11")
-    with pytest.raises(ResolveError, match="isn't in a CWL group right now"):
-        await cog.render_page(1, "#2QQ", "overview")
 
 
 async def test_without_hero_levels_the_lineup_drops_the_column(cwl_cog):
@@ -623,7 +694,7 @@ def click(user, runner):
     async def send(**kwargs):
         sent.append(kwargs)
 
-    message = NS(flags=NS(ephemeral=False), interaction_metadata=NS(user=NS(id=runner)))
+    message = NS(flags=NS(ephemeral=False), embeds=[], interaction_metadata=NS(user=NS(id=runner)))
     interaction = NS(
         user=NS(id=user),
         message=message,
@@ -656,6 +727,35 @@ async def test_others_get_a_private_copy():
     await V.answer_click(interaction, render)
     assert edited == [] and sent[0]["ephemeral"] is True
     assert deferred == {"ephemeral": True, "thinking": True}
+
+
+async def test_a_page_may_have_several_embeds():
+    embeds = [discord.Embed(title="1/2"), discord.Embed(title="2/2")]
+
+    async def render():
+        return embeds, discord.ui.View()
+
+    own, edited, _, _ = click(1, runner=1)
+    await V.answer_click(own, render)
+    assert edited[0]["embeds"] == embeds and edited[0]["content"] is None and "embed" not in edited[0]
+    other, _, sent, _ = click(2, runner=1)
+    await V.answer_click(other, render)
+    assert sent[0]["embeds"] == embeds and sent[0]["ephemeral"] is True and "embed" not in sent[0]
+
+
+async def test_a_page_may_be_a_text_above_a_picture():
+    picture = discord.File(io.BytesIO(b"png"), "x.png")
+
+    async def render():
+        return "Busiest at 8 PM", discord.ui.View(), [picture]
+
+    own, edited, _, _ = click(1, runner=1)
+    await V.answer_click(own, render)
+    assert edited[0]["content"] == "Busiest at 8 PM" and edited[0]["attachments"] == [picture]
+    assert edited[0]["embeds"] == []  # when the message had one
+    other, _, sent, _ = click(2, runner=1)
+    await V.answer_click(other, render)
+    assert sent[0]["content"] == "Busiest at 8 PM" and sent[0]["files"] == [picture]
 
 
 # ------------------------------------------------------------------ the war cog
@@ -744,13 +844,26 @@ async def test_war_lineup_on_round_one_preparation_day_shows_the_cwl_round(db, m
         await War(bot).render_page(1, "#2QQ", "lineup")
 
 
+async def test_remaining_mentions_nobody_who_isnt_on_the_server(db):
+    from clashhero.cogs.war import War
+
+    await db.link_player("#B", 77)
+    elsewhere = FakeGuild(without=[77])
+    cog = War(NS(db=db, coc=WarCoc(regular_war()), get_guild=lambda gid: elsewhere))
+    above, e, _ = await cog.render_remaining(1, "#2QQ", mention=True)
+    assert above == [
+        "None of them have a linked Discord account on this server, so nobody was pinged."  # as /inactive
+    ]
+    assert "Bob" in e.description and "<@" not in e.description
+
+
 async def test_remaining_refresh_shows_who_is_left_without_pinging_again(db):
     from clashhero.cogs.war import War
 
     await db.link_player("#B", 77)
-    cog = War(NS(db=db, coc=WarCoc(regular_war())))
-    pings, e, view = await cog.render_remaining(1, "#2QQ", mention=True)
-    assert pings == ["<@77>"] and "Bob <@77>" in e.description
+    cog = War(NS(db=db, coc=WarCoc(regular_war()), get_guild=lambda gid: FakeGuild(gid)))
+    above, e, view = await cog.render_remaining(1, "#2QQ", mention=True)
+    assert above == ["<@77>", "(1 more not linked)"] and "Bob <@77>" in e.description
     assert ids(view) == ["wv:left:2QQ:m", "wv:atk:2QQ"]
     interaction, edited, _, _ = click(5, runner=5)
     interaction.client = cog.bot

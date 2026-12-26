@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import sqlite3
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -18,23 +17,37 @@ from discord.utils import escape_markdown
 from clashhero.cogs._base import (
     POST_PERMISSIONS,
     BaseCog,
-    closed_channels,
+    closed_among,
     closed_lines,
     missing_to_post,
+    private_log_line,
     rights_in,
     role_problems,
     section_embeds,
     send_embeds,
+    stayed_line,
 )
 from clashhero.cogs._info_embeds import plural
 from clashhero.cogs._log_panel import SetUpLogs
+from clashhero.cogs._options import NEEDED_CLAN_OPTION
 from clashhero.cogs._roster_views import md_name
 from clashhero.cogs._war_embeds import bold_count
+from clashhero.cogs.autoboards import mark_stopped
 from clashhero.cogs.logs import log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, LIVE_KINDS, SERVER_LOG_TYPES
 from clashhero.repos import overview
+from clashhero.repos.war import private_war_logs
+from clashhero.services.outbox import take_down
 from clashhero.utils.checks import has_permission, manager
-from clashhero.utils.fmt import and_list, clan_link, guild_color, make_embed
+from clashhero.utils.fmt import (
+    and_list,
+    bold_name_and_tag,
+    clan_link,
+    guild_color,
+    make_embed,
+    name_and_tag,
+    shown_name,
+)
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, parse_color, parse_tag, resolve_clan
 from clashhero.utils.style import ICONS, SEP, chip, fail_embed, list_embeds, ok_embed
 
@@ -196,9 +209,9 @@ def clan_linked_text(
     has no logs, the next step. A clan leader who isn't a ``bot_manager`` can't set logs, so they're
     told who can."""
     default = f" Default clan for {channel_mention}." if channel_mention else ""
-    linked = f"Linked **{escape_markdown(name)}** `{tag}` to this server."
+    linked = f"Linked {bold_name_and_tag(name, tag)} to this server."
     if before:
-        linked = f"**{escape_markdown(name)}** is already linked to this server."
+        linked = f"**{escape_markdown(shown_name(name, tag))}** is already linked to this server."
     if has_logs:
         return linked + default
     then = (
@@ -263,7 +276,8 @@ def setup_list_embeds(
         tag = r["clan_tag"]
         its = there.of(tag)
         e = discord.Embed(color=color)
-        e.set_author(name=f"{r['name'] or tag} ({tag})", url=clan_link(tag), icon_url=r["badge_url"] or None)
+        name = name_and_tag(r["name"], tag, escape=False)
+        e.set_author(name=name, url=clan_link(tag), icon_url=r["badge_url"] or None)
         meta = [
             f"Alias {chip(r['alias'])}" if r["alias"] else "",
             f"Category **{escape_markdown(r['category'])}**" if r["category"] else "",
@@ -277,7 +291,7 @@ def setup_list_embeds(
             _count_line("🔔", its.reminders, "reminder") or (NO_REMINDERS if there.reminders else ""),
             _count_line("📅", its.boards, "scheduled board"),
             _count_line("📋", its.rosters, "roster"),
-            "🧱 CWL base layouts" if its.cwl_bases else "",
+            "🧱 CWL bases" if its.cwl_bases else "",
         ]
         add(e, lines, its.posts())
     if not rows:
@@ -308,10 +322,8 @@ def setup_list_embeds(
 
 
 def clan_label(row) -> str:
-    """A linked clan in a list: its name in bold (markdown escaped) and tag; the tag alone when
-    its name isn't stored yet."""
-    tag = row["clan_tag"]
-    return f"**{escape_markdown(row['name'])}** `{tag}`" if row["name"] else f"`{tag}`"
+    """A linked clan in a list."""
+    return bold_name_and_tag(row["name"], row["clan_tag"])
 
 
 def alias_lines(rows: Sequence) -> list[str]:
@@ -361,7 +373,10 @@ class Setup(BaseCog):
     # ------------------------------------------------------------------ /setup
 
     @setup_group.command(name="clan", description="Link a clan to this server")
-    @app_commands.describe(clan_tag="Clan tag", channel="Optionally make this the default clan for a channel")
+    @app_commands.describe(
+        clan_tag="Clan tag, e.g. #2PP0JCCL",
+        channel="Make it the default clan of a channel (optional)",
+    )
     async def setup_clan(
         self,
         interaction: discord.Interaction,
@@ -397,29 +412,44 @@ class Setup(BaseCog):
         view = SetUpLogs(clan.tag)
         await view.remember(interaction, await interaction.followup.send(embed=embed, view=view, wait=True))
 
-    @setup_group.command(name="remove-clan", description="Unlink a clan and all its features")
+    @setup_group.command(name="remove-clan", description="Unlink a clan and stop its logs and live messages")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
+    @app_commands.describe(clan=NEEDED_CLAN_OPTION)
     async def setup_remove(self, interaction: discord.Interaction, clan: str) -> None:
         tag = await resolve_clan(interaction, clan)
+        await interaction.response.defer(ephemeral=True)
         row = await self.db.get_clan_row(tag)
         # Looked up before the clan is gone: the answer says what its removal ends and changes.
-        stopped = (await overview.set_up(self.db, interaction.guild_id)).ends_with(tag)
         roles = await self.bot.get_cog("Autoroles").without_clan(interaction.guild, tag)
-        await self.db.remove_guild_clan(interaction.guild_id, tag)
-        label = f"**{escape_markdown(row['name'])}** `{tag}`" if row and row["name"] else f"`{tag}`"
-        text = f"Unlinked {label}."
+        async with self.db.batch():  # in one step, as in delete_live_message
+            there = await overview.set_up(self.db, interaction.guild_id)
+            await self.db.remove_guild_clan(interaction.guild_id, tag)
+        stopped, live = there.ends_with(tag), there.of(tag).live
+        stayed = await take_down(self.bot, live)
+        deleted = any(r["message_id"] for r in live) and not stayed
+        if deleted:
+            stopped.remove("live messages")
+        text = f"Unlinked {bold_name_and_tag(row['name'] if row else None, tag)}."
         if stopped:
             text += f" Its {and_list(stopped)} {'has' if stopped == ['war role'] else 'have'} stopped."
-        await interaction.response.send_message(embed=ok_embed("\n".join([text, *roles])), ephemeral=True)
-        if "CWL base layouts" in stopped:
+        if deleted:
+            text += f" Its live {'message is' if len(live) == 1 else 'messages are'} deleted."
+        lines = filter(None, [text, stayed_line(stayed), *roles])
+        await interaction.followup.send(embed=ok_embed("\n".join(lines)))
+        if "CWL bases" in stopped:
             # Imported here: that module pulls in the bases cog and its views.
             from clashhero.cogs._cwl_base_rounds import refresh_clan_panels
 
-            await refresh_clan_panels(self.bot, interaction.guild_id, tag)  # "won't send by itself"
+            await refresh_clan_panels(self.bot, interaction.guild_id, tag)  # "no auto-send"
+        if "scheduled boards" in stopped:
+            await mark_stopped(self.bot, interaction.guild_id, tag)
 
     @setup_group.command(name="channel", description="Set or clear a channel's default clan")
-    @app_commands.describe(clan="Leave empty to clear", channel="Defaults to this channel")
+    @app_commands.describe(
+        clan="The channel's default clan (leave empty to clear it)",
+        channel="Which channel (default: this one)",
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
     async def setup_channel(
@@ -444,13 +474,12 @@ class Setup(BaseCog):
         rows = await self.db.get_guild_clan_rows(gid)
         there = await overview.set_up(self.db, gid)
         channels = await self.db.fetchall("SELECT * FROM channel_clans WHERE guild_id = ?", (gid,))
-        posts = there.posts()
-        with_embeds, text = await asyncio.gather(
-            closed_channels(self.bot, [p.channel_id for p in posts if p.embeds]),
-            closed_channels(self.bot, [p.channel_id for p in posts if not p.embeds], embeds=False),
-        )
-        closed = {(c, True): why for c, why in with_embeds.items()}
-        closed |= {(c, False): why for c, why in text.items()}
+        rights = await rights_in(self.bot, [p.channel_id for p in there.posts()])
+        closed = {
+            (channel, embeds): why
+            for embeds in (True, False)
+            for channel, why in closed_among(rights, embeds=embeds).items()
+        }
         color = await guild_color(self.bot, gid)
         await send_embeds(
             interaction, setup_list_embeds(rows, there, channels, color, closed), ephemeral=True
@@ -461,6 +490,10 @@ class Setup(BaseCog):
     @alias.command(name="set", description="Give a clan a short alias (e.g. AH2)")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
+    @app_commands.describe(
+        clan=NEEDED_CLAN_OPTION,
+        alias="Short name, 1-15 characters without spaces, e.g. AH2",
+    )
     async def alias_set(self, interaction: discord.Interaction, clan: str, alias: str) -> None:
         tag = await resolve_clan(interaction, clan)
         alias = alias.strip()
@@ -477,6 +510,7 @@ class Setup(BaseCog):
     @alias.command(name="remove", description="Remove a clan's alias")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
+    @app_commands.describe(clan=NEEDED_CLAN_OPTION)
     async def alias_remove(self, interaction: discord.Interaction, clan: str) -> None:
         tag = await resolve_clan(interaction, clan)
         await self.db.set_clan_alias(interaction.guild_id, tag, None)
@@ -498,7 +532,11 @@ class Setup(BaseCog):
     # ------------------------------------------------------------------ /category
 
     @category.command(name="set", description="Put a clan in a category (leave empty to clear)")
-    @app_commands.describe(order="Sort order within the category (lower first)")
+    @app_commands.describe(
+        clan=NEEDED_CLAN_OPTION,
+        category="Name of the category (leave empty to take the clan out)",
+        order="Sort order within the category, lower first (default: 0)",
+    )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
     async def category_set(
@@ -529,11 +567,18 @@ class Setup(BaseCog):
 
     # ------------------------------------------------------------------ /config
 
-    @config.command(name="roles", description="Set manager roles (omit to keep; use clear to unset)")
+    @config.command(name="roles", description="Choose which roles manage the bot, rosters, links and flags")
     @app_commands.choices(
         clear=[app_commands.Choice(name=k.replace("_", " "), value=k) for k in ROLE_OPTIONS]
     )
     @manager()
+    @app_commands.describe(
+        bot_manager="Role that can change everything in the bot (default: no change)",
+        roster_manager="Role that can manage rosters (default: no change)",
+        links_manager="Role that can link and unlink accounts for others (default: no change)",
+        flags_manager="Role that can give and delete bans and strikes (default: no change)",
+        clear="Take this permission away from the role that has it now (optional)",
+    )
     async def config_roles(
         self,
         interaction: discord.Interaction,
@@ -570,7 +615,9 @@ class Setup(BaseCog):
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @config.command(name="color", description="Set the embed color (hex, e.g. #FF8800)")
+    @config.command(
+        name="color", description="Set the color of ClashHero's posts in this server, e.g. #FF8800"
+    )
     @app_commands.describe(color="Hex color like #FF8800, or 'none' for ClashHero's gold")
     @manager()
     async def config_color(self, interaction: discord.Interaction, color: str) -> None:
@@ -584,7 +631,7 @@ class Setup(BaseCog):
         embed.color = await guild_color(self.bot, interaction.guild_id)  # preview the new color
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @config.command(name="show", description="Show current bot configuration")
+    @config.command(name="show", description="Show this server's manager roles and color")
     async def config_show(self, interaction: discord.Interaction) -> None:
         s = await self.db.get_guild_settings(interaction.guild_id)
         embed = await make_embed(self.bot, interaction.guild_id, title="Configuration")
@@ -641,6 +688,13 @@ class Setup(BaseCog):
             if problems or roles:
                 lines = [f"{ICONS['not_done']} {line}" for line in problems]
                 out.append(("Roles it gives", lines or [all_good(len(roles), "role")]))
+        clans = await self.db.get_guild_clan_rows(guild.id)
+        private = await private_war_logs(self.db, [r["clan_tag"] for r in clans])
+        names = [
+            escape_markdown(shown_name(r["name"], r["clan_tag"])) for r in clans if r["clan_tag"] in private
+        ]
+        if names:
+            out.append(("Clan Wars", [f"{ICONS['warning']} {private_log_line(names)}"]))
         return out
 
 

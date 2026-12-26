@@ -142,18 +142,30 @@ async def test_dms_that_cannot_be_delivered_report_false():
     assert closed.attempts == 1
 
 
-class Server:
-    """Knows the members in ``cached``; Discord also knows the ones in ``others``."""
+async def test_who_takes_no_dms_is_known_until_one_gets_through():
+    refusal = {"code": 50007, "message": "Cannot send messages to this user"}
+    closed = discord.Forbidden(NS(status=403, reason="Forbidden"), refusal)
+    other = discord.HTTPException(NS(status=400, reason="Bad Request"), {"code": 50035, "message": "Invalid"})
+    bot = DMBot({1: User(closed, other)})
+    for known in (True, True, False):  # refused, then other trouble, then it arrives
+        await outbox.send_dm(bot, 1, embed=discord.Embed())
+        assert outbox.refuses_dms(1) is known
+    assert not outbox.refuses_dms(2)  # nothing was sent to them so far
 
-    def __init__(self, cached=(), others=()):
-        self.cached, self.others = set(cached), set(others)
+
+class Server:
+    """Knows the members in ``cached``, which is everybody when it's ``chunked``; Discord also knows the
+    ones in ``others``. ``error``: what it answers about the rest."""
+
+    def __init__(self, cached=(), others=(), chunked=False, error=discord.NotFound):
+        self.cached, self.others, self.chunked, self.error = set(cached), set(others), chunked, error
 
     def get_member(self, uid):
         return NS(id=uid) if uid in self.cached else None
 
     async def fetch_member(self, uid):
         if uid not in self.others:
-            raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Member")
+            raise self.error(NS(status=0, reason="Not Found"), "Unknown Member")
         return NS(id=uid)
 
 
@@ -170,6 +182,19 @@ async def test_is_member_asks_discord_when_its_own_list_does_not_know(server, me
     assert await outbox.is_member(server, 1) is member
 
 
+@pytest.mark.parametrize(
+    ("server", "missing"),
+    [
+        (Server(cached=[1, 2], others=[3], chunked=True), {3}),  # its list is complete: nobody else is asked
+        (Server(cached=[1], others=[2]), {3}),
+        (Server(cached=[1], error=discord.DiscordServerError), set()),  # who can't be told keeps their ping
+        (None, set()),
+    ],
+)
+async def test_who_of_the_linked_people_isnt_on_the_server(server, missing):
+    assert await outbox.not_on_server(server, [1, 2, 3]) == missing
+
+
 async def test_a_burst_of_dms_to_one_user_all_arrive():
     user = User(dms_too_fast(), dms_too_fast(), pause=0.01)
     bot = DMBot({1: user})
@@ -179,7 +204,7 @@ async def test_a_burst_of_dms_to_one_user_all_arrive():
     assert sorted(m["embed"].title for m in user.sent) == ["0", "1", "2"]
 
 
-async def test_legend_alert_dms_go_through_the_retrying_sender(monkeypatch):
+async def test_legend_alert_dms_go_through_the_retrying_sender(db, monkeypatch):
     sent = []
 
     async def fake_send_dm(bot, user_id, *, embed, view=None, what="message"):
@@ -187,14 +212,18 @@ async def test_legend_alert_dms_go_through_the_retrying_sender(monkeypatch):
         return True
 
     monkeypatch.setattr(legends_cog, "send_dm", fake_send_dm)
-    cog = legends_cog.Legends(NS(db=None))
+    cog = legends_cog.Legends(NS(db=db))
+    await legends_cog.repo.add_subscription(
+        db, guild_id=None, user_id=10, player_tag="#2PQ8VLYC0", channel_id=0, created_by=10
+    )
     event = NS(
         kind="defense",
         event_id=None,
         opponent_tag=None,
         army_share_code=None,
         player_tag="#2PQ8VLYC0",
+        clan_tag=None,
         legend_day="2026-11-30",
     )
-    await cog._deliver({"id": 3, "user_id": 10, "channel_id": 0}, discord.Embed(), event)
+    await cog._deliver(discord.Embed(), event, *await cog._wanted_by(event), ping=True)
     assert sent == [(10, "legend alert")]

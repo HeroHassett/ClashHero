@@ -11,7 +11,7 @@ from typing import Any
 from clashhero.constants import ROLE_NAMES, ROLE_RANK
 from clashhero.db import Database
 from clashhero.db.database import Row
-from clashhero.repos.capital import GAMES_GOAL
+from clashhero.repos.capital import GAMES_GOAL, can_take_part
 from clashhero.repos.war import attacks_per
 
 REMINDER_TYPES = ("war", "cwl", "raid", "games")
@@ -25,19 +25,23 @@ MAX_DURATION = {
 RAID_BASE_ATTACKS = 5
 WAR_TYPES = ("random", "friendly", "cwl")
 
-_DURATION_RE = re.compile(r"(\d+)\s*([dhm])", re.I)
+# "2h", "2 hrs", "2 hours"; never more digits than a timedelta takes.
+_DURATION_RE = re.compile(r"(\d{1,5})(d(?:ays?)?|h(?:(?:ou)?rs?)?|m(?:in(?:ute)?s?)?)")
 
 
 def parse_duration(raw: str) -> timedelta:
-    """Parse "1d", "2h30m", "45m", "1h 15m". Raises ValueError on anything else."""
+    """Parse "1d", "2h30m", "45m", "1h 15m", "12 hours", and "12" as hours. Raises ValueError on
+    anything else."""
     text = raw.strip().lower().replace(" ", "")
     if not text:
         raise ValueError("empty duration")
+    if text.isdecimal():
+        text += "h"
     pos, total = 0, timedelta()
     for m in _DURATION_RE.finditer(text):
         if m.start() != pos:
             raise ValueError(f"bad duration {raw!r}")
-        n, unit = int(m.group(1)), m.group(2)
+        n, unit = int(m.group(1)), m.group(2)[0]
         total += {"d": timedelta(days=n), "h": timedelta(hours=n), "m": timedelta(minutes=n)}[unit]
         pos = m.end()
     if pos != len(text):
@@ -167,20 +171,20 @@ class Filters:
     def apply(self, pending: Iterable[Pending], type_: str) -> list[Pending]:
         return [p for p in pending if self.allows(p, type_)]
 
+    def _town_halls(self) -> str:
+        if self.min_th is not None and self.max_th is not None:
+            return f"TH{self.min_th}" if self.min_th == self.max_th else f"TH{self.min_th}-{self.max_th}"
+        if self.min_th is not None:
+            return f"TH{self.min_th}+"
+        return f"TH{self.max_th} and below" if self.max_th is not None else ""
+
+    def _roles(self) -> str:
+        roles = sorted(self.clan_roles or (), key=lambda r: ROLE_RANK.get(r, 0))
+        return ", ".join(ROLE_NAMES.get(r, r) for r in roles)
+
     def describe(self) -> str:
         """Short human summary, or "" when no filter is set."""
-        parts = []
-        if self.min_th is not None and self.max_th is not None:
-            parts.append(
-                f"TH{self.min_th}" if self.min_th == self.max_th else f"TH{self.min_th}-{self.max_th}"
-            )
-        elif self.min_th is not None:
-            parts.append(f"TH{self.min_th}+")
-        elif self.max_th is not None:
-            parts.append(f"TH{self.max_th} and below")
-        if self.clan_roles:
-            roles = sorted(self.clan_roles, key=lambda r: ROLE_RANK.get(r, 0))
-            parts.append(", ".join(ROLE_NAMES.get(r, r) for r in roles))
+        parts = [x for x in (self._town_halls(), self._roles()) if x]
         if self.war_type:
             parts.append(
                 {"random": "random wars", "friendly": "friendly wars", "cwl": "CWL wars"}.get(
@@ -192,6 +196,19 @@ class Filters:
         if self.raid_min_left is not None:
             parts.append(f"{self.raid_min_left}+ raid attacks left")
         return " · ".join(parts)
+
+    def waits_for(self, type_: str) -> str:
+        """What has to be so for a reminder that lists nobody to go out ("somebody at TH17-19 has attacks
+        left"), or "" when no filter is set."""
+        if self == Filters():
+            return ""
+        who = "somebody" + (f" at {th}" if (th := self._town_halls()) else "")
+        who += f" ({roles})" if (roles := self._roles()) else ""
+        if type_ == "games":
+            return f"{who} is under {self.games_below or GAMES_GOAL:,} points"
+        least = f"{self.raid_min_left}+ " if self.raid_min_left else ""
+        war = {"random": " in a random war", "friendly": " in a friendly war", "cwl": " in CWL"}
+        return f"{who} has {least}attacks left{war.get(self.war_type, '')}"
 
 
 # ------------------------------------------------------------------ CRUD
@@ -230,11 +247,13 @@ async def create_reminder(
 
 
 async def list_reminders(db: Database, guild_id: int, type_: str | None = None) -> list[Row]:
+    """In the order of the types' menu, and what comes first in an event first."""
     sql, params = "SELECT * FROM reminders WHERE guild_id = ?", [guild_id]
     if type_:
         sql += " AND type = ?"
         params.append(type_)
-    return await db.fetchall(sql + " ORDER BY type, duration_seconds DESC", params)
+    order = " ORDER BY instr(?, type), duration_seconds DESC, id"
+    return await db.fetchall(sql + order, [*params, " ".join(REMINDER_TYPES)])
 
 
 async def get_reminder(db: Database, guild_id: int, reminder_id: int) -> Row | None:
@@ -299,17 +318,18 @@ async def was_sent(db: Database, reminder_id: int, event_key: str) -> bool:
     )
 
 
-async def mark_sent(db: Database, reminder_id: int, event_key: str) -> None:
-    await db.execute(
+async def mark_sent(db: Database, reminder_id: int, *event_keys: str) -> None:
+    await db.executemany(
         "INSERT OR IGNORE INTO reminder_sent (reminder_id, event_key) VALUES (?, ?)",
-        (reminder_id, event_key),
+        [(reminder_id, key) for key in event_keys],
     )
 
 
-async def unmark_sent(db: Database, reminder_id: int, event_key: str) -> None:
+async def unmark_sent(db: Database, reminder_id: int, *event_keys: str) -> None:
     """It didn't go out after all: it's due again."""
-    await db.execute(
-        "DELETE FROM reminder_sent WHERE reminder_id = ? AND event_key = ?", (reminder_id, event_key)
+    await db.executemany(
+        "DELETE FROM reminder_sent WHERE reminder_id = ? AND event_key = ?",
+        [(reminder_id, key) for key in event_keys],
     )
 
 
@@ -344,6 +364,19 @@ async def active_war(db: Database, clan_tag: str, cwl: bool, war_type: str | Non
         f"SELECT * FROM wars WHERE clan_tag = ? AND state = 'inWar' AND {cond} "
         "ORDER BY preparation_start DESC LIMIT 1",
         params,
+    )
+
+
+async def wars_ahead(
+    db: Database, clan_tags: list[str], now: datetime, war_type: str | None = None
+) -> list[Row]:
+    """These clans' wars that aren't over, also those in preparation: of this ``war_type`` (random |
+    friendly | cwl), or else regular and friendly ones."""
+    cond, kind = ("=", war_type) if war_type else ("!=", "cwl")
+    return await db.fetchall(
+        f"SELECT * FROM wars WHERE clan_tag IN ({', '.join('?' * len(clan_tags))}) "
+        f"AND state IN ('preparation', 'inWar') AND end_time > ? AND war_type {cond} ?",
+        (*clan_tags, now.isoformat(), kind),
     )
 
 
@@ -384,9 +417,11 @@ async def active_raid(db: Database, clan_tag: str) -> Row | None:
 
 
 async def raid_pending(db: Database, clan_tag: str, start_time: str) -> list[Pending]:
-    """Raiders with attacks left, plus current members who haven't raided at all."""
+    """Raiders with attacks left, plus current members who haven't raided at all: a weekend's attacks
+    are made for one clan, so whoever began in another one has none here."""
     raided = await db.fetchall(
-        "SELECT r.*, p.town_hall, CASE WHEN p.clan_tag = r.clan_tag THEN p.clan_role END AS role "
+        "SELECT r.*, p.town_hall, CASE WHEN p.clan_tag = r.clan_tag THEN p.clan_role END AS role, "
+        "(p.player_tag IS NOT NULL AND p.clan_tag IS NOT r.clan_tag) AS outside "
         "FROM raid_members r LEFT JOIN players p ON p.player_tag = r.player_tag "
         "WHERE r.clan_tag = ? AND r.start_time = ?",
         (clan_tag, start_time),
@@ -400,13 +435,21 @@ async def raid_pending(db: Database, clan_tag: str, start_time: str) -> list[Pen
             r["role"],
             r["attacks"],
             r["attack_limit"],
+            outside=bool(r["outside"]),
         )
         for r in raided
         if r["attacks"] < r["attack_limit"]
     ]
-    seen = {r["player_tag"] for r in raided}
+    # By clan first, as the table's key begins with it.
+    began = await db.fetchall(
+        "SELECT player_tag FROM raid_members WHERE start_time = ? AND clan_tag IN "
+        "(SELECT clan_tag FROM raid_seasons WHERE start_time = ?) AND player_tag IN "
+        "(SELECT player_tag FROM players WHERE clan_tag = ?)",
+        (start_time, start_time, clan_tag),
+    )
+    seen = {r["player_tag"] for r in (*raided, *began)}
     for p in await db.clan_member_rows(clan_tag):
-        if p["player_tag"] not in seen:
+        if p["player_tag"] not in seen and can_take_part(p["town_hall"]):
             out.append(
                 Pending(
                     p["player_tag"],
@@ -427,13 +470,15 @@ async def games_pending(db: Database, clan_tag: str, games_id: str, goal: int = 
     points = {
         r["player_tag"]: r["points"]
         for r in await db.fetchall(
-            "SELECT player_tag, points FROM clan_games_points WHERE games_id = ?", (games_id,)
+            "SELECT player_tag, points FROM clan_games_points WHERE games_id = ? AND player_tag IN "
+            "(SELECT player_tag FROM players WHERE clan_tag = ?)",
+            (games_id, clan_tag),
         )
     }
     out = []
     for p in await db.clan_member_rows(clan_tag):
         pts = points.get(p["player_tag"], 0)
-        if pts < goal:
+        if pts < goal and (pts or can_take_part(p["town_hall"])):
             out.append(
                 Pending(
                     p["player_tag"],

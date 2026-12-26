@@ -15,6 +15,7 @@ from clashhero.cogs import cwl as cwl_mod
 from clashhero.cogs._war_embeds import attacks_embed
 from clashhero.cogs.cwl import CWL
 from clashhero.repos import war as war_repo
+from clashhero.services.emojis import EMOJIS
 
 END = datetime(2030, 1, 6, 9, tzinfo=UTC)  # a round still on, whenever the tests run
 COLOR = discord.Color.blue()
@@ -60,6 +61,10 @@ def round_war(state="inWar", attacks=None, *, per=1, cwl=True):
     )
 
 
+def below_the_table(e):
+    return e.description.rsplit("\n```", 1)[-1].split("\n")[1:]
+
+
 def test_attacks_page_lists_our_attacks_by_map_position():
     e = attacks_embed(round_war(), "#2QQ", COLOR, label="CWL round 2")
     assert e.title == "CWL round 2 attacks vs Them"
@@ -67,7 +72,8 @@ def test_attacks_page_lists_our_attacks_by_map_position():
     head = e.description.split("\n```")[0].split("\n")
     assert head == [
         f"**Battle day** · ends <t:{int(END.timestamp())}:R>",
-        "⚔️ **2**/3 attacks used · ★★★ **1** · ★★☆ **1**",
+        "⚔️ **2**/3 attacks used",
+        "★★★ **1** · ★★☆ **1**",
     ]
     [table] = code_blocks(e.description)
     assert [r.split() for r in table] == [
@@ -75,8 +81,7 @@ def test_attacks_page_lists_our_attacks_by_map_position():
         ["1", "★★★", "100%", "1", "Alice"],
         ["2", "★★☆", "88%", "2", "Bob"],
     ]
-    [field] = e.fields
-    assert (field.name, field.value) == ("Still to attack (1)", "**3.** TH17 Cid")
+    assert below_the_table(e) == ["", "**Still to attack (1)**", "**3.** TH17 Cid"]
     assert e.footer.text == "BASE = the enemy base attacked (its map position)"
 
 
@@ -84,14 +89,14 @@ def test_an_ended_war_lists_who_missed():
     e = attacks_embed(round_war("warEnded"), "#2QQ", COLOR)
     assert e.title == "CWL attacks vs Them"
     assert e.description.startswith(f"**Ended** <t:{int(END.timestamp())}:R>\n")
-    assert [(f.name, f.value) for f in e.fields] == [("Missed (1)", "**3.** TH17 Cid")]
+    assert below_the_table(e) == ["", "**Missed (1)**", "**3.** TH17 Cid"]
 
 
 def test_everyone_attacked():
     done = [attack("#A", "#X", 3, 100, 1), attack("#B", "#Y", 3, 100, 2), attack("#C", "#Z", 0, 30, 3)]
     e = attacks_embed(round_war(attacks=done), "#2QQ", COLOR)
-    assert "⚔️ **3**/3 attacks used · ★★★ **2** · ☆☆☆ **1**" in e.description
-    assert "✅ Everyone has attacked." in e.description and not e.fields
+    assert "⚔️ **3**/3 attacks used\n★★★ **2** · ☆☆☆ **1**\n" in e.description
+    assert "✅ Everyone has attacked." in e.description and below_the_table(e) == []
     ended = attacks_embed(round_war("warEnded", attacks=done), "#2QQ", COLOR)
     assert "✅ No missed attacks." in ended.description
 
@@ -102,17 +107,34 @@ def test_two_attacks_a_member_in_a_regular_war():
     assert e.title == "War attacks vs Them"
     assert "⚔️ **2**/6 attacks used" in e.description
     assert [r.split()[-1] for r in code_blocks(e.description)[0][1:]] == ["Alice", "Alice"]
-    assert e.fields[0].value == "**2.** TH18 Bob · 2 left\n**3.** TH17 Cid · 2 left"
+    assert below_the_table(e) == ["", "**2 attacks left (2)**", "**2.** TH18 Bob", "**3.** TH17 Cid"]
+
+
+def test_who_has_the_most_attacks_left_stands_first():
+    attacks = [attack("#A", "#X", 3, 100, 1), attack("#C", "#Y", 2, 90, 2)]
+    e = attacks_embed(round_war(attacks=attacks, per=2, cwl=False), "#2QQ", COLOR)
+    assert below_the_table(e) == [
+        "",
+        "**2 attacks left (1)**",
+        "**2.** TH18 Bob",
+        "",
+        "**1 attack left (2)**",
+        "**1.** TH19 Alice",
+        "**3.** TH17 Cid",
+    ]
 
 
 def test_an_ended_regular_war_says_how_many_each_missed():
     attacks = [attack("#A", "#X", 3, 100, 1)]
     e = attacks_embed(round_war("warEnded", attacks=attacks, per=2, cwl=False), "#2QQ", COLOR)
-    assert e.fields[0].name == "Missed (3)"
-    assert e.fields[0].value.split("\n") == [
-        "**1.** TH19 Alice · 1 missed",
-        "**2.** TH18 Bob · 2 missed",
-        "**3.** TH17 Cid · 2 missed",
+    assert below_the_table(e) == [
+        "",
+        "**2 attacks missed (2)**",
+        "**2.** TH18 Bob",
+        "**3.** TH17 Cid",
+        "",
+        "**1 attack missed (1)**",
+        "**1.** TH19 Alice",
     ]
 
 
@@ -136,17 +158,26 @@ def test_fifty_a_side_with_two_attacks_each_fits():
     assert e.description.rstrip().endswith("more")  # rows that don't fit are counted, not cut off
 
 
-def test_fifty_a_side_with_a_long_still_to_attack_list_fits():
-    us = [member(f"#U{i}", f"A long player name {i}", 17, i) for i in range(1, 51)]
-    them = [member(f"#T{i}", f"Enemy {i}", 17, i) for i in range(1, 51)]
-    attacks = [
-        attack(m.tag, them[i].tag, 2, 75.5, i) for i, m in enumerate(us[:25])
-    ] * 2  # half attacked twice
-    w = round_war(attacks=attacks, per=2, cwl=False)
-    w.opponent.members, w.clan.members, w.team_size = us, them, 50
-    e = attacks_embed(w, "#2QQ", COLOR)
-    assert e.fields[0].name == "Still to attack (25)"
-    assert len(e.description) <= 4096 and len(e.fields[0].value) <= 1024 and len(e) <= 6000
+@pytest.mark.parametrize("state", ["inWar", "warEnded"])
+@pytest.mark.parametrize(("size", "per"), [(50, 2), (45, 2), (30, 1)])
+def test_everyone_who_is_left_is_named_at_every_stage_of_a_big_war(monkeypatch, size, per, state):
+    """With the longest names the game allows, icons, and a note behind each: none is cut off, and there's
+    room left for a notice about the API."""
+    names = ("th17", "ui_star_new", "ui_star_none")
+    monkeypatch.setattr(EMOJIS, "_by_name", {n: f"<:{n}:{10**18}>" for n in names})
+    us = [member(f"#U{i}", f"{'W' * 13}{i:02}", 17, i) for i in range(1, size + 1)]
+    them = [member(f"#T{i}", f"Enemy {i}", 17, i) for i in range(1, size + 1)]
+    for made in range(size * per):
+        attacks = [attack(us[n % size].tag, them[n % size].tag, n % 4, 75.5, n) for n in range(made)]
+        w = round_war(state, attacks=attacks, per=per, cwl=per == 1)
+        w.opponent.members, w.clan.members, w.team_size = us, them, size
+        e = attacks_embed(w, "#2QQ", COLOR, outside={m.tag for m in us})
+        parts = [e.description, *(f.value for f in e.fields)]
+        listed = re.findall(r"^\*\*(\d+)\.\*\*", "\n".join(parts), re.M)
+        left = [i for i in range(1, size + 1) if sum(n % size == i - 1 for n in range(made)) < per]
+        assert sorted(map(int, listed)) == left, made
+        assert len(e.description) <= 4096 and len(e) <= 5850, made
+        assert not any(part.endswith("**") for part in parts), made  # a heading without its names
 
 
 # ------------------------------------------------------------------ the page buttons
@@ -267,7 +298,7 @@ def test_the_still_to_attack_line_leaves_the_table_room():
     from clashhero.repos.war import CWLMemberStats
 
     rows = [
-        CWLMemberStats(f"#P{i}", f"A very long member name {i}", 17, rounds=7, attacks=7) for i in range(90)
+        CWLMemberStats(f"#P{i}", f"A very long member name {i}", 17, rounds=7, attacks=7) for i in range(150)
     ]
     left = [
         ({"tag": f"#P{i}", "map_position": i, "name": "A *very* long_member_name__"}, 1) for i in range(1, 16)
