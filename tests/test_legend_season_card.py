@@ -278,6 +278,17 @@ def known_from_the_ranking():
     return summary, ends, {d: 6000 - t for d, t in ends.items()}
 
 
+@pytest.mark.parametrize("nights", [{}, {"2026-11-09": 5031}])
+def test_a_day_with_only_a_last_count(nights):
+    """The table and the card below it say the same, and the nightly ranking knows better."""
+    summary, _ = build(8, start=4900)
+    summary.days[-1] = replace(summary.days[-1], end=None, about=5040)
+    [*_, row] = E.season_table(summary, season_by_id(SEASON), None, nights)
+    [*_, point] = [p for p in card_for(summary, day_ends=nights).days if p.end is not None]
+    final = "5031" if nights else "~5040"
+    assert row.replace("`", "").split()[4] == point.end_text.replace(",", "") == final
+
+
 def test_days_only_the_nightly_ranking_knows():
     summary, ends, ranks = known_from_the_ranking()
     now = datetime(2026, 11, 27, 18, tzinfo=UTC)
