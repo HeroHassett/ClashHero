@@ -1509,7 +1509,9 @@ def _view_emoji(view: str) -> discord.PartialEmoji | str:
 
 def _pressed_day(item: discord.ui.Button, day: str) -> str:
     """The day a pressed button leads to: the one in its id, or today if that's what the button is called.
-    Its message can be from yesterday or last week."""
+    Its message can be from yesterday or last week. "Last season" is the one that is over by now."""
+    if item.label == "Last season":
+        return _last_day(previous_game_season(_now()))
     return legend_day_id(_now()) if item.label in ("Today", "This Week", "This season") else day
 
 
