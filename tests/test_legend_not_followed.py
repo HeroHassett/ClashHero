@@ -149,8 +149,9 @@ def trophies_line(embed):
 # ------------------------------------------------------------------ /legends logs: what's called current
 
 
-async def test_the_season_page_has_the_trophies_of_now(left, season):
-    embed = await logs(left, Api(today_log(), trophies=5380))
+@pytest.mark.parametrize("day", [TODAY, "2026-12-09"])  # as Legend Logs under an older card opens it
+async def test_the_season_page_has_the_trophies_of_now(left, season, day):
+    embed = await logs(left, Api(today_log(), trophies=5380), day=day)
     [card] = season
     assert (card.trophies, card.trophies_day) == (5380, None)
     assert card.days[card.today].end == 5380
