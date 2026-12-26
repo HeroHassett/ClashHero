@@ -4,11 +4,13 @@ that won't go out."""
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
+import aiohttp
 import discord
 import pytest
 from test_roster_flows import (
     FakeBot,
     FakeChannel,
+    FakeGuild,
     FakeInteraction,
     FakeMember,
     add_player,
@@ -44,7 +46,7 @@ class Leader:
         self.answer = None
 
     def click(self):
-        return FakeInteraction(self.bot, LEADER, channel=self.here)
+        return FakeInteraction(self.bot, LEADER, channel=self.here, guild=self.bot.get_guild(1))
 
     async def run(self, command, *args, it=None, **options):
         """What the bot answers."""
@@ -277,7 +279,91 @@ async def test_a_leaders_own_words_take_the_place_of_the_sentence(leader):
     assert text.endswith(f"We need 30 this time!\nSign up here: {LINK}") and ASK not in text
 
 
+async def test_the_automatic_ping_leaves_out_who_isnt_in_the_server(leader):
+    """A mention reaches nobody there, and shows the server somebody it doesn't know."""
+    leader.bot.outsiders = {CARA}
+    said = await leader.run("autoping_set", hours_before_end=6)
+    line = "-# 1 person with an account that hasn't answered isn't in this server, so they can't be pinged."
+    assert line in said.splitlines()
+    assert await leader.loop(DEADLINE - 6) == 1
+    [(text, _)] = leader.rosters.sent
+    assert text.endswith(f"\n<@{ALICE}>")
+
+
+async def test_the_automatic_ping_isnt_sent_when_nobody_is_in_the_server(leader):
+    """Alice has signed another account up."""
+    leader.bot.outsiders = {ALICE, CARA}
+    said = await leader.run("autoping_set", hours_before_end=6)
+    line = "-# 2 people with an account that hasn't answered aren't in this server, so they can't be pinged."
+    assert line in said.splitlines()
+    assert await leader.loop(DEADLINE - 6) == 0 and leader.rosters.sent == []
+
+
+async def test_the_automatic_ping_goes_out_when_discord_cant_say_who_is_there(leader, monkeypatch):
+    """Whoever it can't tell about is pinged: nothing would make up for a ping that's left out."""
+
+    async def no_answer(guild, uid):
+        raise aiohttp.ClientConnectionError("dropped")
+
+    monkeypatch.setattr(FakeGuild, "chunked", False)  # its member list isn't complete ...
+    monkeypatch.setattr(FakeGuild, "fetch_member", no_answer)
+    leader.bot.outsiders = {ALICE, CARA}  # ... and lacks these two
+    await leader.run("autoping_set", hours_before_end=6)
+    assert await leader.loop(DEADLINE - 6) == 2
+
+
 # ------------------------------------------------------------------ /roster ping
+
+
+async def test_a_ping_leaves_out_who_isnt_in_the_server(leader, still_manager):  # noqa: F811
+    await put(leader.db, leader.roster_id, "#2LL", "Confirmed", CARA)
+    leader.bot.outsiders = {CARA}
+    question = await leader.ping()
+    assert question.splitlines()[:2] == [
+        "Ping **1** person who is signed up for **January CWL** here in <#5>?",
+        "-# 1 more person isn't in this server, so they can't be pinged.",
+    ]
+    assert await leader.send() == "✅ Pinging **1** person in <#5> for **January CWL**."
+    assert leader.here.sent[-1][0].endswith(f"\n<@{ALICE}>")
+
+
+async def test_a_ping_goes_to_whoever_has_the_account_now(leader, still_manager):  # noqa: F811
+    """Cara signed it up. Since then Bob has proved that the account is theirs."""
+    await put(leader.db, leader.roster_id, "#2LL", "Substitutes", CARA)
+    await leader.db.link_player("#2LL", BOB, verified=True)
+    await leader.ping(group="Substitutes")
+    await leader.send()
+    assert leader.here.sent[-1][0].endswith(f"\n<@{BOB}>")
+
+
+async def test_a_ping_for_players_linked_to_nobody_in_the_server(leader):
+    """Some are linked to people outside it, some not at all: the text is true for both."""
+    await put(leader.db, leader.roster_id, "#2LL", "Confirmed", CARA)
+    await put(leader.db, leader.roster_id, "#2YY", "Confirmed", None)
+    leader.bot.outsiders = {ALICE, CARA}
+    unlinked = "are linked to anybody in this server, so nobody can be pinged."
+    assert await leader.ping() == f"❌ None of the players signed up for **January CWL** {unlinked}"
+    assert await leader.ping(group="Confirmed") == (
+        f"❌ None of the players in **Confirmed** on **January CWL** {unlinked}"
+    )
+    await leader.db.execute("UPDATE players SET clan_tag = '#D' WHERE player_tag IN ('#2LL', '#2YY')")
+    assert await leader.ping("missing") == (
+        f"❌ None of the players signed up for **January CWL** but not in **Alpha** {unlinked}"
+    )
+
+
+async def test_a_ping_for_those_who_havent_answered_says_who_it_cant_reach(leader):
+    unlinked = "-# 2 more members haven't signed up but aren't linked, so they can't be pinged."
+    leader.bot.outsiders = {CARA}
+    assert (await leader.ping("unregistered")).splitlines()[1:3] == [
+        "-# 1 more person isn't in this server, so they can't be pinged.",
+        unlinked,
+    ]
+    await put(leader.db, leader.roster_id, "#2PP", "Confirmed", ALICE)  # so only Cara hasn't answered
+    assert await leader.ping("unregistered") == (
+        "❌ The **1** person who is in the clan with an account that hasn't answered for **January CWL** "
+        f"isn't in this server, so nobody can be pinged.\n{unlinked}"
+    )
 
 
 async def test_the_ping_command_says_why_and_where(leader, still_manager):  # noqa: F811

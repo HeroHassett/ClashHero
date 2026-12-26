@@ -529,9 +529,11 @@ def _corrected(event: PushEvent, standings: Standings, changes: Sequence[str]) -
 
 def _payout_line(x: Line, name: Naming) -> str:
     """``1st Alice · $70 ($50 + $20)``, and below it ``5,414 · global #219 · #TAG · @user``."""
-    e = x.entrant
-    # Anyone can say an account is theirs, so who gets the money mustn't rest on that alone.
-    user = f"{SEP}<@{e.linked_to}>{'' if e.link_verified else ' (link not verified)'}" if e.linked_to else ""
+    e, user = x.entrant, ""
+    if e.linked_to:  # anyone can say an account is theirs, so who gets the money mustn't rest on that alone
+        user = f"{SEP}<@{e.linked_to}>{'' if e.link_verified else ' (link not verified)'}"
+    elif e.linked_outside:
+        user = f"{SEP}linked to somebody who isn't in this server"
     return _entry(f"**{ordinal(x.place or 0)}** {name(e)}{SEP}{_won(x)}", e) + user
 
 

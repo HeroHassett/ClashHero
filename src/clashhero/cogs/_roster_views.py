@@ -40,7 +40,13 @@ from clashhero.repos import rosters as repo
 from clashhero.repos import war as war_repo
 from clashhero.repos.push_events import cwl_over
 from clashhero.services.emojis import EMOJIS
-from clashhero.services.outbox import FAILURES, not_updated, send_server_log, send_to_channel
+from clashhero.services.outbox import (
+    FAILURES,
+    not_on_server,
+    not_updated,
+    send_server_log,
+    send_to_channel,
+)
 from clashhero.services.snapshots import PlayerSnap
 from clashhero.utils.checks import Scope, has_permission, require
 from clashhero.utils.fmt import (
@@ -1251,6 +1257,14 @@ def unlinked_line(n: int, *, more: bool = False) -> str:
     return f"-# {others} members haven't signed up but aren't linked, so they can't be pinged."
 
 
+def away_line(n: int, *, more: bool = False) -> str:
+    """Why a ping doesn't reach ``n`` people with a linked account: ``more`` than those it's for, else of
+    those with an account that hasn't answered (they may have signed another one up)."""
+    who, nt = ("person", "isn't") if n == 1 else ("people", "aren't")
+    who = f"more {who}" if more else f"{who} with an account that hasn't answered"
+    return f"-# {n} {who} {nt} in this server, so they can't be pinged."
+
+
 @dataclass(frozen=True)
 class PingPlan:
     """What /roster ping is going to do."""
@@ -1259,7 +1273,9 @@ class PingPlan:
     who: str = ""  # which people, as in "2 people who are signed up for **CWL**"
     text: str = ""  # posted above their names
     nobody: str = ""  # why there's nobody to ping
+    nobody_here: str = ""  # the same when none of the ``users`` are in the server
     unlinked: int = 0  # members it would also be for if they were linked
+    away: int = 0  # people it would also be for if they were in the server
 
 
 async def plan_ping(
@@ -1298,14 +1314,16 @@ async def _plan_for_answers(db, roster, name: str, typed: str | None, now: datet
         opening = _time_left(roster, "end", roster["end_time"])
     elif start and start > now:
         opening = _time_left(roster, "start", roster["start_time"])
-    nobody = "Everybody in the clan who can sign up and has a linked account has answered."
-    if them.unlinked:
-        nobody += f"\n{unlinked_line(them.unlinked, more=True)}"
+    who, n = f"in the clan with an account that hasn't answered for {name}", len(them.users)
+    people, are, nt = ("person", "is", "isn't") if n == 1 else ("people", "are", "aren't")
+    outside = f"The **{n}** {people} who {are} {who} {nt} in this server, so nobody can be pinged."
+    more = f"\n{unlinked_line(them.unlinked, more=True)}" if them.unlinked else ""
     return PingPlan(
         users=them.users,
-        who=f"in the clan with an account that hasn't answered for {name}",
+        who=who,
         text=await _ask_for_answers(db, roster, opening),
-        nobody=nobody,
+        nobody=f"Everybody in the clan who can sign up and has a linked account has answered.{more}",
+        nobody_here=f"{outside}{more}",
         unlinked=them.unlinked,
     )
 
@@ -1333,8 +1351,18 @@ async def _plan_for_signups(db, roster, name: str, option: str, group) -> PingPl
             nobody = "Everybody who signed up is in the clan."
     if meant:
         nobody = f"None of the players {who} are linked, so nobody can be pinged."
+    here = f"None of the players {who} are linked to anybody in this server, so nobody can be pinged."
     users = repo.compute_ping_targets(option, members, in_clan, links, group["id"] if group else None)
-    return PingPlan(users, who, text, nobody)
+    return PingPlan(users, who, text, nobody, here)
+
+
+async def only_reachable(guild: discord.Guild, plan: PingPlan) -> PingPlan:
+    """The plan without those who aren't in the server: a mention wouldn't reach them there, only show
+    the server somebody it may not know."""
+    away = await not_on_server(guild, plan.users)
+    if not away:
+        return plan
+    return replace(plan, users=plan.users - away, nobody=plan.nobody_here, away=len(away))
 
 
 async def _clan_name(db, roster) -> str:
@@ -1351,6 +1379,7 @@ async def send_autoping(bot, roster, kind: str, when: str) -> int:
     if await repo.signed_up_count(bot.db, roster["id"]) >= roster["max_members"]:
         return 0  # full: nobody else can sign up
     users = await unregistered_targets(bot.db, roster)
+    users -= await not_on_server(bot.get_guild(roster["guild_id"]), users)
     if not users:
         return 0
     over = min(repo.as_dt(t) for t in (when, roster["end_time"]) if t)  # nobody can sign up after that

@@ -27,7 +27,7 @@ def test_link_list_lines_unlinked_last():
         {"player_tag": "#B", "name": "Bob_1"},
         {"player_tag": "#C", "name": "Cat"},
     ]
-    lines = link_list_lines(members, {"#B": linked_to(42)})
+    lines = link_list_lines(members, {"#B": linked_to(42)}, {42})
     assert lines == [
         "🔗 **Linked** (1)",
         "Bob\\_1 (#B) →\u00a0<@42>",  # the arrow stays with the person when a phone wraps the row
@@ -36,14 +36,44 @@ def test_link_list_lines_unlinked_last():
         "Alice (#A)",
         "Cat (#C)",
     ]
-    assert link_list_lines(members[:1], {"#A": linked_to(1)})[0] == "🔗 **Linked** (1)"
-    assert link_list_lines(members[:1], {})[0] == "❌ **Not linked** (1)"
-    assert link_list_lines([], {}) == []
+    assert link_list_lines(members[:1], {"#A": linked_to(1)}, {1})[0] == "🔗 **Linked** (1)"
+    assert link_list_lines(members[:1], {}, set())[0] == "❌ **Not linked** (1)"
+    assert link_list_lines([], {}, set()) == []
+
+
+def test_link_list_lines_dont_name_people_outside_the_server():
+    """Anyone can add any clan to a server of theirs, and links count in every server."""
+    members = [{"player_tag": f"#{n[0]}", "name": n} for n in ("Alice", "Bob", "Cat", "Dan")]
+    links = {"#A": linked_to(1), "#B": linked_to(2, verified=1), "#C": linked_to(3)}
+    lines = link_list_lines(members, links, {1})
+    assert lines == [
+        "🔗 **Linked** (1)",
+        "Alice (#A) →\u00a0<@1>",
+        "",
+        "🔗 **Linked, but not in this server** (2)",
+        "Bob (#B) ✅",
+        "Cat (#C)",
+        "",
+        "❌ **Not linked** (1)",
+        "Dan (#D)",
+    ]
+    assert link_list_lines(members[:2], links, set())[0] == "🔗 **Linked, but not in this server** (2)"
+
+
+def test_link_list_lines_name_nobody_in_a_dm():
+    members = [{"player_tag": "#A", "name": "Alice"}, {"player_tag": "#B", "name": "Bob"}]
+    assert link_list_lines(members, {"#A": linked_to(1)}, None) == [
+        "🔗 **Linked** (1)",
+        "Alice (#A)",
+        "",
+        "❌ **Not linked** (1)",
+        "Bob (#B)",
+    ]
 
 
 def test_link_list_lines_mark_verified_accounts():
     members = [{"player_tag": "#A", "name": "Alice"}, {"player_tag": "#B", "name": "Bob"}]
-    lines = link_list_lines(members, {"#A": linked_to(7, verified=1), "#B": linked_to(8)})
+    lines = link_list_lines(members, {"#A": linked_to(7, verified=1), "#B": linked_to(8)}, {7, 8})
     assert lines[1:] == ["Alice (#A) ✅ →\u00a0<@7>", "Bob (#B) →\u00a0<@8>"]
 
 
@@ -53,7 +83,7 @@ def test_link_list_lines_show_town_hall(monkeypatch):
         {"player_tag": "#A", "name": "Al", "town_hall": 16},
         {"player_tag": "#B", "name": "Bo", "town_hall": 15},
     ]
-    assert link_list_lines(members, {"#A": linked_to(7)})[1:] == [
+    assert link_list_lines(members, {"#A": linked_to(7)}, {7})[1:] == [
         "<:th16:1> Al (#A) →\u00a0<@7>",
         "",
         "❌ **Not linked** (1)",

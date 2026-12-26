@@ -238,7 +238,8 @@ def test_our_clan_beside_its_stars(name, shown):
 def test_link_list(name, shown):
     who = TAG if shown == TAG else f"{shown} ({TAG})"
     link = {"discord_user_id": 7, "verified": 0}
-    assert link_list_lines([{"player_tag": TAG, "name": name}], {TAG: link})[1] == f"{who} →\u00a0<@7>"
+    lines = link_list_lines([{"player_tag": TAG, "name": name}], {TAG: link}, {7})
+    assert lines[1] == f"{who} →\u00a0<@7>"
 
 
 @odd_names

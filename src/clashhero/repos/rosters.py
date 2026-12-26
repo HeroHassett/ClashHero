@@ -4,7 +4,7 @@ signup deadlines, auto-ping windows)."""
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -166,7 +166,7 @@ def compute_ping_targets(
     links: Mapping[str, int],
     group_id: int | None = None,
 ) -> set[int]:
-    """Discord user ids to ping.
+    """Discord user ids to ping: of whoever has each account now, else of whoever signed it up.
 
     - ``group_id`` given: everyone signed up in that group (overrides ``option``)
     - unregistered: linked members of the clan who aren't signed up (pass only the clan members
@@ -181,7 +181,7 @@ def compute_ping_targets(
     signed = {m["player_tag"] for m in members}
 
     def uid(m: Mapping[str, Any]) -> int | None:
-        return m["user_id"] or links.get(m["player_tag"])
+        return links.get(m["player_tag"]) or m["user_id"]
 
     if group_id is not None:
         return {u for m in members if m["group_id"] == group_id and (u := uid(m))}
@@ -220,8 +220,9 @@ def sort_members(members: Sequence[Mapping[str, Any]], sort_by: str) -> list[Map
     return sorted(members, key=keys.get(sort_by, keys["th_heroes"]))
 
 
-def members_csv(members: Sequence[Mapping[str, Any]], namer: Callable[[int], str] = lambda uid: "") -> bytes:
-    """``namer``: Discord user id -> their name ("" for who left), as in ``/export users``."""
+def members_csv(members: Sequence[Mapping[str, Any]], names: Mapping[int, str]) -> bytes:
+    """``names``: Discord user ID -> name, of the people in the server. As in ``/export users``, the file
+    names nobody else: the player stays in it without their user."""
     cols = ["player_tag", "name", "town_hall", "heroes_total", "trophies", "group"]
     return to_csv(
         [*cols, "discord_user_id", "discord_name", "signed_up_at"],
@@ -233,8 +234,8 @@ def members_csv(members: Sequence[Mapping[str, Any]], namer: Callable[[int], str
                 m["heroes_total"] or "",
                 m["trophies"],
                 m["group_name"],
-                m["user_id"] or "",
-                namer(m["user_id"]) if m["user_id"] else "",
+                m["user_id"] if m["user_id"] in names else "",
+                names.get(m["user_id"], ""),
                 csv_time(m["signed_up_at"]),
             )
             for m in members

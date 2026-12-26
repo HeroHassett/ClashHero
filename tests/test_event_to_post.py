@@ -76,7 +76,7 @@ def used_by(client, user_id, *, manager=False):
     member.guild_permissions = discord.Permissions(manage_guild=manager)
     i = create_autospec(discord.Interaction, instance=True)
     i.user, i.guild_id, i.client, i.channel = member, 1, client, Channel(1)
-    i.guild = NS(id=1, me=member, get_member=lambda uid: NS(id=uid))
+    i.guild = NS(id=1, me=member, chunked=True, get_member=lambda uid: NS(id=uid))
     i.response = create_autospec(discord.InteractionResponse, instance=True)
     i.response.is_done.return_value = False
     i.followup = NS(send=AsyncMock())

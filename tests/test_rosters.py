@@ -46,7 +46,7 @@ def m(tag, user=None, group=None):
 def test_ping_targets():
     members = [m("#A", 1, 10), m("#B", None, 11), m("#GONE", 3, 10)]
     clan = ["#A", "#B", "#C", "#D"]
-    links = {"#A": 1, "#B": 2, "#C": 4, "#GONE": 3}
+    links = {"#A": 1, "#B": 2, "#C": 4}  # 3 has unlinked the account since signing it up
     assert repo.compute_ping_targets("unregistered", members, clan, links) == {4}
     assert repo.compute_ping_targets("missing", members, clan, links) == {3}
     assert repo.compute_ping_targets("everyone", members, clan, links) == {1, 2, 3}
@@ -155,7 +155,7 @@ def test_sort_and_csv_and_embed():
     assert [r["player_tag"] for r in repo.sort_members(rows, "th_heroes")] == ["#B", "#A"]
     assert [r["player_tag"] for r in repo.sort_members(rows, "heroes")] == ["#A", "#B"]
     assert [r["player_tag"] for r in repo.sort_members(rows, "signup_time")] == ["#B", "#A"]
-    csv = repo.members_csv(rows).decode("utf-8-sig")
+    csv = repo.members_csv(rows, {}).decode("utf-8-sig")
     assert csv.splitlines()[0].startswith("player_tag,name") and "#B,a,16" in csv
     roster = {
         "id": 3,
@@ -254,7 +254,7 @@ def fake_bot(db, channels=None):
     from types import SimpleNamespace as NS
 
     channels = channels or {}
-    return NS(db=db, coc=None, get_channel=lambda cid: channels.get(cid))
+    return NS(db=db, coc=None, get_channel=lambda cid: channels.get(cid), get_guild=lambda gid: None)
 
 
 def fake_guild():

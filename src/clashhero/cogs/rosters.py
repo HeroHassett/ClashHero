@@ -31,14 +31,14 @@ from clashhero.cogs._base import (
 from clashhero.cogs._options import ACCOUNT_OPTION, CHANNEL_OPTION, NEEDED_CLAN_OPTION
 from clashhero.cogs._roster_views import md_name
 from clashhero.cogs._war_embeds import bold_count
-from clashhero.cogs.export import user_namer
+from clashhero.cogs.export import member_names, not_named_line
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.db.database import Database
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import roster_weights as weights
 from clashhero.repos import rosters as repo
 from clashhero.services.emojis import EMOJIS
-from clashhero.services.outbox import NOT_SENT, Undelivered
+from clashhero.services.outbox import NOT_SENT, Undelivered, not_on_server
 from clashhero.utils.checks import has_permission, manager, require
 from clashhero.utils.csv_file import csv_name
 from clashhero.utils.fmt import guild_color, make_embed, ts, typed_text
@@ -781,12 +781,16 @@ class Rosters(BaseCog):
             e = fail_embed(f"**{md_name(row['name'])}** has no signups.")
             await interaction.response.send_message(embed=e, ephemeral=True)
             return
-        data = repo.members_csv(members, user_namer(interaction.guild))
+        await interaction.response.defer(ephemeral=True)  # Discord may have to say who is in the server
+        users = {m["user_id"] for m in members if m["user_id"]}
+        names = await member_names(interaction.guild, users)
+        lines = [f"**{md_name(row['name'])}**{SEP}{bold_count(len(members), 'member')}", "-# Times in UTC"]
+        if not_named := len(users) - len(names):
+            lines.append(not_named_line(not_named))
         name = csv_name(views.safe_name(row["name"]), f"roster-{row['id']}")
-        what = f"**{md_name(row['name'])}**{SEP}{bold_count(len(members), 'member')}"
-        await interaction.response.send_message(
-            embed=ok_embed(f"{what}\n-# Times in UTC"),
-            file=discord.File(io.BytesIO(data), filename=name),
+        await interaction.followup.send(
+            embed=ok_embed("\n".join(lines)),
+            file=discord.File(io.BytesIO(repo.members_csv(members, names)), filename=name),
             ephemeral=True,
         )
 
@@ -940,19 +944,23 @@ class Rosters(BaseCog):
         row = await get_roster_or_fail(interaction, roster)
         g = await group_or_fail(interaction, row, group) if group else None
         option = ping_option.value if ping_option else "everyone"
+        await interaction.response.defer(ephemeral=True)  # Discord may have to say who is in the server
         plan = await views.plan_ping(self.db, row, option, g, message, datetime.now(UTC))
+        plan = await views.only_reachable(interaction.guild, plan)
         if not plan.users:
-            await interaction.response.send_message(embed=fail_embed(plan.nobody), ephemeral=True)
+            await interaction.followup.send(embed=fail_embed(plan.nobody), ephemeral=True)
             return
         check_can_post(interaction, channel, embeds=False, check_user=channel is not None)
         view = _ConfirmPing(row["name"], plan, channel or interaction.channel)
         here = "here " if view.channel.id == interaction.channel_id else ""
         are = "is" if len(plan.users) == 1 else "are"
         question = f"Ping {view.people} who {are} {plan.who} {here}in <#{view.channel.id}>?"
+        if plan.away:
+            question += f"\n{views.away_line(plan.away, more=True)}"
         if plan.unlinked:
             question += f"\n{views.unlinked_line(plan.unlinked, more=True)}"
         question += f"\n\n>>> {plan.text}"
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=discord.Embed(
                 description=question, color=await guild_color(self.bot, interaction.guild_id)
             ),
@@ -1116,8 +1124,11 @@ class Rosters(BaseCog):
             lines.append(
                 f"🔔 That window is already open: the first ping goes out within {LOOP_MINUTES} minutes."
             )
-        if unlinked := (await views.who_hasnt_answered(self.db, updated)).unlinked:
-            lines.append(views.unlinked_line(unlinked))
+        waiting = await views.who_hasnt_answered(self.db, updated)
+        if away := await not_on_server(interaction.guild, waiting.users):
+            lines.append(views.away_line(len(away)))
+        if waiting.unlinked:
+            lines.append(views.unlinked_line(waiting.unlinked))
         await interaction.followup.send(embed=ok_embed("\n".join(lines)), ephemeral=True)
 
     @autoping.command(name="off", description="Stop automatic pings for a roster")

@@ -84,7 +84,7 @@ For servers that turn on CWL bases for a clan, the bot stores:
 | Stars conceded on each used base | Read from the war attacks the bot already keeps, and shown in `/bases usage`. If a clan only swaps 3-starred bases, the bot also marks which ones were |
 
 Players are identified by their Clash of Clans tags, not by Discord account. The bot may send a base in
-a DM or post it in the clan's channel, where it pings the linked player.
+a DM or post it in the clan's channel, where it pings the linked player if they're in the server.
 
 ### Push events
 
@@ -102,8 +102,8 @@ For servers that set up a push event (prizes for a clan's best season finishes),
   the game data above and not stored.
 - The managers see the results privately and in the channel they chose for them. Everyone who can read
   that channel sees them too.
-- The results also show why a player was counted or skipped, which Discord account a winner has linked,
-  and missed CWL attacks on the other accounts linked to it.
+- The results also show why a player was counted or skipped, which Discord account a winner has linked
+  (only if that person is in the server), and missed CWL attacks on the other accounts linked to it.
 - ClashHero never pays anyone and doesn't ask for payment details.
 
 ### Account verification
@@ -135,12 +135,14 @@ at totals, such as the number of servers.
 ## 3. Who can see it
 
 - **Members of any server that has the bot** can see what the bot posts there, e.g. stats, logs,
-  rosters and push event standings. They can also read the server's flags and download its rosters, with
-  Discord IDs and names. A server can add any clan and flag any player, so this can include you even if
-  you aren't in that server.
+  rosters and push event standings. They can also read the server's flags, list which players of its
+  clans are linked to whom, and download its rosters, with Discord IDs and names. A server can add any
+  clan and flag any player, so this can include your game accounts even if you aren't in that server.
+  But its lists and downloads name the Discord user linked to an account only if that person is in the
+  server.
 - **Server managers** can also see and manage server data such as flags, rosters, reminders and push
-  event results. They can download a list of the Discord users linked to their clans' players, in the
-  server or not, with their IDs, all their linked accounts and, if they're in the server, their names.
+  event results. They can download a list of the server's members who are linked to its clans' players,
+  with their Discord IDs, their names and all their linked accounts.
 - **Anyone who uses the bot** can look up the game data it has on a player, and which Discord and Clash
   of Clans accounts are linked to each other, for example with `/player info`, `/whois` or `/profile`.
   They can also follow any player to get alerts about their ranked battles (`/track add`).

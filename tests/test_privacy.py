@@ -5,9 +5,11 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
+from test_roster_flows import FakeGuild
 from test_war import add_war, interaction_for
 
 from clashhero.cogs.accounts import MAX_ACCOUNTS
+from clashhero.cogs.export import member_names
 from clashhero.cogs.privacy import RECORD_NAMES, Privacy
 from clashhero.cogs.war import War
 from clashhero.repos import autoroles, cwl_bases, push_events, ranks, war
@@ -720,6 +722,13 @@ async def test_countries_and_final_rankings_stay_as_the_policy_says(db):
 def policy_text() -> str:
     """The policy on one line, for sentences that go over several."""
     return " ".join(POLICY.read_text().split())
+
+
+async def test_downloads_only_name_people_of_the_server_as_the_policy_says():
+    """Links count in every server, and anyone can add any clan to a server of theirs."""
+    assert await member_names(FakeGuild(without=[42]), [7, 42]) == {7: "user7"}
+    says = "name the Discord user linked to an account only if that person is in the server"
+    assert f"its lists and downloads {says}" in policy_text()
 
 
 async def test_linked_accounts_stay_when_the_bot_leaves_as_the_policy_says(db):

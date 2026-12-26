@@ -1219,6 +1219,9 @@ def war_log_embed(e: discord.Embed, entries: Sequence[Any]) -> discord.Embed:
     return e
 
 
+AN_OUTSIDER = "somebody who isn't in this server"
+
+
 def _claim_line(
     claim: Mapping[str, Any],
     enemy: Mapping[str, Any] | None,
@@ -1228,12 +1231,13 @@ def _claim_line(
     over: bool,
 ) -> str:
     """``**3.** <th17> Zed ★★☆ → **Bob** @bob · _their note_ · free again``: the base with the ``stars`` we
-    took (empty before its first attack), then who attacks it. ``over``: they won't any more."""
+    took (empty before its first attack), then who attacks it (without a user who isn't in the server).
+    ``over``: they won't any more."""
     base = MISSING
     if enemy:
         base = _join(th_icon(enemy.get("town_hall")), escape(enemy["name"], enemy["player_tag"]))
     who = f"**{escape(name, claim['player_tag'])}**" if claim["player_tag"] else ""
-    user = f"<@{claim['user_id']}>" if claim["user_id"] else ""
+    user = f"<@{claim['user_id']}>" if claim["user_id"] else "" if who else AN_OUTSIDER
     note = plain_text(clip(claim["note"] or "", note_width))
     parts = [_join(f"**{claim['position']}.**", base, stars, "→", who, user), f"_{note}_" if note else ""]
     return SEP.join(p for p in [*parts, "free again" if over else ""] if p)
