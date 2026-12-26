@@ -313,6 +313,7 @@ class SeasonDay:
     start: int | None
     end: int | None
     stats: DayStats
+    about: int | None = None  # as of a WeekDay
 
 
 @dataclass

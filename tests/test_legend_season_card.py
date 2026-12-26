@@ -841,6 +841,17 @@ def test_the_strip_has_what_the_chart_has_no_room_for(monkeypatch, days, known, 
         assert f"{5000 + 11 * i:,}" in every and f"#{900 + i}" in every
 
 
+@pytest.mark.parametrize("days", [7, 14])  # on the chart, and in the strip when that has no room
+def test_a_last_count_isnt_shown_as_a_days_end(monkeypatch, days):
+    """Nobody knows how the day ended on which a player left the clans."""
+    points = [
+        cards.SeasonPoint(date(2026, 11, 2) + timedelta(i), 1003 + 101 * i, weekly=True, estimated=i == 5)
+        for i in range(days)
+    ]
+    drawn = _drawn(monkeypatch, replace(card_for(build(1)[0]), days=points, today=None))
+    assert "~1,508" in drawn and "1,508" not in drawn and "1,407" in drawn
+
+
 def test_a_day_only_the_ranking_knows_has_no_battles(monkeypatch):
     """Its trophies and rank, and a dash: nobody knows what was won and lost that day."""
     summary, ends, ranks = known_from_the_ranking()
