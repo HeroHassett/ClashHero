@@ -10,7 +10,6 @@ the log doesn't explain it stores a battle of which only the trophies are known
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses
 import io
 import itertools
@@ -452,6 +451,11 @@ async def _player_then(bot, tag: str, day: str) -> PlayerNow:
     """The player for a page about ``day``: in a weekly league that's about the week with it."""
     weekly, _ = await repo.day_kind(bot.db, tag, day)
     return await _player_now(bot, tag, day, week=weekly)
+
+
+async def _player_viewed(bot, view: str, tag: str, day: str) -> PlayerNow:
+    """The player for one of the views of ``day``: the armies are about them then, the others about now."""
+    return await (_player_then(bot, tag, day) if view in ("def", "att") else _player_now(bot, tag))
 
 
 async def _in_records(db, row, day: str, week: bool = False) -> tuple[bool, bool]:
@@ -1565,7 +1569,7 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
                 await interaction.response.defer()
             else:
                 await interaction.response.defer(ephemeral=True, thinking=True)
-            embed, file = await render_legend_view(
+            page = await _view_page(
                 interaction.client,
                 interaction.guild_id,
                 self.target,
@@ -1574,24 +1578,14 @@ class LegendViewButton(discord.ui.DynamicItem[discord.ui.Button], template=LEGEN
                 details=self.details,
                 levels=self.levels,
             )
-            add_maintenance_notice(interaction.client, embed)
-            view = await _view_row(
-                interaction.client,
-                self.target,
-                self.tag,
-                self.day,
-                details=self.details,
-                levels=self.levels,
-            )
             if in_place:
                 await interaction.edit_original_response(
-                    embed=embed, attachments=[file] if file else [], view=view
+                    embed=page["embed"],
+                    attachments=[page["file"]] if "file" in page else [],
+                    view=page["view"],
                 )
             else:
-                reply: dict[str, Any] = {"embed": embed, "view": view, "ephemeral": True}
-                if file is not None:
-                    reply["file"] = file
-                await interaction.followup.send(**reply)
+                await interaction.followup.send(**page, ephemeral=True)
         except Exception as e:  # buttons have no command error handler
             await send_error(interaction, e)
 
@@ -1609,14 +1603,12 @@ def legend_view_row(
 
 
 async def _view_row(
-    bot, current: str, tag: str, day: str, *, details: bool = False, levels: bool = False
+    bot, current: str, tag: str, day: str, player: PlayerNow, *, details: bool = False, levels: bool = False
 ) -> discord.ui.View:
-    """The buttons of ``legend_view_row``. Under a season's history also one to the season before, when
-    ClashHero knows anything of it, and under an older one the way back to this season."""
-    weekly, league = await repo.day_kind(bot.db, tag, day)
-    if league is None and not weekly:  # not in the records: as the game just said for the page itself
-        with contextlib.suppress(*API_ERRORS):
-            weekly, _ = await _kind(bot, tag, day, await _read_player(bot, tag))
+    """The buttons of ``legend_view_row``, under a page about ``player``. Under a season's history also one
+    to the season before, when ClashHero knows anything of it, and under an older one the way back to this
+    season."""
+    weekly, _ = await _kind(bot, tag, day, player)
     row = legend_view_row(current, tag, day, details=details, levels=levels, weekly=weekly)
     if current != "season":
         return row
@@ -1744,14 +1736,22 @@ async def _logs_season_view(
 
 
 async def render_legend_view(
-    bot, guild_id: int | None, view: str, tag: str, day: str, *, details: bool = False, levels: bool = False
+    bot,
+    guild_id: int | None,
+    view: str,
+    tag: str,
+    day: str,
+    *,
+    details: bool = False,
+    levels: bool = False,
+    player: PlayerNow | None = None,
 ) -> tuple[discord.Embed, discord.File | None]:
     """(embed, image file or None) for one of the four views of a player's day. ``details``:
     the day and season views get the detailed season card; ``levels``: with the heroes', equipment's
     and pets' levels on it (details included)."""
+    player = player or await _player_viewed(bot, view, tag, day)
     if view in ("def", "att"):
         kind = "defense" if view == "def" else "attack"
-        player = await _player_then(bot, tag, day)
         embed, card = await _armies_card(bot, tag, day, kind, guild_id, player)
         _say_stored(bot, embed, player.stored)
         if card is None:
@@ -1759,7 +1759,6 @@ async def render_legend_view(
         embed.set_image(url="attachment://armies.png")
         return embed, discord.File(io.BytesIO(card), filename="armies.png")
     season = game_season(_noon(day))
-    player = await _player_now(bot, tag)
     summary = await _season_summary(bot.db, tag, season.id)
     if season.contains(_now()):
         summary = await _with_today(bot, tag, summary, player)
@@ -1784,6 +1783,23 @@ async def render_legend_view(
     return embed, file
 
 
+async def _view_page(
+    bot, guild_id: int | None, view: str, tag: str, day: str, *, details: bool = False, levels: bool = False
+) -> dict[str, Any]:
+    """Keyword arguments sending a view with its buttons, all from one read of the player: whoever ClashHero
+    doesn't follow can have changed leagues since, and the name of the first button goes by the league."""
+    player = await _player_viewed(bot, view, tag, day)
+    embed, file = await render_legend_view(
+        bot, guild_id, view, tag, day, details=details, levels=levels, player=player
+    )
+    add_maintenance_notice(bot, embed)
+    row = await _view_row(bot, view, tag, day, player, details=details, levels=levels)
+    out: dict[str, Any] = {"embed": embed, "view": row}
+    if file is not None:
+        out["file"] = file
+    return out
+
+
 async def _send_view(
     interaction: discord.Interaction,
     view: str,
@@ -1794,15 +1810,10 @@ async def _send_view(
     levels: bool = False,
 ) -> None:
     """Send a view (after the command deferred) with the row of view buttons under it."""
-    embed, file = await render_legend_view(
+    page = await _view_page(
         interaction.client, interaction.guild_id, view, tag, day, details=details, levels=levels
     )
-    add_maintenance_notice(interaction.client, embed)
-    row = await _view_row(interaction.client, view, tag, day, details=details, levels=levels)
-    reply: dict[str, Any] = {"embed": embed, "view": row}
-    if file is not None:
-        reply["file"] = file
-    await interaction.followup.send(**reply)
+    await interaction.followup.send(**page)
 
 
 # ------------------------------------------------------------------ day cards and their buttons
@@ -1863,12 +1874,14 @@ class DayCard:
     other: bool | None = None
 
 
-async def stored_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCard:
-    """A tracked player's day from ClashHero's records."""
+async def stored_day_card(
+    bot, tag: str, day: str, guild_id: int | None, player: PlayerNow | None = None
+) -> DayCard:
+    """A tracked player's day from ClashHero's records. ``player``: see :func:`_other_kind`."""
     weekly, _ = await repo.day_kind(bot.db, tag, day)
     week = await _stored_week(bot, tag, day) if weekly else None
     embed, file = await _day_reply(bot, tag, day, guild_id, week)
-    note, other = await _day_note(bot, tag, day, week), await _other_kind(bot, tag, day, weekly)
+    note, other = await _day_note(bot, tag, day, week), await _other_kind(bot, tag, day, weekly, player)
     return DayCard(embed, file, note, weekly=weekly, other=other)
 
 
@@ -1986,7 +1999,7 @@ async def live_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCar
         there = repo.live_day_stats(tag, player.battles, day).fought if _in_log(player, day) else -1
         if there < recorded.fought or there < 0:
             if recorded.tracked or await repo.day_end(bot.db, tag, day) is not None:
-                return await stored_day_card(bot, tag, day, guild_id)
+                return await stored_day_card(bot, tag, day, guild_id, player)
             card.embed = await _no_record(bot, player, day, guild_id)
             return card
     previous = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
@@ -2188,7 +2201,10 @@ async def player_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayC
     weekly, _ = await repo.day_kind(bot.db, tag, day)
     some, whole = await _in_records(bot.db, row, day, weekly)
     if whole:
-        return await stored_day_card(bot, tag, day, guild_id)
+        player = None
+        if not ranked_week(_now()).contains(_noon(day)):  # they can have left and changed leagues since
+            player = await _player_now(bot, tag)
+        return await stored_day_card(bot, tag, day, guild_id, player)
     some = some or await repo.day_end(bot.db, tag, day) is not None  # the nightly ranking has its end
     if row is None or not maintenance_notice(bot):
         try:
@@ -2435,14 +2451,8 @@ class LegendLogsButton(
             # which the card was posted.
             day = self.day or _last_day(game_season(interaction.message.created_at))
             day = min(day, legend_day_id(_now()))
-            embed, file = await render_legend_view(
-                interaction.client, interaction.guild_id, "season", self.tag, day
-            )
-            row = await _view_row(interaction.client, "season", self.tag, day)
-            reply: dict[str, Any] = {"embed": embed, "view": row}
-            if file is not None:
-                reply["file"] = file
-            await interaction.followup.send(**reply, ephemeral=True)
+            page = await _view_page(interaction.client, interaction.guild_id, "season", self.tag, day)
+            await interaction.followup.send(**page, ephemeral=True)
         except Exception as e:  # buttons have no command error handler
             await send_error(interaction, e)
 

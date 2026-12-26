@@ -281,7 +281,8 @@ async def test_day_shows_the_week_grid_below_legend_one(db, monkeypatch, spy):
 async def test_only_a_past_weeks_picture_names_the_week(db, monkeypatch, texts):
     """Two of them looked the same. The game has no dates there, and /legends week has them in its text."""
     await _setup(db, monkeypatch, "Legend II")
-    await db.execute("INSERT INTO legend_days VALUES (?, '2026-11-08', ?, 67, 67)", (TAG, SEASON))
+    for day in ("2026-11-08", "2026-11-09"):
+        await db.execute("INSERT INTO legend_days VALUES (?, ?, ?, 67, 67)", (TAG, day, SEASON))
     await run(db, cog.Legends.legends_day, 0)
     monkeypatch.setattr(cog, "_now", lambda: datetime(2026, 11, 9, 5, 1, tzinfo=UTC))
     await run(db, cog.Legends.legends_week, 1)

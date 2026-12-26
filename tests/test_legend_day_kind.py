@@ -266,6 +266,7 @@ async def test_the_account_menus_buttons_follow_the_card(db, drawn):
     """/legends day with a menu of accounts: the buttons under a switched card."""
     await add_player(db, "Legend League II")
     await legend_week(db)
+    await add_day(db, "2026-12-24", 0, 0)
     await db.link_player(TAG, 1)
     await db.link_player("#2YYLQ", 1)
     msg = await run(db, cog.Legends.legends_day, None, None, 8)

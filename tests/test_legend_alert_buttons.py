@@ -380,7 +380,7 @@ async def test_legend_day_button_replies_privately(db, clock, drawn):
 
 async def test_toggle_switches_a_private_reply_in_place(db, clock, drawn):
     await add_player(db, day=YESTERDAY)
-    inter = click(NS(db=db), private=True)
+    inter = click(NS(db=db, coc=NO_API), private=True)
     await cog.DayCardToggle(TAG, YESTERDAY).callback(inter)
     assert inter.response.deferred == {} and not inter.followup.sent
     [edit] = inter.edits
@@ -393,7 +393,7 @@ async def test_toggle_switches_a_private_reply_in_place(db, clock, drawn):
 async def test_toggle_on_a_shared_message_answers_privately(db, clock, drawn):
     """On a reminder or a public /legends day the message stays as everyone else sees it."""
     await add_player(db, day=YESTERDAY)
-    inter = click(NS(db=db), private=False)
+    inter = click(NS(db=db, coc=NO_API), private=False)
     await cog.DayCardToggle(TAG, YESTERDAY).callback(inter)
     assert not inter.edits
     [msg] = inter.followup.sent
@@ -405,7 +405,7 @@ async def test_a_day_recorded_only_in_part_says_so(db, clock, drawn):
     where the battles seen until then lead."""
 
     async def shown(day=YESTERDAY):
-        inter = click(NS(db=db))
+        inter = click(NS(db=db, coc=NO_API))
         await cog.LegendDayButton(TAG, day).callback(inter)
         return inter.followup.sent[0].get("content")
 
@@ -444,7 +444,7 @@ async def test_a_week_has_no_note_about_one_of_its_days(db, clock):
 def logs_of(db, monkeypatch):
     """Presses a Legend Logs button on a message of ``posted``: the answer."""
 
-    async def fake_view(bot, guild_id, view, tag, day, *, details=False):
+    async def fake_view(bot, guild_id, view, tag, day, **_):
         return discord.Embed(title=f"{view} {tag} {day}"), None
 
     async def press(button, posted=NOW):

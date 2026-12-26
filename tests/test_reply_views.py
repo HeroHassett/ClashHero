@@ -480,24 +480,20 @@ async def test_account_switcher_options_and_private_copies(monkeypatch):
     assert [o.value for o in view.select.options if o.default] == ["#P03"]  # ticked
 
 
-async def test_legend_view_buttons_answer_others_privately(db, monkeypatch):
-    async def render(*args, **kwargs):
-        return discord.Embed(title="day"), None
+async def test_legend_view_buttons_answer_others_privately(monkeypatch):
+    async def page(*args, **kwargs):
+        return {"embed": discord.Embed(title="day"), "view": None}
 
-    monkeypatch.setattr(cog, "render_legend_view", render)
-    await db.execute(
-        "INSERT INTO players (player_tag, name, league, updated_at) "
-        "VALUES ('#2PQ', 'Alice', 'Legend League I', 'x')"
-    )
+    monkeypatch.setattr(cog, "_view_page", page)
     button = cog.LegendViewButton("season", "#2PQ", "2026-11-30")
-    other = interaction(2, message=shared_message(1), client=NS(db=db))
+    other = interaction(2, message=shared_message(1))
     await button.callback(other)
     assert other.edits == [] and other.response.deferred[0] == {"ephemeral": True, "thinking": True}
     assert other.followup.sent[0]["ephemeral"] and other.followup.sent[0]["embed"].title == "day"
-    runner = interaction(1, message=shared_message(1), client=NS(db=db))
+    runner = interaction(1, message=shared_message(1))
     await button.callback(runner)
     assert runner.edits[0]["embed"].title == "day" and runner.followup.sent == []
-    private = interaction(2, message=NS(flags=NS(ephemeral=True)), client=NS(db=db))
+    private = interaction(2, message=NS(flags=NS(ephemeral=True)))
     await button.callback(private)
     assert private.edits  # a private reply: only the clicker sees it, so it switches in place
 
