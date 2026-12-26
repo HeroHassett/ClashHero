@@ -153,7 +153,7 @@ Legend days and seasons, armies, alerts, leaderboards
 | `/legendboard post` | 🔒 Refresh (or re-post) the live leaderboard now |
 | `/legendboard remove <player>` | 🔒 Remove a player from the leaderboard |
 | `/legendboard setchannel <channel>` | 🔒 Post the live legend leaderboard in a channel |
-| `/legends armies [player] [user] [day_offset] [side]` | Armies a player faced on defense (or used) on a legend day, or in the week below Legend League I |
+| `/legends armies [player] [user] [day_offset] [side]` | Armies a player faced or used on a legend day (below Legend League I: the whole week) |
 | `/legends clan [clan] [season]` | A clan's legend leaderboard: today's, or a past season's final standings |
 | `/legends history [player] [user]` | A player's legend results across seasons |
 | `/legends week [player] [user] [weeks_ago]` | A player's ranked week (weekly tournaments) |

@@ -3678,8 +3678,7 @@ class Legends(BaseCog):
 
     @legends.command(
         name="armies",
-        description="Armies a player faced on defense (or used) on a legend day, or in the week below "
-        "Legend League I",
+        description="Armies a player faced or used on a legend day (below Legend League I: the whole week)",
     )
     @app_commands.autocomplete(player=player_autocomplete)
     @app_commands.describe(
