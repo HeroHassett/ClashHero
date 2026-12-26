@@ -367,6 +367,12 @@ async def test_today_under_older_logs_is_today(clock, monkeypatch):
         assert named.item.label == label and (await rebuilt(named)).day == YESTERDAY
 
 
+async def test_last_season_is_the_one_that_is_over_by_now(clock):
+    """Under a history from the season's last evening it led to the season before that one."""
+    button = cog.LegendViewButton("season", TAG, "2026-11-01", label="Last season")
+    assert (await rebuilt(button)).day == YESTERDAY
+
+
 async def test_legend_day_button_replies_privately(db, clock, drawn):
     await add_player(db)
     inter = click(NS(db=db))
