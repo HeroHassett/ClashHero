@@ -1612,9 +1612,17 @@ async def test_other_boards_posted_by_hand_show_the_running_season(db, monkeypat
     assert (await _by_hand(boards, monkeypatch, now)).startswith("Season Nov 30 – Dec 28, 2026\n")
 
 
-@pytest.mark.parametrize("board", ["legends", "trophies"])
-async def test_a_reset_board_posted_by_hand_shows_today(db, monkeypatch, board):
-    now = datetime.now(UTC)
+@pytest.mark.parametrize(
+    ("board", "now", "cups"),
+    [
+        ("legends", at(10, 12, month=12), "5300"),
+        ("trophies", at(10, 12, month=12), "5300"),
+        # On a Monday the count can be from before its reset, so it's what the day's battles lead to.
+        ("legends", at(14, 12, month=12), "5250"),
+    ],
+)
+async def test_a_reset_board_posted_by_hand_shows_today(db, monkeypatch, board, now, cups):
+    monkeypatch.setattr("clashhero.utils.seasons.utcnow", lambda: now)
     await _seed(db, game_season(now).id)
     await db.execute(
         "INSERT INTO legend_days (player_tag, legend_day, season_id, start_trophies, end_trophies) "
@@ -1623,7 +1631,7 @@ async def test_a_reset_board_posted_by_hand_shows_today(db, monkeypatch, board):
     )
     boards = await _board(db, board, Schedule("legend_reset"), now)
     body = await _by_hand(boards, monkeypatch, now)
-    assert "5300" in body.replace(",", "")  # as the player's other pages say
+    assert cups in body.replace(",", "")  # as the player's other pages say
 
 
 async def test_a_final_board_posted_by_hand_is_completed_too(db, tick, monkeypatch):
