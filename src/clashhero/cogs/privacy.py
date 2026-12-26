@@ -18,7 +18,7 @@ from discord.ext import commands, tasks
 from clashhero import __version__
 from clashhero.cogs._base import BaseCog, ExpiringView, keep_running
 from clashhero.cogs._log_embeds import player_ref
-from clashhero.constants import COMMANDS_URL, SUPERCELL_DISCLAIMER, WEBSITE_URL
+from clashhero.constants import COMMANDS_URL, POLICIES_UPDATED, SUPERCELL_DISCLAIMER, WEBSITE_URL
 from clashhero.services import privacy
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import make_embed, player_link
@@ -184,7 +184,10 @@ class Privacy(BaseCog):
         )
         e.add_field(name="Version", value=__version__)
         e.add_field(name="Servers", value=str(len(self.bot.guilds)))
-        e.add_field(name="Your data", value="`/privacy mydata` · `/privacy delete`")
+        your_data = "`/privacy mydata` · `/privacy delete`"
+        if cfg.privacy_url.startswith(WEBSITE_URL):  # not another operator's own
+            your_data += f"\nPrivacy policy and terms updated {POLICIES_UPDATED}"
+        e.add_field(name="Your data", value=your_data, inline=False)
         view = discord.ui.View()
         for label, url in (
             ("Website", WEBSITE_URL),

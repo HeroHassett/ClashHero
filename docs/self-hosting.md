@@ -20,7 +20,7 @@ You'll need:
 1. Create an application at <https://discord.com/developers/applications> and add a bot to it.
    Copy its token for `DISCORD_TOKEN`.
 2. Under **Bot → Privileged Gateway Intents**, enable **Server Members Intent**. Autoroles,
-   nicknames and roster roles need it.
+   nicknames, roster roles and reminders limited to a role need it.
 3. Invite the bot with the `bot` and `applications.commands` scopes and these permissions: View
    Channels, Send Messages, Embed Links, Attach Files (image cards), Read Message History and Add
    Reactions (base voting), Use External Emojis (other servers' emojis in reminder and roster
@@ -207,8 +207,9 @@ two keep taking the keys from each other.
 servers. Discord then gives you 90 days to apply in the Developer Portal, asks why you store data,
 for how long and how it is protected, and wants the application renewed every year. Bots that don't
 apply lose the intent: ClashHero uses it for autoroles (clan role, Town Hall, league and war roles
-from linked accounts), nicknames and roster roles. Sharding is automatic: the bot opens as many
-shards as Discord recommends, about one per 1,000 servers.
+from linked accounts), nicknames, roster roles, reminders limited to a role, and the names in
+downloads. Sharding is automatic: the bot opens as many shards as Discord recommends, about one per
+1,000 servers.
 
 ## Game icons
 
@@ -302,7 +303,9 @@ without Docker. Undo the change before you update ClashHero, with `git checkout`
 The [Terms of Service](terms-of-service.md) and [Privacy Policy](privacy-policy.md) in this
 folder are for the hosted ClashHero bot. If you open your own copy to other servers, publish your
 own and set `TERMS_URL`, `PRIVACY_URL` and `SUPPORT_URL` so `/about` links to them. Data retention
-windows are set in `src/clashhero/services/privacy.py`; keep your privacy policy in step with them.
+windows are set in `src/clashhero/services/privacy.py`, and the one for ClashHero's daily Legend
+League I ranking in `src/clashhero/repos/ranks.py` (`FULL_RANK_DAYS`). Keep your privacy policy in
+step with them.
 
 ClashHero is unofficial fan content under
 [Supercell's Fan Content Policy](https://supercell.com/en/fan-content-policy/). If you run your

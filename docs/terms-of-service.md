@@ -4,7 +4,10 @@ title: ClashHero Terms of Service
 
 # ClashHero Terms of Service
 
-**Effective date:** November 7, 2026
+**Effective date:** December 26, 2026
+
+**What changed:** reverse engineering is no longer forbidden, since ClashHero's code is public. We also
+say more exactly which accounts you may link and how to stop using the bot.
 
 These terms apply to your use of ClashHero ("the bot", "the service"), a Discord bot for managing
 Clash of Clans clans, operated by the ClashHero Team (Alex Hassett) ("we", "us"). By adding ClashHero to a server or
@@ -20,11 +23,11 @@ follow [Discord's Terms of Service](https://discord.com/terms) and
 
 ## 2. The service
 
-ClashHero shows and organises Clash of Clans information from Supercell's official public API, and
+ClashHero shows and organizes Clash of Clans information from Supercell's official public API, and
 provides tools such as logs, reminders, rosters, statistics, alerts, autoroles and nicknames.
 
 - **Estimates.** Some information (such as activity, "last seen" and the trophies won or lost in
-  each ranked battle) is estimated from changes in public data and may be inaccurate or incomplete.
+  each ranked battle) is worked out by the bot from public data and may be inaccurate or incomplete.
 - **No game access.** ClashHero never signs in to, controls or automates any game account, and never
   asks for game account credentials. Never share your game login with anyone.
 - **Free to use.** ClashHero is currently free. Features may be added, changed or removed at any
@@ -46,17 +49,18 @@ You agree not to:
 
 - use the bot to harass, threaten, discriminate against or abuse anyone;
 - post unlawful, hateful, sexually explicit or infringing content through the bot;
-- attempt to overload, disrupt, reverse engineer or exploit the bot or its infrastructure, or
-  bypass its limits or permissions;
+- attempt to overload, disrupt or exploit the bot or its infrastructure, or bypass its limits or
+  permissions;
 - use the bot to scrape or bulk-collect data, or to build a competing data service;
-- misrepresent who owns a Clash of Clans account, or link accounts you don't own;
+- misrepresent who owns a Clash of Clans account, or link an account to someone who doesn't own it;
 - use the bot in a way that breaks Discord's or Supercell's terms or policies, or the law.
 
 ## 5. Ending access
 
-You can stop using ClashHero at any time by removing it from your server and using
-`/privacy delete`. We may suspend or end access for any user or server, with or without notice,
-including for breaking these terms, and may stop operating the service at any time.
+You can stop using ClashHero at any time by using `/privacy delete` and then removing it from your
+server. If you can't use the command any more, email us. We may suspend or end access for any user or
+server, with or without notice, including for breaking these terms, and may stop operating the service
+at any time.
 
 ## 6. Intellectual property
 
@@ -84,7 +88,7 @@ law.
 ## 9. Changes to these terms
 
 We may update these terms. We'll change the effective date above and, for significant changes, post
-a notice through the bot or its support server. Continuing to use ClashHero after a change means you
+a notice through the bot or on this website. Continuing to use ClashHero after a change means you
 accept the updated terms.
 
 ## 10. Governing law

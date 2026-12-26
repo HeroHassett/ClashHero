@@ -4,16 +4,23 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace as NS
 
+import pytest
+from test_war import add_war, interaction_for
+
 from clashhero.cogs.accounts import MAX_ACCOUNTS
 from clashhero.cogs.privacy import RECORD_NAMES, Privacy
-from clashhero.repos import autoroles, cwl_bases, push_events, ranks
+from clashhero.cogs.war import War
+from clashhero.repos import autoroles, cwl_bases, push_events, ranks, war
 from clashhero.repos.push_rules import SKIP, PushEvent
 from clashhero.services import privacy
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import player_link
+from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import season_by_id
 
-POLICY = Path(__file__).resolve().parents[1] / "docs" / "privacy-policy.md"
+ROOT = Path(__file__).resolve().parents[1]
+POLICY = ROOT / "docs" / "privacy-policy.md"
+TERMS = ROOT / "docs" / "terms-of-service.md"
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
 
@@ -166,9 +173,8 @@ async def test_retention(db):
     assert await db.fetchval("SELECT COUNT(*) FROM players") == 1
 
 
-async def test_about_leads_to_the_website_and_the_commands(db):
-    """Also in a copy of the bot whose terms, privacy policy and support addresses aren't set."""
-    from clashhero.cogs.privacy import Privacy
+async def about_page(db, **addresses):
+    """/about in a copy of the bot with these addresses set."""
     from clashhero.config import Config
 
     sent = []
@@ -176,12 +182,33 @@ async def test_about_leads_to_the_website_and_the_commands(db):
     async def send_message(**kwargs):
         sent.append(kwargs)
 
-    config = Config("-", "-", "-", "-", Path(":memory:"), None, 60, 60, 120, 600, "INFO")
+    config = Config("-", "-", "-", "-", Path(":memory:"), None, 60, 60, 120, 600, "INFO", **addresses)
     cog = Privacy(NS(db=db, config=config, guilds=[]))
     await cog.about.callback(cog, NS(guild_id=1, response=NS(send_message=send_message)))
+    [page] = sent
+    return page
+
+
+async def test_about_leads_to_the_website_and_the_commands(db):
+    """Also in a copy of the bot whose terms, privacy policy and support addresses aren't set."""
     site = "https://herohassett.github.io/ClashHero/"
-    links = {button.label: button.url for button in sent[0]["view"].children}
+    links = {button.label: button.url for button in (await about_page(db))["view"].children}
     assert links == {"Website": site, "All commands": f"{site}commands"}
+
+
+async def test_about_says_when_the_policy_or_terms_changed(db):
+    """Section 9 of both promises a notice of a change."""
+    changed = max(
+        datetime.strptime(re.search(r"\*\*Effective date:\*\* (.+)", document.read_text())[1], "%B %d, %Y")
+        for document in (POLICY, TERMS)
+    )
+    ours = "https://herohassett.github.io/ClashHero/privacy-policy"
+    for address, told in ((ours, True), ("https://example.com/privacy", False), ("", False)):
+        page = await about_page(db, privacy_url=address)
+        [text] = [f.value for f in page["embed"].fields if f.name == "Your data"]
+        assert text.startswith("`/privacy mydata` · `/privacy delete`")
+        notice = f"Privacy policy and terms updated {changed:%B} {changed.day}, {changed.year}"
+        assert (notice in text) is told, address  # another operator has their own
 
 
 def test_the_website_address_is_where_the_docs_are_published():
@@ -493,7 +520,7 @@ async def test_purge_user_anonymises_cwl_base_settings_updated_by(db):
 
 
 async def test_policy_says_how_long_cwl_base_settings_are_kept(db):
-    """Managers can only turn CWL base layouts off for a clan, which keeps its settings (removing
+    """Managers can only turn CWL bases off for a clan, which keeps its settings (removing
     the clan from the server keeps them too); they go when the bot leaves the server. The policy
     says that, and promises no way for managers to delete them."""
     on = cwl_bases.CwlBaseSettings(enabled=True, channel_id=5)
@@ -504,9 +531,7 @@ async def test_policy_says_how_long_cwl_base_settings_are_kept(db):
     assert await db.fetchval("SELECT COUNT(*) FROM cwl_base_settings") == 1
     await privacy.purge_guild(db, 1)
     assert await db.fetchval("SELECT COUNT(*) FROM cwl_base_settings") == 0
-    (row,) = [
-        line for line in POLICY.read_text().splitlines() if line.startswith("| CWL base layout settings")
-    ]
+    (row,) = [line for line in POLICY.read_text().splitlines() if line.startswith("| Settings of CWL bases")]
     kept = row.split("|")[2]
     assert "delete" not in kept and "Until the bot is removed from the server" in kept
     assert "turning the feature off keeps them" in kept
@@ -578,31 +603,40 @@ async def test_purge_user_anonymises_push_events(db):
 
 # What section 4 of the policy says about each table: its lines, and the tables each one covers.
 HISTORY = "War, raid, legend, Clan Games, season, CWL star and membership history"
-CWL_BASES = "CWL base layouts handed out each round, and base usage history"
+CWL_BASES = "Bases handed out in each CWL round, and base usage history"
 PUSH_EVENTS = "Push events, with their players, decisions and posted winners"
-ACTIVITY = "Activity estimates (last seen, hourly activity)"
-PLAYERS = "Cached data on players who are not linked and no longer tracked"
+ACTIVITY = "Hourly activity estimates"
+PLAYERS = 'Other saved data on players (name, earlier names, levels, "last seen" and similar)'
+DAILY_TOP_200 = "The game's top 200 at the end of each day"
+DAILY_RANKING = "ClashHero's daily Legend League I ranking"
+LEADERBOARDS = "The game's leaderboards as last read"
+COUNTRIES = "Countries and final season rankings from the game's leaderboards"
+TARGET_CALLS = "Target calls (who claimed which base, and the note)"
+PENDING_ROLES = "Roles waiting to be removed"
 IN_THE_POLICY = {
-    "Linked accounts and alerts sent to your DMs": "player_links legend_subscriptions legend_reminders_sent",
+    "Linked accounts": "player_links",
+    "Alerts sent to your DMs": "legend_subscriptions legend_reminders_sent",
     "Alerts posted in a server's channels, roster signups": "legend_subscriptions legend_reminders_sent "
     "roster_members",
+    TARGET_CALLS: "war_calls war_callers",
+    PENDING_ROLES: "autorole_pending_removals",
     "Server settings and server-created content (rosters, flags, reminders, bases)": "guild_settings "
     "guild_clans channel_clans clan_logs server_logs live_messages autoboards autoroles autorole_settings "
     "reminders reminder_sent reminder_config rosters roster_groups flags war_bases base_settings "
     "legend_board_players",
-    "CWL base layout settings for a clan": "cwl_base_settings",
+    "Settings of CWL bases for a clan": "cwl_base_settings",
     CWL_BASES: "cwl_base_rounds cwl_base_assignments base_usages",
     "Base images": "base_images",
     PUSH_EVENTS: "push_events push_event_players",
     ACTIVITY: "activity",
     HISTORY: "wars war_members war_attacks raid_seasons raid_members legend_events legend_days "
     "legend_promotions clan_games_points season_stats cwl_star_marks clan_membership_events",
+    DAILY_TOP_200: "legend_day_ranks",
+    DAILY_RANKING: "legend_day_full_ranks",
+    LEADERBOARDS: "player_ranks player_country_ranks",
+    COUNTRIES: "player_countries season_finishes",
     PLAYERS: "players player_names snapshot_cache",
 }
-NOT_IN_THE_POLICY_YET = (
-    "player_ranks player_country_ranks player_countries season_finishes legend_day_ranks "
-    "legend_day_full_ranks war_calls war_callers autorole_pending_removals"
-)
 NOT_ABOUT_PEOPLE = "clans cwl_season_leagues cwl_round_posts legend_daily_posted guild_departures"
 
 
@@ -616,7 +650,7 @@ def kept_for() -> dict[str, str]:
 async def test_the_policy_covers_every_table(db):
     """Make sure the policy says what a new table holds and for how long, then list the table here."""
     columns = await privacy._table_columns(db)
-    listed = " ".join([*IN_THE_POLICY.values(), NOT_IN_THE_POLICY_YET, NOT_ABOUT_PEOPLE])
+    listed = " ".join([*IN_THE_POLICY.values(), NOT_ABOUT_PEOPLE])
     assert set(columns) == set(listed.split())
     assert set(kept_for()) == set(IN_THE_POLICY)
     people = {"player_tag", *privacy.USER_COLUMNS, *privacy.CREATOR_COLUMNS}
@@ -639,5 +673,78 @@ def test_the_policy_names_the_periods_the_clean_up_uses():
     kept = kept_for()
     assert kept[ACTIVITY] == f"{privacy.ACTIVITY_DAYS} days"
     assert privacy.HISTORY_DAYS // 30 == 13
-    assert [line for line in (HISTORY, CWL_BASES, PUSH_EVENTS) if "About 13 months" not in kept[line]] == []
+    months = (HISTORY, CWL_BASES, PUSH_EVENTS, DAILY_TOP_200, TARGET_CALLS)
+    assert [line for line in months if "About 13 months" not in kept[line]] == []
+    assert kept[DAILY_RANKING] == f"{ranks.FULL_RANK_DAYS} days"
+    assert f"about {privacy.COUNTRY_BOARD_DAYS} days" in kept[LEADERBOARDS]
+    assert kept[PENDING_ROLES] == (  # when a moderator takes the role away, the note stays until then
+        f"Until the bot removes the role, at most {privacy.PENDING_ROLE_DAYS} days after the planned date"
+    )
     assert kept[PLAYERS].startswith(f"{privacy.STALE_PLAYER_DAYS} days after")
+    assert privacy.DEPARTURE_GRACE_DAYS == 7 and "waits about a week" in " ".join(POLICY.read_text().split())
+
+
+def test_the_log_has_a_fixed_size_as_the_policy_says():
+    assert "It has a fixed size" in POLICY.read_text()
+    compose = (ROOT / "docker-compose.yml").read_text()
+    assert "max-size:" in compose and "max-file:" in compose
+
+
+async def test_target_calls_can_be_cleared_while_the_war_is_on_as_the_policy_says(db):
+    await db.add_guild_clan(1, "#C")
+    war_id = await add_war(db, state="warEnded")
+    cog, interaction, _ = interaction_for(db)  # user 5, who claimed base 2
+    await war.set_caller(db, 1, war_id, 2, player_tag="#A", user_id=5, note=None, assigned_by=5)
+    with pytest.raises(ResolveError, match="is over, and its claims with it"):
+        await War.caller_clear.callback(cog, interaction, 2)
+    assert len(await war.get_callers(db, 1, war_id)) == 1
+    await db.execute("UPDATE wars SET state = 'inWar'")
+    await War.caller_clear.callback(cog, interaction, 2)
+    assert await war.get_callers(db, 1, war_id) == []
+    assert "or until you or a manager clears them while the war is on," in kept_for()[TARGET_CALLS]
+    assert "takes back a target call while the war is on" in " ".join(POLICY.read_text().split())
+
+
+async def test_countries_and_final_rankings_stay_as_the_policy_says(db):
+    """They have no end date: a player's flag and past finishes stay on their cards. Nothing keeps a
+    player out who was deleted on request."""
+    await db.execute("INSERT INTO player_countries VALUES ('#P', 'US', 'United States', '2020-01-01')")
+    await db.execute("INSERT INTO season_finishes VALUES ('v2-2020-01-01T05:00:00Z', '#P', 7, 6000)")
+    await privacy.purge_old_data(db, NOW)
+    for table in ("player_countries", "season_finishes"):
+        assert await db.fetchval(f"SELECT COUNT(*) FROM {table}") == 1
+    assert kept_for()[COUNTRIES].startswith("No end date.")
+    assert "the bot saves them again" in kept_for()[COUNTRIES]
+
+
+def policy_text() -> str:
+    """The policy on one line, for sentences that go over several."""
+    return " ".join(POLICY.read_text().split())
+
+
+async def test_linked_accounts_stay_when_the_bot_leaves_as_the_policy_says(db):
+    """They are the person's, not the server's, and no table says where a link was made."""
+    await seed_guild(db, 1)
+    await db.link_player("#P", 42)
+    await privacy.purge_guild(db, 1)
+    assert [r["player_tag"] for r in await db.get_links(42)] == ["#P"]
+    assert "Linked accounts and alerts sent to your DMs are kept either way" in policy_text()
+    summary = policy_text().split("## Summary")[1].split("## 1.")[0]
+    assert "alerts sent to your own DMs are yours, not the server's, so they stay" in summary
+
+
+async def test_a_clans_own_details_stay_as_the_policy_says(db):
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C', 'Clan', '2020-01-01')")
+    await privacy.purge_old_data(db, NOW)
+    assert await db.fetchval("SELECT name FROM clans") == "Clan"
+    assert "only a clan's own details, such as its name, level and leagues, stay" in policy_text()
+
+
+async def test_signups_from_before_the_link_stay_as_the_policy_says(db):
+    """They carry the player's tag, not the Discord user who linked the account later."""
+    await seed_guild(db, 1)  # signed up #P, linked to 42
+    await db.execute("INSERT INTO roster_members (roster_id, player_tag) SELECT id, '#Q' FROM rosters")
+    await db.link_player("#Q", 42)
+    await privacy.purge_user(db, 42)
+    assert [r[0] for r in await db.fetchall("SELECT player_tag FROM roster_members")] == ["#Q"]
+    assert "roster signups or target calls entered before the account was linked to you" in policy_text()
