@@ -1373,8 +1373,8 @@ async def _armies_card(
 ) -> tuple[discord.Embed, bytes | None]:
     """The /legends armies reply: an embed and the PNG card, or the embed alone (listing the
     battles as text) if the card can't be drawn, or nobody knows the day. Below Legend I it's about the
-    ranked week with ``day``, and an earlier day of it ends the list there: the card only has room for the
-    latest battles, and so all of them can be reached."""
+    ranked week with ``day``, up to that day: the card only has room for the latest battles, so an earlier
+    day shows older ones."""
     player = player or await _player_then(bot, tag, day)
     weekly, league = await _kind(bot, tag, day, player)
     name, today = player.row["name"], legend_day_id(_now())
@@ -3607,7 +3607,7 @@ class Legends(BaseCog):
     @app_commands.describe(
         player=PLAYER_OPTION,
         user=USER_OPTION,
-        day_offset=DAY_OPTION,
+        day_offset=f"{DAY_OPTION} Below Legend League I, an earlier day shows older armies",
         side="Defenses: the attackers' armies (default); Attacks: the player's own",
     )
     @app_commands.choices(side=SIDES)
