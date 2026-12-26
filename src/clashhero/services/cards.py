@@ -2676,8 +2676,9 @@ class SeasonPoint:
     knows them), the day's net (None without battles), trophies won and lost (``defense`` is
     signed), battles fought, the global rank at the end of the day (None when unknown), whether the
     day was a weekly tournament's (below Legend League I), where defenses earn trophies, whether
-    it was ``tracked``: if not, nobody knows its battles, whether only ``partial``: it had more, and
-    whether it's a Monday that the weekly ``reset`` began at 5000."""
+    it was ``tracked``: if not, nobody knows its battles, whether only ``partial``: it had more,
+    whether it's a Monday that the weekly ``reset`` began at 5000, and whether its trophies are ``estimated``:
+    the last count of a day whose end nobody knows (``~626``)."""
 
     day: date
     end: int | None = None
@@ -2691,6 +2692,11 @@ class SeasonPoint:
     tracked: bool = True
     partial: bool = False
     reset: bool = False
+    estimated: bool = False
+
+    @property
+    def end_text(self) -> str:
+        return _approx(self.end, self.estimated, ",")
 
     @property
     def defense_text(self) -> str:
@@ -3273,7 +3279,7 @@ def _season_trajectory(
         taken.paste(1, (cx - r, cy - r, cx + r, cy + r))
     points = [(x_at(i), y_at(p.end), p) for i, p in sorted(_labelled(tracked, x_at), key=itemgetter(0))]
     for (_, _, p), boxes in zip(points, _label_boxes(points, taken), strict=True):
-        _trophy_label(canvas, draw, boxes[0], p.end, images)
+        _trophy_label(canvas, draw, boxes[0], p.end_text, images)
         if p.rank is not None:
             _rank_label(draw, boxes[1], p.rank)
     if not tracked:
@@ -3318,7 +3324,7 @@ def _labelled(tracked: Sequence[tuple[int, SeasonPoint]], x_at) -> list[tuple[in
 
     def place(point: tuple[int, SeasonPoint]) -> float:
         i, p = point
-        return _label_x(x_at(i), _trophy_label_width(p.end))
+        return _label_x(x_at(i), _trophy_label_width(p.end_text))
 
     for same in ([tracked[-1]], peaks, lows, [tracked[0]], *([t] for t in _turning_points(tracked))):
         fit = [t for t in same if all(abs(place(t) - place(k)) >= LABEL_MIN_GAP for k in kept)]
@@ -3350,7 +3356,7 @@ def _label_boxes(points: Sequence[tuple[float, float, SeasonPoint]], taken: Imag
     for x, y, p in points:
         longer = []
         for trophies, rank in LABEL_SPOTS[: 2 if p.rank is None else 3]:
-            boxes = [_label_box(x, y + trophies, _trophy_label_width(p.end), 20)]
+            boxes = [_label_box(x, y + trophies, _trophy_label_width(p.end_text), 20)]
             if p.rank is not None:
                 boxes.append(_label_box(x, y + rank, _rank_label_width(p.rank), 18))
             bad = sum(bool(taken.crop([_px(v) for v in box]).getbbox()) for box in boxes)
@@ -3377,8 +3383,8 @@ def _label_x(x: float, width: float) -> float:
     return min(max(x, PLOT_L + width / 2), LABEL_R - width / 2)
 
 
-def _trophy_label_width(value: int) -> float:
-    return _inter(12, 700).getlength(f"{value:,}") / SCALE + 6 + 2 + 12 + 4
+def _trophy_label_width(text: str) -> float:
+    return _inter(12, 700).getlength(text) / SCALE + 6 + 2 + 12 + 4
 
 
 def _rank_label_width(rank: int) -> float:
@@ -3386,10 +3392,10 @@ def _rank_label_width(rank: int) -> float:
 
 
 def _trophy_label(
-    canvas: Image.Image, draw: ImageDraw.ImageDraw, box: Box, value: int, images: _IconImages
+    canvas: Image.Image, draw: ImageDraw.ImageDraw, box: Box, text: str, images: _IconImages
 ) -> None:
     """A dark pill beside a point: its trophies in gold and a small cup."""
-    font, text = _inter(12, 700), f"{value:,}"
+    font = _inter(12, 700)
     x, cy = _px(box[0] + 6), _px((box[1] + box[3]) / 2)
     at = tuple(_px(v) for v in box)
     draw.rounded_rectangle(at, radius=_px(10), fill=(*SURFACE, 240), outline=(*GOLD, 110), width=_px(1))
@@ -3496,7 +3502,7 @@ def _day_counts(
 
 def _day_end(draw: ImageDraw.ImageDraw, cx: int, base: int, p: SeasonPoint) -> None:
     """A day's final trophies in gold, then its global rank when it's known: ``5,180 · #2,203``."""
-    parts = [(f"{p.end:,}", _inter(15, 700), GOLD_LIGHT)]
+    parts = [(p.end_text, _inter(15, 700), GOLD_LIGHT)]
     if p.rank is not None:
         parts += [(" · ", _inter(15, 500), DIM), (f"#{p.rank:,}", _inter(15, 600), MUTED)]
     x = cx - sum(font.getlength(text) for text, font, _ in parts) / 2

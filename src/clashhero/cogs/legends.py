@@ -692,7 +692,7 @@ def season_card(
     first = window.start.date()
     count = (window.end.date() - first).days
     by_day = {d.day: d for d in summary.days}
-    ranks_by_day, ends_by_day = day_ranks or {}, day_ends or {}
+    ranks_by_day, counts = day_ranks or {}, _counts(summary.days, day_ends)
     resets = E.weekly_resets(summary, day_ends)
     today = None
     if window.contains(now):
@@ -702,12 +702,10 @@ def season_card(
     points = []
     for i in range(count):
         day = first + timedelta(days=i)
-        sd = by_day.get(day.isoformat())
-        end = sd.end if sd is not None else None
-        if end is None:
-            end = ends_by_day.get(day.isoformat())
+        sd, end = by_day.get(day.isoformat()), counts.get(day.isoformat())
+        estimated = sd is not None and sd.about is not None and end == sd.about
         if day == counted and trophies_now is not None:
-            end = trophies_now
+            end, estimated = trophies_now, False
         stats = sd.stats if sd is not None and sd.stats.tracked else None
         played = stats is not None and bool(stats.attacks or stats.defenses)
         weekly = stats.weekly if stats is not None else _is_weekly(league)
@@ -725,6 +723,7 @@ def season_card(
                 tracked=stats is not None,
                 partial=day.isoformat() in cut_short,
                 reset=day.isoformat() in resets,
+                estimated=estimated,
             )
         )
     ends = [p.end for p in points if p.end is not None]
@@ -969,8 +968,8 @@ async def _recorded_week(
     joined = legend_day_id(first_read) if first_read is not None and first_read > week.start else None
     first, end = _gap(days, trophies - known, joined)
     played = _add_up(days, 0, trophies, first, end)
-    if last is not None and days[-1].day in away:
-        played = [dataclasses.replace(d, end=None) if d.day == last.day else d for d in played]
+    if last is not None and days[-1].day in away:  # they can have fought on after that day's last count
+        played = [dataclasses.replace(d, end=None, about=d.end) if d.day == last.day else d for d in played]
         return RankedWeek(week, played, None, 0)
     return RankedWeek(week, played, trophies, trophies - known)
 
@@ -1143,19 +1142,32 @@ async def _season_summary(db, tag: str, season_id: str) -> repo.SeasonSummary:
     return repo.SeasonSummary(days)
 
 
+def _counts(days: Sequence[repo.SeasonDay], nights: Mapping[str, int] | None = None) -> dict[str, int]:
+    """The trophies each day ended with, from the nightly rankings (``nights``) if it wasn't recorded. Where
+    nobody knows them, as on the day a player left while in a weekly league, it's ClashHero's last count."""
+    ends = {d.day: d.end for d in days if d.end is not None}
+    return {d.day: d.about for d in days if d.about is not None} | dict(nights or {}) | ends
+
+
 async def _player_seasons(db, tag: str) -> list[dict[str, Any]]:
     """``repo.player_seasons``, with whether each final is ``certain``: the game's own, or below Legend
-    League I, which has none, the count at the end of the season's last day. A season that ended there has
-    the trophies of /legends logs: those stored with a week's last day can be from after its reset."""
+    League I, which has none, the count at the end of the season's last day. A season spent there has the
+    trophies of /legends logs: those stored with a Sunday can be from after the weekly reset, with a Monday
+    from before it, and an idle account's are 5000."""
     seasons = await repo.player_seasons(db, tag)
     for s in seasons:
-        window, s["certain"] = season_by_id(s["season_id"]), s["official"]
-        if window.contains(_now()) or (s["final_trophies"] or 0) >= LEGEND_ONE_LOWEST:
+        s["certain"] = s["official"]
+        if s["official"]:
             continue
-        ends = {d.day: d.end for d in (await _season_summary(db, tag, window.id)).days if d.end is not None}
-        s["final_trophies"] = ends[max(ends)] if ends else None
-        s["peak_trophies"] = max(ends.values(), default=None)
-        s["certain"] = legend_day_id(window.end - timedelta(seconds=1)) in ends
+        window = season_by_id(s["season_id"])
+        days = (await _season_summary(db, tag, window.id)).days
+        if (s["final_trophies"] or 0) >= LEGEND_ONE_LOWEST and not all(d.stats.weekly for d in days):
+            continue  # only its days in Legend League I count
+        counts = _counts(days, await ranks.eod_trophies_by_day(db, tag, window.id, _last_day(window)))
+        s["final_trophies"] = counts[max(counts)] if counts else None
+        s["peak_trophies"] = max(counts.values(), default=None)
+        if not window.contains(_now()):
+            s["certain"] = not await _last_count(db, tag, window, s["final_trophies"], days)
     return seasons
 
 
@@ -1751,7 +1763,7 @@ async def _logs_season_view(
     day_ranks, day_ends = await _season_nights(bot, tag, window, summary, player)
     trophies = player.row["trophies"] if today is not None else None
     if trophies is None:
-        known = {**day_ends, **{d.day: d.end for d in summary.days if d.end is not None}}
+        known = _counts(summary.days, day_ends)
         trophies = known[max(known)] if known else None
     league = player.row["league"]
     return E.season_logs_embed(
