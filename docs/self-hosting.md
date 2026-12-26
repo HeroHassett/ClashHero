@@ -207,9 +207,9 @@ two keep taking the keys from each other.
 servers. Discord then gives you 90 days to apply in the Developer Portal, asks why you store data,
 for how long and how it is protected, and wants the application renewed every year. Bots that don't
 apply lose the intent: ClashHero uses it for autoroles (clan role, Town Hall, league and war roles
-from linked accounts), nicknames, roster roles, reminders limited to a role, and the names in
-downloads. Sharding is automatic: the bot opens as many shards as Discord recommends, about one per
-1,000 servers.
+from linked accounts), nicknames, roster roles, reminders limited to a role, and to name only people
+who are in the server in its lists and downloads. Sharding is automatic: the bot opens as many shards
+as Discord recommends, about one per 1,000 servers.
 
 ## Game icons
 

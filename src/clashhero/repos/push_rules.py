@@ -111,6 +111,7 @@ class Entrant:
     decided_at: datetime | None = None
     linked_to: int | None = None  # the Discord user the account is linked to
     link_verified: bool = False  # that user proved it's theirs
+    linked_outside: bool = False  # it's linked to somebody who isn't in the server, so to nobody above
 
 
 @dataclass(frozen=True)

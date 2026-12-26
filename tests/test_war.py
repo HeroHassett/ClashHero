@@ -813,7 +813,10 @@ def interaction_for(db, coc=None):
 
     bot = NS(db=db, coc=coc, get_guild=lambda gid: None)
     reply = Sent()
-    interaction = NS(client=bot, guild_id=1, channel_id=10, user=NS(id=5), response=reply, followup=reply)
+    guild = NS(id=1, chunked=True, get_member=lambda uid: NS(id=uid))  # everybody is in it
+    interaction = NS(
+        client=bot, guild_id=1, guild=guild, channel_id=10, user=NS(id=5), response=reply, followup=reply
+    )
     return War(bot), interaction, reply.sent
 
 

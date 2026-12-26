@@ -5,6 +5,7 @@ import asyncio
 import io
 from types import SimpleNamespace as NS
 
+import aiohttp
 import discord
 import pytest
 
@@ -175,6 +176,8 @@ class Server:
         (Server(cached=[1]), True),
         (Server(others=[1]), True),  # not in the bot's list (yet), but Discord says so
         (Server(cached=[2], others=[3]), False),
+        (Server(error=discord.DiscordServerError), False),  # nothing of a server's reaches who can't be told
+        (Server(error=aiohttp.ClientConnectionError), False),
         (None, False),  # a server the bot isn't in
     ],
 )
@@ -188,11 +191,27 @@ async def test_is_member_asks_discord_when_its_own_list_does_not_know(server, me
         (Server(cached=[1, 2], others=[3], chunked=True), {3}),  # its list is complete: nobody else is asked
         (Server(cached=[1], others=[2]), {3}),
         (Server(cached=[1], error=discord.DiscordServerError), set()),  # who can't be told keeps their ping
+        (Server(cached=[1], error=aiohttp.ClientConnectionError), set()),
         (None, set()),
     ],
 )
 async def test_who_of_the_linked_people_isnt_on_the_server(server, missing):
     assert await outbox.not_on_server(server, [1, 2, 3]) == missing
+
+
+@pytest.mark.parametrize(
+    ("server", "there"),
+    [
+        (Server(cached=[1, 2], others=[3], chunked=True), {1, 2}),  # its list is complete: nobody is asked
+        (Server(cached=[1], others=[2]), {1, 2}),
+        (Server(cached=[1], error=discord.DiscordServerError), {1}),  # who can't be told isn't named
+        (Server(cached=[1], error=aiohttp.ClientConnectionError), {1}),
+        (None, set()),
+    ],
+)
+async def test_who_of_the_linked_people_a_servers_lists_may_name(server, there):
+    found = await outbox.on_server(server, (n for n in (1, 2, 3, 3)))
+    assert {uid: member.id for uid, member in found.items()} == {uid: uid for uid in there}
 
 
 async def test_a_burst_of_dms_to_one_user_all_arrive():

@@ -411,9 +411,9 @@ async def test_somebody_elses_account_cant_be_your_default(db):
         await cog.link_default.callback(cog, interaction, "#2PP")
 
 
-async def verify(db, user_id=1):
+async def verify(db, user_id=1, members=(1, 20, 99)):
     """The answer of the user's /verify for Al (#2PP)."""
-    cog, interaction, sent = make(db, user_id, {"#2PP": api_player()}, guild=Guild(members=[1, 20, 99]))
+    cog, interaction, sent = make(db, user_id, {"#2PP": api_player()}, guild=Guild(members=members))
     await cog.verify.callback(cog, interaction, "#2PP", "token")
     return sent[0]["embed"].description
 
@@ -467,6 +467,12 @@ async def test_the_log_says_whom_a_verified_account_was_taken_from(db, posts):
     await db.link_player("#2PP", 99, verified=True)
     await verify(db)
     assert posts == [["✅ Verified by <@1>", "Moved from <@99>"]]
+
+
+async def test_the_log_doesnt_name_an_owner_who_isnt_in_the_server(db, posts):
+    await db.link_player("#2PP", 99)
+    await verify(db, members=[1, 20])
+    assert posts == [["✅ Verified by <@1>", "Moved from somebody who isn't in this server"]]
 
 
 async def test_the_log_posts_nothing_when_nothing_changed(db, posts):
@@ -626,14 +632,40 @@ async def test_profile_names_a_clan_no_server_has_added(db, snapshot, clan):
     assert embed.description.endswith(f"🏆 **5,000** · {clan}")
 
 
-async def link_list(db):
-    """The one embed of /link list for Clan (#CC)."""
-    cog, interaction, _ = make(db, 1)
+async def link_list(db, guild=None):
+    """The one embed of /link list for Clan (#CC), in a server with only user 1 unless it's given."""
+    cog, interaction, sent = make(db, 1, guild=guild or Guild(members=[1]))
     await db.add_guild_clan(5, "#2CC")
     await cog.link_list.callback(cog, interaction, "#2CC")
-    [answer] = interaction.response.sent
+    assert interaction.response.deferred == {"ephemeral": True}  # Discord may have to say who is there
+    [answer] = sent
     [embed] = answer["embeds"]
+    assert answer["ephemeral"]
     return embed
+
+
+async def test_link_list_only_names_people_of_the_server(db):
+    first, second = await link_accounts(db, 2, clan_tag="#2CC")
+    await db.link_player(second, 99)
+    for guild in (Guild(members=[1]), Guild(members=[1], chunked=False)):
+        text = (await link_list(db, guild)).description
+        assert "<@1>" in text and "99" not in text
+        assert "🔗 **Linked, but not in this server** (1)\n" in text and f"({second})" in text
+    text = (await link_list(db, Guild(members=[1, 99]))).description
+    assert "<@1>" in text and "<@99>" in text and "not in this server" not in text
+
+
+async def test_link_list_names_nobody_in_a_dm(db):
+    """There, anyone can ask about any clan."""
+    first, _ = await link_accounts(db, 2, clan_tag="#2CC")
+    note = "Discord users are only named in a server they're in."
+    for footer in (note, f"✅ verified with /verify · {note}"):
+        cog, interaction, sent = make(db, 1)
+        await cog.link_list.callback(cog, interaction, "#2CC")
+        [embed] = sent[0]["embeds"]
+        assert embed.description.startswith("🔗 **Linked** (2)\n") and "<@" not in embed.description
+        assert embed.footer.text == footer
+        await db.link_player(first, 1, verified=True)
 
 
 async def test_link_list_counts_each_group_once(db):

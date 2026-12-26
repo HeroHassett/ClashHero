@@ -922,10 +922,11 @@ def test_members_csv_is_safe_in_spreadsheets():
             ("Normal", None),
         )
     ]
-    out = list(csv.reader(io.StringIO(repo.members_csv(rows).decode("utf-8-sig"))))
+    out = list(csv.reader(io.StringIO(repo.members_csv(rows, {5: "@me"}).decode("utf-8-sig"))))
     assert [r[1] for r in out[1:]] == ['\'=HYPERLINK("x")', "'-1", "'\tTab", "Normal"]
     assert [r[5] for r in out[1:]] == ["'+Subs", "'@here", "'\rCR", ""]
     assert out[1][2] == "15" and out[1][3:5] == ["", ""]
+    assert out[1][6:8] == ["5", "'@me"]
 
 
 def test_signup_result_fits_an_embed():

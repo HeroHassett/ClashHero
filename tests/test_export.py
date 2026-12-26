@@ -8,6 +8,7 @@ import discord
 import pytest
 from discord.app_commands import Choice
 from test_info import seed_wars
+from test_roster_flows import FakeGuild, FakeMember
 
 from clashhero.cogs import _war_embeds
 from clashhero.cogs._base import picked_line
@@ -19,6 +20,7 @@ from clashhero.cogs.export import (
     export_season,
     export_users,
     export_wars,
+    member_names,
 )
 from clashhero.constants import DEFAULT_EMBED_COLOR
 from clashhero.utils import seasons
@@ -76,9 +78,10 @@ async def test_export_users(db):
     )
     await db.link_player("#A", 42)
     await db.link_player("#Z", 42)  # alt outside the clan still included
-    _, data = await export_users(db, ["#C"], WINDOW, lambda uid: "ann#0")
-    rows = parse(data)
-    assert [r[2] for r in rows[1:]] == ["#A", "#Z"] and rows[1][1] == "ann#0"
+    await db.store_player_row("#B", {"name": "Bob", "clan_tag": "#C"}, "x")
+    await db.link_player("#B", 43)
+    _, data = await export_users(db, ["#C"], WINDOW, {42: "ann#0"})  # 43 isn't in the server
+    assert [r[:3] for r in parse(data)[1:]] == [["42", "ann#0", "#A"], ["42", "ann#0", "#Z"]]
 
 
 def utc(*when):
@@ -110,7 +113,7 @@ class Answer(NamedTuple):
 def export(db, monkeypatch):
     """``/export <kind>`` with a choice of its season (or CWL, or Clan Games), at a time."""
 
-    async def run(kind, choice=None, *, clans=None, now=CHRISTMAS, **bot) -> Answer:
+    async def run(kind, choice=None, *, clans=None, now=CHRISTMAS, outsiders=(), **bot) -> Answer:
         for module in (seasons, _war_embeds):
             monkeypatch.setattr(module, "utcnow", lambda: now)
         sent = []
@@ -123,8 +126,9 @@ def export(db, monkeypatch):
             sent.append((embed, file))
 
         client = NS(db=db, **bot)
+        guild = FakeGuild(without=outsiders)
         interaction = NS(
-            client=client, guild_id=1, guild=None, response=NS(defer=defer), followup=NS(send=send)
+            client=client, guild_id=1, guild=guild, response=NS(defer=defer), followup=NS(send=send)
         )
         when = "games" if kind == "clangames" else "season"
         picked = {when: Choice(name="?", value=choice)} if choice else {}
@@ -275,6 +279,42 @@ async def test_a_clan_without_a_known_name_leaves_its_cell_empty(db, export):
     file = await export("users")
     names = {r["name"]: (r["clan_tag"], r["clan_name"]) for r in file.rows}
     assert names == {"Alice": (ALPHA, "Alpha"), "Bob": (ELSEWHERE, "")}
+
+
+async def test_the_file_of_linked_accounts_only_has_people_of_the_server(db, export):
+    """Any server can add any clan, and links count in every server."""
+    await link(db, ALPHA)
+    for tag, name, user in ((ALICE, "Alice", 7), (BOB, "Bob", 98), ("#P0Y9", "Cat", 99), ("#P0YC", "Di", 99)):
+        await db.store_player_row(tag, {"name": name, "clan_tag": ALPHA}, "x")
+        await db.link_player(tag, user)
+    everybody = await export("users")
+    assert sorted(everybody.column("discord_name")) == ["user7", "user98", "user99", "user99"]
+    assert "Not named" not in everybody.text
+    file = await export("users", outsiders=[99])
+    assert [(r["discord_user_id"], r["name"]) for r in file.rows] == [("7", "Alice"), ("98", "Bob")]
+    head = "✅ **Linked accounts** · **2** rows\n-# Times in UTC"
+    assert file.text == f"{head}\n-# Not named: 1 person who isn't in this server"
+    file = await export("users", outsiders=[98, 99])
+    assert file.text.endswith("\n-# Not named: 2 people who aren't in this server")
+    nobody = await export("users", outsiders=[7, 98, 99])
+    assert (nobody.file, nobody.text) == (
+        None,
+        f"{NOTHING['users']}\n-# Not named: 3 people who aren't in this server",
+    )
+
+
+async def test_a_name_comes_from_discord_while_the_member_list_isnt_complete(monkeypatch):
+    monkeypatch.setattr(FakeGuild, "chunked", False)
+    guild = FakeGuild(without=[8])
+    monkeypatch.setattr(guild, "get_member", {7: FakeMember(7)}.get)
+
+    async def fetch(uid):
+        if uid in guild.without:
+            raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Member")
+        return FakeMember(uid)
+
+    monkeypatch.setattr(guild, "fetch_member", fetch)
+    assert await member_names(guild, [7, 8, 9]) == {7: "user7", 9: "user9"}
 
 
 @pytest.mark.parametrize("now_in, still", [(ALPHA, "yes"), (BETA, "no"), (ELSEWHERE, "no"), (None, "no")])
@@ -510,7 +550,7 @@ NOTHING = {
     "missed": "No finished wars recorded this season (wars started since Dec 28).",
     "capital": "No Raid Weekend recorded since the season started on Dec 28.",
     "clangames": "No Clan Games points recorded for December 2026.",
-    "users": "No member has linked an account yet.",
+    "users": "No clan member is linked to anybody in this server yet.",
 }
 
 

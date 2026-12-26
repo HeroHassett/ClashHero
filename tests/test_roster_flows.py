@@ -1324,10 +1324,7 @@ async def test_the_roster_file_shows_names_in_any_script(db):
     await repo.add_member(
         db, rid, "#A", user_id=7, group_id=None, name="Zoë 名前", town_hall=16, heroes_total=300
     )
-    cog = cog_mod.Rosters(FakeBot(db))
-    it = FakeInteraction(cog.bot)
-    await cog.export.callback(cog, it, str(rid))
-    data = it.response.last("send")["file"].fp.read()
+    data = (await exported(db, rid)).fp.read()
     assert data.startswith(b"\xef\xbb\xbf")
     header, player = data.decode("utf-8-sig").splitlines()
     assert header.startswith("player_tag,name,") and player.startswith("#A,Zoë 名前,16,300,")
@@ -1337,7 +1334,10 @@ async def export_answer(db, rid, **guild) -> dict:
     cog = cog_mod.Rosters(FakeBot(db))
     it = FakeInteraction(cog.bot, guild=FakeGuild(**guild))
     await cog.export.callback(cog, it, str(rid))
-    return it.response.last("send")
+    if not it.followup.sent:
+        return it.response.last("send")
+    assert it.response.last("defer") == {"ephemeral": True}  # Discord may have to say who is there
+    return it.followup.sent[-1][1]
 
 
 async def exported(db, rid, **guild) -> discord.File:
@@ -1382,14 +1382,16 @@ async def test_the_roster_file_names_the_discord_users(db):
         await repo.add_member(
             db, rid, tag, user_id=user, group_id=None, name=tag[1:], town_hall=16, heroes_total=300
         )
-    file = await exported(db, rid, without=[8])  # one of them left the server
-    rows = list(csv.DictReader(io.StringIO(file.fp.read().decode("utf-8-sig"))))
+    assert "Not named" not in (await export_answer(db, rid))["embed"].description
+    answer = await export_answer(db, rid, without=[8])  # one of them isn't in the server (any more)
+    assert answer["embed"].description.endswith("UTC\n-# Not named: 1 person who isn't in this server")
+    rows = list(csv.DictReader(io.StringIO(answer["file"].fp.read().decode("utf-8-sig"))))
     assert list(rows[0]) == [
         "player_tag", "name", "town_hall", "heroes_total", "trophies", "group",
         "discord_user_id", "discord_name", "signed_up_at",
     ]  # fmt: skip
     people = {r["player_tag"]: (r["trophies"], r["discord_user_id"], r["discord_name"]) for r in rows}
-    assert people == {"#A": ("5100", "7", "user7"), "#B": ("4900", "8", ""), "#C": ("4800", "", "")}
+    assert people == {"#A": ("5100", "7", "user7"), "#B": ("4900", "", ""), "#C": ("4800", "", "")}
 
 
 @pytest.mark.parametrize(
@@ -1523,8 +1525,8 @@ async def test_unregistered_ping_follows_signup_rules(db):
     cog = cog_mod.Rosters(bot)
     it = FakeInteraction(bot, channel=FakeChannel(5))
     await cog.ping.callback(cog, it, str(rid), NS(value="unregistered"))
-    view = it.response.last("send")["view"]
-    assert view.users == [4] and "**1** person" in it.response.last("send")["embed"].description
+    _, question = it.followup.sent[-1]
+    assert question["view"].users == [4] and "**1** person" in question["embed"].description
     assert cog_mod.Rosters.ping._params["message"].max_value == 1500  # R10
 
 
@@ -1543,7 +1545,8 @@ async def ask_to_ping(db, channel, **options):
     cog = cog_mod.Rosters(bot)
     it = FakeInteraction(bot, channel=channel)
     await cog.ping.callback(cog, it, str(rid), **options)
-    return it.response.last("send")
+    assert it.response.last("defer") == {"ephemeral": True}  # Discord may have to say who is there
+    return it.followup.sent[-1][1]
 
 
 @pytest.mark.parametrize(
@@ -1589,7 +1592,7 @@ async def test_roster_ping_checks_the_channel_before_it_asks(db):
     cog = cog_mod.Rosters(it.client)
     with pytest.raises(ResolveError, match=r"^I can't post here: I'm missing \*\*Send Messages\*\*\."):
         await cog.ping.callback(cog, it, str(rid))
-    assert it.response.calls == []
+    assert it.response.last("send") is None and it.followup.sent == []
 
 
 async def test_confirm_ping_sends_chunks_and_answers_errors(db, still_manager):
@@ -1897,7 +1900,7 @@ async def test_not_participating_and_pings(db):
     cog = cog_mod.Rosters(bot)
     it = FakeInteraction(bot, channel=FakeChannel(5))
     await cog.ping.callback(cog, it, str(rid), NS(value="everyone"))
-    assert it.response.last("send")["view"].users == [7]
+    assert it.followup.sent[-1][1]["view"].users == [7]
 
 
 async def test_not_participating_keeps_the_role_from_another_roster(db):

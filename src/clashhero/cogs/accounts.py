@@ -7,7 +7,7 @@ autoroles/nicknames update immediately, and posts the "welcome" server log.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -24,7 +24,7 @@ from clashhero.cogs._log_embeds import _profile_line, player_ref, th_icon
 from clashhero.cogs._options import ACCOUNT_OPTION, CLAN_OPTION
 from clashhero.cogs.info import badge_of, clan_heading
 from clashhero.services.emojis import EMOJIS
-from clashhero.services.outbox import is_member, send_server_log
+from clashhero.services.outbox import is_member, on_server, send_server_log
 from clashhero.services.snapshots import PlayerSnap
 from clashhero.utils.checks import has_permission, require
 from clashhero.utils.fmt import (
@@ -121,25 +121,33 @@ def account_block(r, clan_names: Mapping[str, str], *, only: bool = False) -> li
     return [who, SEP.join(x for x in (trophy_stat(r["trophies"], r["league"]), clan) if x)]
 
 
-def link_list_lines(members, links: Mapping[str, Any]) -> list[str]:
-    """Clan members (Town Hall icon, name and tag, ✅ when verified) with their linked user under a
-    "Linked" header; unlinked members last, under their own header. ``links``: tag -> link."""
-    linked, unlinked = [], []
+def link_list_lines(members, links: Mapping[str, Any], here: Collection[int] | None) -> list[str]:
+    """Clan members (Town Hall icon, name and tag, ✅ when verified), each group under its header: those
+    with their linked user, those linked to somebody who isn't in the server and so isn't named, and the
+    unlinked ones. ``links``: tag -> link. ``here``: who of the linked users is in the server; None in a
+    DM, which names nobody."""
+    linked, unnamed, unlinked = [], [], []
     for m in members:
         who = " ".join(
             x for x in (th_icon(_field(m, "town_hall")), name_and_tag(m["name"], m["player_tag"])) if x
         )
         link = links.get(m["player_tag"])
-        if link:  # the arrow stays with the person when a phone wraps the row
-            mark = " ✅" if link["verified"] else ""
-            linked.append(f"{who}{mark} →\u00a0<@{link['discord_user_id']}>")
-        else:
+        if not link:
             unlinked.append(who)
+            continue
+        who += " ✅" if link["verified"] else ""
+        if link["discord_user_id"] in (here or ()):  # the arrow stays with the person on a phone
+            linked.append(f"{who} →\u00a0<@{link['discord_user_id']}>")
+        else:
+            unnamed.append(who)
     lines = []
-    if linked:
-        lines += [header("Linked", "🔗", f"({len(linked)})"), *linked]
-    if unlinked:
-        lines += ([""] if linked else []) + [header("Not linked", "❌", f"({len(unlinked)})"), *unlinked]
+    for title, icon, group in (
+        ("Linked", "🔗", linked),
+        ("Linked" if here is None else "Linked, but not in this server", "🔗", unnamed),
+        ("Not linked", "❌", unlinked),
+    ):
+        if group:
+            lines += [*([""] if lines else []), header(title, icon, f"({len(group)})"), *group]
     return lines
 
 
@@ -243,14 +251,14 @@ def out_of_reach_error(tag: str, owner_id: int, action: str) -> ResolveError:
 
 
 def linked_post(
-    player: Any, user_mention: str, *, previous: int | None = None, verified: bool = False
+    player: Any, user_mention: str, *, previous: str | None = None, verified: bool = False
 ) -> tuple[str, list[str]]:
     """(title, description lines) for the "Account linked" server log: the player as "Name (#TAG)",
-    who linked or ``verified`` it, the ``previous`` owner it was moved from, and their Town Hall and
-    trophies as in the other posts about players."""
+    who linked or ``verified`` it, the ``previous`` owner it was moved from (as the post says it), and
+    their Town Hall and trophies as in the other posts about players."""
     lines = [f"✅ Verified by {user_mention}" if verified else f"🔗 Linked to {user_mention}"]
     if previous:
-        lines.append(f"Moved from <@{previous}>")
+        lines.append(f"Moved from {previous}")
     lines.append(_profile_line(player.town_hall, league_name(player), player.trophies))
     return name_and_tag(player.name, player.tag), lines
 
@@ -319,7 +327,11 @@ class Accounts(BaseCog):
         previous = previous_owner(before, user.id)
         if before and previous is None and (before["verified"] or not verified):
             return
-        title, lines = linked_post(player, user.mention, previous=previous, verified=verified)
+        whom = None
+        if previous is not None:
+            here = await is_member(interaction.guild, previous)
+            whom = f"<@{previous}>" if here else "somebody who isn't in this server"
+        title, lines = linked_post(player, user.mention, previous=whom, verified=verified)
         embed = await make_embed(
             self.bot,
             interaction.guild_id,
@@ -504,14 +516,21 @@ class Accounts(BaseCog):
     @app_commands.autocomplete(clan=clan_autocomplete)
     async def link_list(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         tag = await resolve_clan(interaction, clan)
+        await interaction.response.defer(ephemeral=True)  # Discord may have to say who is in the server
         members = await self.db.clan_member_rows(tag)
         links = await self.db.link_rows(m["player_tag"] for m in members)
+        here = None
+        if interaction.guild is not None:
+            here = await on_server(interaction.guild, (r["discord_user_id"] for r in links.values()))
         clan_row = await self.db.get_clan_row(tag)
-        lines = link_list_lines(members, links)
+        lines = link_list_lines(members, links, here)
         color = await guild_color(self.bot, interaction.guild_id)
         embeds = list_embeds("Linked accounts", lines, color=color, empty="No members known yet.")
-        if any(r["verified"] for r in links.values()):
-            embeds[-1].set_footer(text="✅ verified with /verify")
+        notes = ["✅ verified with /verify"] if any(r["verified"] for r in links.values()) else []
+        if links and here is None:
+            notes.append("Discord users are only named in a server they're in.")
+        if notes:
+            embeds[-1].set_footer(text=SEP.join(notes))
         # The clan with its badge above the list.
         clan_heading(
             embeds[0],

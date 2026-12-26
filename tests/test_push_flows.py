@@ -759,6 +759,41 @@ async def test_the_leaders_get_the_results_once_when_the_final_ranking_is_in(wor
     assert "**Alice** · skipped by <@" in shows(message) and "**$150**" not in shows(message)
 
 
+async def test_the_leaders_results_only_name_people_of_the_server(world):
+    """Links count in every server: a winner's account can be linked to somebody nobody here knows."""
+    await world.db.link_player("#PQ0", 42, verified=True)
+    await world.db.link_player("#PQ2", 43, verified=True)
+    await world.create()
+    world.bot.outsiders = {43}
+    await world.end_season()
+    await world.tick()
+    ((_, sent),) = world.leaders.sent
+    for shown in (text(embeds(sent)[0]), said(await world.run("results"))):
+        assert "#PQ0 · <@42>" in shown and "<@43>" not in shown
+        assert "#PQ2 · linked to somebody who isn't in this server" in shown
+
+
+async def test_discord_is_only_asked_about_the_winners(world, monkeypatch):
+    """The event is read every few minutes, and nobody else's user is shown."""
+    asked = []
+
+    async def fetch(guild, uid):
+        asked.append(uid)
+        raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Member")
+
+    monkeypatch.setattr(FakeGuild, "chunked", False)  # its member list isn't complete
+    monkeypatch.setattr(FakeGuild, "fetch_member", fetch)
+    for user, tag in enumerate(("#PQ0", "#PQ2", "#PQ8"), 42):
+        await world.db.link_player(tag, user)
+    world.bot.outsiders = {42, 43, 44}
+    await world.create(clan_prizes="1st $100", rank_prizes="Top 100 $5")  # Alice wins, nobody else
+    await world.end_season()
+    await world.tick()
+    assert set(asked) == {42}
+    ((_, sent),) = world.leaders.sent
+    assert "#PQ0 · linked to somebody who isn't in this server" in text(embeds(sent)[0])
+
+
 FORGOTTEN = "Not in the event, but on a prize place: **Bob** (would be 2nd, **$50**)."
 # The new season has begun: the game put everyone back to 5,000 trophies.
 NEW_SEASON = {tag: (name, rank, min(cups, 5000)) for tag, (name, rank, cups) in MEMBERS.items()}

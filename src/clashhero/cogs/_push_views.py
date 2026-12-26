@@ -29,6 +29,7 @@ from clashhero.repos.push_rules import (
     SKIP,
     Entrant,
     Facts,
+    Line,
     PushEvent,
     Standings,
     blocked,
@@ -39,7 +40,14 @@ from clashhero.repos.push_rules import (
 )
 from clashhero.repos.push_text import read_days, read_players, read_prizes
 from clashhero.services.collector import api_down
-from clashhero.services.outbox import FAILURES, SHORT_PATIENCE, Undelivered, not_updated, send_to_channel
+from clashhero.services.outbox import (
+    FAILURES,
+    SHORT_PATIENCE,
+    Undelivered,
+    not_updated,
+    on_server,
+    send_to_channel,
+)
 from clashhero.utils.checks import require
 from clashhero.utils.fmt import guild_color, ts
 from clashhero.utils.resolve import ResolveError
@@ -103,10 +111,24 @@ async def read(bot, event: PushEvent, now: datetime, players: Sequence[Entrant] 
     if players is None:
         players = await repo.entrants(bot.db, event.id)
     facts = await repo.load_facts(bot.db, event, players, now)
+    standings = await _only_members(bot.get_guild(event.guild_id), evaluate(event, facts))
     row = await bot.db.get_clan_row(event.clan_tag)
     clan = posts.Clan(event.clan_tag, row["name"] if row else None, row["badge_url"] if row else None)
     color = await guild_color(bot, event.guild_id)
-    return Reading(event, facts, evaluate(event, facts), clan, color)
+    return Reading(event, facts, standings, clan, color)
+
+
+async def _only_members(guild: discord.Guild | None, standings: Standings) -> Standings:
+    """The standings with only those Discord users who are in the server. It's about the winners: nobody
+    else's user is shown, and Discord isn't asked about them every few minutes."""
+    here = await on_server(guild, [x.entrant.linked_to for x in standings.winners if x.entrant.linked_to])
+
+    def shown(x: Line) -> Line:
+        if x.entrant.linked_to is None or x.entrant.linked_to in here:
+            return x
+        return replace(x, entrant=replace(x.entrant, linked_to=None, linked_outside=x.wins))
+
+    return replace(standings, lines=tuple(map(shown, standings.lines)))
 
 
 async def clan_members(db, clan_tag: str) -> dict[str, str]:

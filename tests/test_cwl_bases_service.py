@@ -10,9 +10,10 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 
+import aiohttp
 import discord
 import pytest
-from test_roster_flows import FakeBot, FakeChannel
+from test_roster_flows import FakeBot, FakeChannel, FakeGuild
 
 from clashhero import events as ev
 from clashhero.cogs import _base_views as views
@@ -875,6 +876,105 @@ async def test_a_verified_player_outside_the_server_gets_their_base(db, monkeypa
     assert report.outsiders == []
 
 
+@pytest.mark.parametrize(
+    ("delivery", "closed", "dms", "reached"),
+    [("channel", (), 0, False), ("both", (), 1, True), ("dm", {102}, 1, False)],
+)
+async def test_the_channel_doesnt_name_a_verified_player_outside_the_server(
+    db, monkeypatch, delivery, closed, dms, reached
+):
+    """A mention would reach nobody there and only show who they are: they can get a direct message."""
+    w = await world(db, monkeypatch, delivery=delivery, outsiders={102}, closed=closed)
+    await db.link_player("#P2", 102, verified=True)
+    await add_bases(db, "Ring")
+    rid = await rounds.prepare_round(w.bot, event(1, LINEUP[1:]))
+    await rounds.send_round(w.bot, rid, by=7)
+    ((content, card),) = [(content, kw) for content, kw in w.channel.sent if content]
+    assert content == (
+        "**Bravo**, here's your base for CWL round 1 (the linked Discord user isn't in this server)."
+    )
+    assert "Base set ✅" not in card["embed"].description  # they don't see this button
+    assert all("then press **Base set ✅**" in c.embed.description for c in w.dms.calls)
+    summary = lines_of(w.channel.sent[-1])
+    assert any(line.startswith("⚠️ Linked to someone who isn't in this server") for line in summary) != reached
+    posts = len(w.channel.sent)
+    await rounds.tick(w.bot, LOCKS - timedelta(hours=4))
+    assert [c.user_id for c in w.dms.calls] == [102] * 2 * dms  # their base, then the reminder
+    assert len(w.channel.sent) == posts + (delivery != "dm")  # none that would ping nobody instead of a DM
+    assert not any("102" in f"{content} {kw['embed'].description}" for content, kw in w.channel.sent)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        discord.DiscordServerError(NS(status=503, reason="Service Unavailable"), "x"),
+        aiohttp.ClientConnectionError("dropped"),
+    ],
+    ids=["refused", "dropped"],
+)
+async def test_a_verified_player_gets_their_base_while_discord_cant_say_who_is_there(db, monkeypatch, error):
+    """The bot's own list of the members isn't complete, and lacks them."""
+
+    async def fetch(guild, uid):
+        raise error
+
+    monkeypatch.setattr(FakeGuild, "chunked", False)
+    monkeypatch.setattr(FakeGuild, "fetch_member", fetch)
+    w = await world(db, monkeypatch, delivery="both", outsiders={102})
+    await db.link_player("#P2", 102, verified=True)
+    await add_bases(db, "Ring")
+    rid = await rounds.prepare_round(w.bot, event(1, LINEUP[1:]))
+    await rounds.send_round(w.bot, rid, by=None)
+    assert [c.user_id for c in w.dms.calls] == [102]
+    assert [content for content, _ in w.channel.sent if content] == [
+        "<@102> here's your base for CWL round 1."
+    ]
+
+
+async def test_a_message_held_up_for_somebody_outside_the_server_is_sent_later(db, monkeypatch):
+    """The channel gets their base with it: a post there alone would reach nobody. Alpha is in the server
+    and gets a mention there at once."""
+
+    async def trouble(*args, **kw):
+        raise Undelivered()
+
+    w = await world(db, monkeypatch, delivery="both", outsiders={102})
+    await db.link_player("#P1", 101)
+    await db.link_player("#P2", 102, verified=True)
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event())
+    monkeypatch.setattr(rounds, "send_dm", trouble)
+    report = await rounds.send_round(w.bot, rid, by=None)
+    assert (report.sent, report.held_up) == (1, ["Bravo"])
+    monkeypatch.setattr(rounds, "send_dm", w.dms)
+    await rounds.tick(w.bot, NOW)
+    assert [c.user_id for c in w.dms.calls] == [102]
+    assert [content.split()[0] for content, _ in w.channel.sent if content] == ["<@101>", "**Bravo**,"]
+    assert {t: r["delivered_via"] for t, r in (await rows_by_tag(db, rid)).items()} == {
+        "#P1": "channel",
+        "#P2": "both",
+    }
+
+
+ONLY_POSTED = "**Bravo** now has **Moat**. I can't message them, so I posted it in the clan's channel."
+
+
+@pytest.mark.parametrize(
+    ("user", "answer"), [(None, ONLY_POSTED), (102, ONLY_POSTED), (103, "Sent **Moat** to **Bravo** in ")]
+)
+async def test_a_leader_reads_whether_the_channel_could_mention_the_player(db, monkeypatch, user, answer):
+    """103 is in the server. This clan's bases go to the channel only."""
+    w = await world(db, monkeypatch, delivery="channel", outsiders={102})
+    if user:
+        await db.link_player("#P2", user, verified=True)
+    _, moat = await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(1, LINEUP[1:]))
+    await rounds.send_round(w.bot, rid, by=7)
+    bravo = (await rows_by_tag(db, rid))["#P2"]
+    change = await rounds.change_base(w.bot, rid, bravo["id"], moat)
+    assert views.change_embed(change).description.startswith(f"✅ {answer}")
+
+
 async def test_a_changed_base_isnt_sent_outside_the_server(db, monkeypatch):
     w = await world(db, monkeypatch, outsiders={102})
     await db.link_player("#P2", 102)
@@ -1713,6 +1813,20 @@ async def test_the_channel_gets_one_reminder_for_everybody(db, monkeypatch, deli
     assert post.get("file") is None and post.get("view") is None
     reminded = {t for t, r in (await rows_by_tag(db, w.rid)).items() if r["reminded_at"]}
     assert reminded == {"#P1", "#P2", "#P3"}
+
+
+async def test_a_dropped_connection_doesnt_cost_the_others_their_reminder(db, monkeypatch):
+    """Discord is asked about Alpha, who has left and never proved that the account is theirs."""
+
+    async def fetch(guild, uid):
+        raise aiohttp.ClientConnectionError("dropped")
+
+    w, posts = await in_the_channel(db, monkeypatch, "channel")
+    w.bot.outsiders.add(101)
+    monkeypatch.setattr(FakeGuild, "fetch_member", fetch)
+    await rounds.tick(w.bot, LOCKS - timedelta(hours=4))
+    ((content, _),) = w.channel.sent[posts:]
+    assert content == "<@102> here's a reminder to set your base for CWL round 1."
 
 
 async def test_a_reminder_that_pings_nobody(db, monkeypatch):

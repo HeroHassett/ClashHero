@@ -324,16 +324,39 @@ async def send_to_channel(
 async def is_member(guild: discord.Guild | None, user_id: int) -> bool:
     """Whether the user is in the server now: its member list first, then Discord itself. Links
     count in every server, and anyone can make a server and add any clan to it, so check this
-    before a server's leaders or its plans reach the person an account is linked to."""
+    before a server's leaders or its plans reach the person an account is linked to. Somebody Discord
+    can't tell about counts as not being there."""
     if guild is None:
         return False
     if guild.get_member(user_id) is not None:
         return True
     try:
         await guild.fetch_member(user_id)
-    except discord.HTTPException:
+    except FAILURES:
         return False
     return True
+
+
+async def on_server(guild: discord.Guild | None, user_ids: Iterable[int]) -> dict[int, discord.Member]:
+    """Those of these people who are in the server, by their ID. Its lists, downloads and results name
+    nobody else: links count in every server, and anyone can add any clan to a server of theirs. Discord
+    is asked only while the server's member list isn't complete, and whoever it can't tell about counts
+    as not being there."""
+    if guild is None:
+        return {}
+    wanted = set(user_ids)
+    here = {u: member for u in wanted if (member := guild.get_member(u)) is not None}
+    if guild.chunked:
+        return here
+
+    async def ask(user_id: int) -> None:
+        try:
+            here[user_id] = await guild.fetch_member(user_id)
+        except FAILURES:
+            pass
+
+    await asyncio.gather(*map(ask, wanted - here.keys()))
+    return here
 
 
 async def not_on_server(guild: discord.Guild | None, user_ids: Iterable[int]) -> set[int]:
@@ -351,7 +374,7 @@ async def not_on_server(guild: discord.Guild | None, user_ids: Iterable[int]) ->
             await guild.fetch_member(user_id)
         except discord.NotFound:
             missing.add(user_id)
-        except discord.HTTPException:
+        except FAILURES:
             pass
 
     await asyncio.gather(*map(ask, unknown))

@@ -69,6 +69,7 @@ from clashhero.services.outbox import (
     NOT_SENT,
     Undelivered,
     is_member,
+    not_on_server,
     not_updated,
     send_dm,
     send_to_channel,
@@ -645,14 +646,16 @@ def _channel_text(
 async def _recipient(bot, rnd: Mapping[str, Any], player_tag: str) -> tuple[int | None, bool]:
     """(who gets a player's messages, None for nobody; whether the account is linked to an outsider).
     Anyone, an opponent too, can link an account nobody has linked yet: only a member of this
-    server, or someone who proved the account is theirs, gets to see its base."""
+    server, or someone who proved the account is theirs, gets to see its base. An outsider who did
+    gets direct messages only: the channel doesn't name them, and a mention there wouldn't reach them."""
     link = await bot.db.get_link(player_tag)
     if link is None:
         return None, False
-    user_id = link["discord_user_id"]
-    if link["verified"] or await is_member(bot.get_guild(rnd["guild_id"]), user_id):
-        return user_id, False
-    return None, True
+    user_id, guild = link["discord_user_id"], bot.get_guild(rnd["guild_id"])
+    if link["verified"]:
+        return user_id, bool(await not_on_server(guild, [user_id]))
+    here = await is_member(guild, user_id)
+    return user_id if here else None, not here
 
 
 async def _deliver(
@@ -687,8 +690,7 @@ async def _deliver(
     text = reminder_text() if reminder else why or reason_text(a, settings)
     now = now or _now()
 
-    def message() -> tuple[discord.Embed, discord.ui.View, discord.File | None]:
-        linked = user_id is not None
+    def message(linked: bool) -> tuple[discord.Embed, discord.ui.View, discord.File | None]:
         return assignment_message(
             base, a, rnd, reason_text=text, now=now, color=color, image=image, linked=linked
         )
@@ -701,17 +703,21 @@ async def _deliver(
     }
     dm = dm_failed = held_up = False
     if user_id is not None and settings.delivery in ("dm", "both"):
-        embed, view, file = message()
+        embed, view, file = message(True)
         try:
             dm = await send_dm(bot, user_id, embed=embed, view=view, file=file, **post)
             dm_failed = not dm
         except Undelivered:
             held_up = True
     posted = False
-    if settings.channel_id and (settings.delivery in ("channel", "both") or not (dm or held_up)):
-        embed, view, file = message()
+    pinged = None if outsider else user_id
+    # An outsider doesn't see the channel: with "both" it gets their base along with their message.
+    in_channel = settings.delivery in ("channel", "both") and not (outsider and held_up)
+    to_channel = settings.channel_id and (in_channel or not (dm or held_up))
+    if to_channel and (pinged or not reminder):
+        embed, view, file = message(pinged is not None)
         content = _channel_text(
-            name, user_id, rnd["round_no"], dm_failed=dm_failed, outsider=outsider, reminder=reminder
+            name, pinged, rnd["round_no"], dm_failed=dm_failed, outsider=outsider, reminder=reminder
         )
         try:
             msg = await send_to_channel(
@@ -720,9 +726,9 @@ async def _deliver(
             posted = msg is not None
         except Undelivered:
             held_up = True
-    if posted and user_id is None:
+    if posted and pinged is None and not dm:
         (report.outsiders if outsider else report.unlinked).append(name)
-    if posted and dm_failed:
+    elif posted and dm_failed:
         report.dm_failed.append(name)
     if not (dm or posted):
         (report.held_up if held_up else report.undelivered).append(name)
@@ -1334,7 +1340,8 @@ async def change_base(bot, round_id: int, assignment_id: int, base_id: int) -> B
             why = _changed_text(a, old)
             went = await _send_drafts(bot, rnd, [row], settings, color, report, why=why)
             if report.sent:
-                change = BaseChange(player, base["name"], "sent", went[a["id"]])
+                via = LISTED if report.cards else went[a["id"]]  # posted, but it could mention nobody
+                change = BaseChange(player, base["name"], "sent", via)
             else:
                 change = BaseChange(player, base["name"], LATER if report.held_up else "undelivered")
     await refresh_panel(bot, round_id)
@@ -1678,9 +1685,10 @@ async def _remind(bot, assignment_id: int, now: datetime) -> bool:
 
 
 async def _pings(bot, rnd: Mapping[str, Any], players: Iterable[Listed]) -> str:
-    """Mentions of whoever among these players can be messaged, each person once."""
-    users = [(await _recipient(bot, rnd, p.a["player_tag"]))[0] for p in players]
-    return " ".join(f"<@{user_id}>" for user_id in dict.fromkeys(users) if user_id is not None)
+    """Mentions of whoever among these players is in the server, each person once."""
+    found = [await _recipient(bot, rnd, p.a["player_tag"]) for p in players]
+    users = dict.fromkeys(user_id for user_id, outsider in found if not outsider)
+    return " ".join(f"<@{user_id}>" for user_id in users if user_id is not None)
 
 
 async def _reminded_by_dm(

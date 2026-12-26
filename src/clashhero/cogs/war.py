@@ -31,6 +31,7 @@ from clashhero.cogs._log_embeds import war_label
 from clashhero.cogs._options import CLAN_OPTION, CLANS_OPTION, PLAYERS_OPTION, USERS_OPTION
 from clashhero.cogs._stats_views import STATS_ITEMS, Shown, stats_view
 from clashhero.cogs._war_embeds import (
+    AN_OUTSIDER,
     DEFAULT_TYPE_HELP,
     DESCRIPTION_LIMIT,
     PER_PAGE,
@@ -77,7 +78,7 @@ from clashhero.constants import MAX_TOWN_HALL
 from clashhero.repos import stats as stats_repo
 from clashhero.repos import war as war_repo
 from clashhero.services.collector import api_down
-from clashhero.services.outbox import not_on_server
+from clashhero.services.outbox import not_on_server, on_server
 from clashhero.utils.checks import has_permission, require
 from clashhero.utils.fmt import (
     MISSING,
@@ -787,17 +788,21 @@ class War(BaseCog):
         if war_repo.claim_over(claim, attacked, war_repo.attacks_per(w)):
             return claim
         if not await has_permission(interaction, "bot"):
-            raise ResolveError(f"Base {position} is already claimed {await self._claimed_by(claim)}")
+            whose = await self._claimed_by(interaction.guild, claim)
+            raise ResolveError(f"Base {position} is already claimed {whose}")
         return claim
 
-    async def _claimed_by(self, claim: dict) -> str:
-        """Whose claim it is and who can clear it. A player nobody has linked can't do that themselves:
-        whoever claimed the base for them can (nobody, once they deleted their data)."""
-        if claim["user_id"]:
-            return f"by <@{claim['user_id']}>. They or a manager can clear it."
-        tag, maker = claim["player_tag"], claim["assigned_by"]
-        name = escape((await war_repo.player_names(self.db, [tag])).get(tag), tag or "somebody")
-        return f"for **{name}**. {f'<@{maker}> or a' if maker else 'A'} manager can clear it."
+    async def _claimed_by(self, guild: discord.Guild | None, claim: dict) -> str:
+        """Whose claim it is and who can clear it. A player nobody in the server has linked can't do that
+        themselves: whoever claimed the base for them can (nobody, once they left or deleted their data)."""
+        user, maker, tag = claim["user_id"], claim["assigned_by"], claim["player_tag"]
+        here = await on_server(guild, [u for u in (user, maker) if u])
+        if user in here:
+            return f"by <@{user}>. They or a manager can clear it."
+        whose = f"by {AN_OUTSIDER}"
+        if tag:
+            whose = f"for **{escape((await war_repo.player_names(self.db, [tag])).get(tag), tag)}**"
+        return f"{whose}. {f'<@{maker}> or a' if maker in here else 'A'} manager can clear it."
 
     async def _attacker(
         self, interaction: discord.Interaction, w: dict, position: int, player: str
@@ -882,7 +887,7 @@ class War(BaseCog):
             replaces=claim,
         ):  # somebody was quicker: whose is it now?
             claim = await self._check_claim(interaction, w, position)
-        await interaction.response.send_message(embed=await self._callers_embed(interaction, w))
+        await self._show_callers(interaction, w)
 
     @caller.command(name="clear", description="Remove a claim (or all claims) in the current war")
     @app_commands.describe(
@@ -912,18 +917,23 @@ class War(BaseCog):
             ):
                 raise ResolveError("Only the person who claimed that base (or a manager) can clear it.")
         n = await war_repo.clear_caller(self.db, interaction.guild_id, w["id"], position)
-        msg = f"Cleared {plural(n, 'claim')}."
-        await interaction.response.send_message(msg, embed=await self._callers_embed(interaction, w))
+        await self._show_callers(interaction, w, f"Cleared {plural(n, 'claim')}.")
 
     @caller.command(name="list", description="Show claimed bases in the current war")
     @app_commands.autocomplete(clan=clan_autocomplete)
     @app_commands.describe(clan=CLAN_OPTION)
     async def caller_list(self, interaction: discord.Interaction, clan: str | None = None) -> None:
         w = await self._caller_war(interaction, clan, claims=True)
-        await interaction.response.send_message(embed=await self._callers_embed(interaction, w))
+        await self._show_callers(interaction, w)
+
+    async def _show_callers(self, interaction: discord.Interaction, w: dict, text: str | None = None) -> None:
+        await interaction.response.defer()  # Discord may have to say who is in the server
+        await interaction.followup.send(text, embed=await self._callers_embed(interaction, w))
 
     async def _callers_embed(self, interaction: discord.Interaction, w: dict) -> discord.Embed:
         callers = await war_repo.get_callers(self.db, interaction.guild_id, w["id"])
+        here = await on_server(interaction.guild, [c["user_id"] for c in callers if c["user_id"]])
+        callers = [c if c["user_id"] in here else {**c, "user_id": None} for c in callers]
         enemies = {m["map_position"]: m for m in await war_repo.war_members(self.db, w["id"], opponent=True)}
         attacks = await war_repo.war_attacks(self.db, w["id"])
         best: dict[str, int] = {}

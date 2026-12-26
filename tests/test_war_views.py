@@ -911,7 +911,7 @@ def test_calls_embed():
     assert e.description.split("\n") == [
         "**1.** TH16 Xeno ★★☆ → **Alice** <@5> · _ring\\_base_",
         "**2.** Yan → <@6>",
-        "**9.** — →",
+        "**9.** — → somebody who isn't in this server",
     ]
     assert e.footer.text == "3 of 15 bases claimed"
     empty = calls_embed(discord.Embed(), {**war, "war_type": "random"}, [], {}, {}, {})

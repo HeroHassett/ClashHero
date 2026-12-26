@@ -3,8 +3,10 @@
 import re
 from types import SimpleNamespace as NS
 
+import discord
 import pytest
-from test_war import add_attack, add_member, add_war, interaction_for
+from test_roster_flows import FakeGuild
+from test_war import Sent, add_attack, add_member, add_war, interaction_for
 
 from clashhero.cogs import war as war_cog
 from clashhero.cogs.war import War
@@ -17,6 +19,7 @@ ALICE, BOB, CAROL = "#8PQ", "#8PR", "#8PU"  # the Hawks' lineup, from the top
 DAVE = "#8PV"  # not in it
 XENO, YAN, ZED = "#9PQ", "#9PR", "#9PU"
 ROBIN, SAM, LEADER = 5, 6, 7  # Discord users
+STRANGER = 8  # one who isn't in the server
 
 
 async def add_clan(db, tag, name):
@@ -57,7 +60,7 @@ async def attacked(db, war, *attacks):
 async def use(command, db, user_id, *args, **options):
     """What /caller ``command`` answers somebody: the message with its embed."""
     cog, interaction, sent = interaction_for(db)
-    interaction.user = NS(id=user_id)
+    interaction.user, interaction.guild = NS(id=user_id), FakeGuild(without=[STRANGER])
     await getattr(War, f"caller_{command}").callback(cog, interaction, *args, **options)
     return sent[0]
 
@@ -239,6 +242,59 @@ async def test_a_claim_for_a_linked_player_names_their_user(db, war_on):
     assert e.description == "**1.** TH17 Xeno → **Carol** <@5>"
     with refused("Base 1 is already claimed by <@5>. They or a manager can clear it."):
         await assign(db, SAM)
+
+
+async def test_a_claim_doesnt_name_a_user_who_isnt_in_the_server(db, war_on):
+    """Links count in every server, so a player's can be to somebody nobody here knows. It's still
+    their claim: deleting their data deletes it."""
+    await db.link_player(CAROL, STRANGER)
+    for player in (CAROL, f"<@{STRANGER}>"):
+        e = await assign(db, LEADER, player=player)
+        assert e.description == "**1.** TH17 Xeno → **Carol**"
+    with refused("Base 1 is already claimed for **Carol**. <@7> or a manager can clear it."):
+        await assign(db, SAM)
+    await privacy.purge_user(db, STRANGER)
+    assert await claims(db, war_on) == {}
+
+
+async def test_the_claims_of_somebody_who_left_the_server(db, war_on):
+    for position, player in ((1, CAROL), (2, None)):  # the second one as themselves
+        await wr.set_caller(
+            db, 1, war_on, position, player_tag=player, user_id=STRANGER, note=None, assigned_by=STRANGER
+        )
+    e = (await use("list", db, SAM))["embed"]
+    assert e.description.split("\n") == [
+        "**1.** TH17 Xeno → **Carol**",
+        "**2.** TH16 Yan → somebody who isn't in this server",
+    ]
+    with refused("Base 1 is already claimed for **Carol**. A manager can clear it."):
+        await assign(db, SAM)
+    with refused("Base 2 is already claimed by somebody who isn't in this server. A manager can clear it."):
+        await assign(db, SAM, 2)
+
+
+@pytest.mark.parametrize(("command", "args"), [("assign", (2,)), ("clear", (1,)), ("list", ())])
+async def test_an_answer_begins_before_discord_is_asked_who_is_here(db, war_on, monkeypatch, command, args):
+    """It waits three seconds for one, and asking about everybody with a claim can take longer."""
+    for position in (1, 3):
+        await wr.set_caller(
+            db, 1, war_on, position, player_tag=CAROL, user_id=STRANGER, note=None, assigned_by=SAM
+        )
+    steps = []
+
+    async def defer(self, **options):
+        steps.append(("defer", options))
+
+    async def fetch(guild, uid):
+        steps.append(("asked about", uid))
+        raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Member")
+
+    monkeypatch.setattr(Sent, "defer", defer)
+    monkeypatch.setattr(FakeGuild, "chunked", False)  # its member list isn't complete
+    monkeypatch.setattr(FakeGuild, "fetch_member", fetch)
+    answer = await use(command, db, SAM, *args)
+    assert steps == [("defer", {}), ("asked about", STRANGER)]  # in public, as the list always was
+    assert "→ **Carol**" in answer["embed"].description
 
 
 async def test_who_made_a_claim_and_deleted_their_data_isnt_named(db, war_on):

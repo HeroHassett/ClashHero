@@ -1171,6 +1171,12 @@ def test_who_to_pay_says_when_nobody_proved_the_account_is_theirs():
         assert "#A · <@42> (link not verified)" in text_of(shown)
 
 
+def test_who_to_pay_doesnt_name_somebody_outside_the_server():
+    ev, fx, done = final(player("#A", "Alice", 219, 5414, linked_outside=True))
+    for shown in (leaders(ev, fx, done), results(ev, fx, done)):
+        assert "#A · linked to somebody who isn't in this server\n" in f"{text_of(shown)}\n"
+
+
 def test_results_leave_out_what_there_is_nothing_to_say_about():
     ev, fx, done = final(ALICE)
     text = text_of(results(ev, fx, done))

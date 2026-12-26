@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import io
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -39,6 +39,7 @@ from clashhero.constants import ROLE_NAMES
 from clashhero.db.database import Database
 from clashhero.repos import stats
 from clashhero.repos.war import cwl_seasons, end_unseen
+from clashhero.services.outbox import on_server
 from clashhero.utils.checks import manager
 from clashhero.utils.csv_file import csv_name, csv_time, to_csv
 from clashhero.utils.fmt import guild_color, maintenance_notice
@@ -245,17 +246,22 @@ async def export_clangames(db: Database, tags: Sequence[str], window: Window) ->
     return f"clan-games-{window.id}.csv", await csv_table(db, cols, rows, who="player_tag")
 
 
-def user_namer(guild: discord.Guild | None) -> Callable[[int], str]:
-    def name(uid: int) -> str:
-        m = guild.get_member(uid) if guild else None
-        return str(m) if m else ""
-
-    return name
+async def member_names(guild: discord.Guild | None, user_ids: Iterable[int]) -> dict[int, str]:
+    """Discord user ID -> name, of those among these people who are in the server: its files name nobody
+    else."""
+    return {uid: str(member) for uid, member in (await on_server(guild, user_ids)).items()}
 
 
-async def export_users(db: Database, tags: Sequence[str], window: Window, namer=None) -> Export:
-    namer = namer or (lambda uid: "")
-    rows = await stats.guild_user_links(db, tags)
+def not_named_line(n: int) -> str:
+    """The small print of a file about Discord users: how many it leaves out."""
+    return f"-# Not named: {n} {'person who isn' if n == 1 else 'people who aren'}'t in this server"
+
+
+async def export_users(
+    db: Database, tags: Sequence[str], window: Window, names: Mapping[int, str] | None = None
+) -> Export:
+    """``names``: Discord user ID -> name, of the people in the server. Nobody else gets a row."""
+    names = names or {}
     cols = [
         "discord_user_id",
         "discord_name",
@@ -267,7 +273,11 @@ async def export_users(db: Database, tags: Sequence[str], window: Window, namer=
         "verified",
         "linked_at",
     ]
-    rows = [{**r, "discord_name": namer(r["discord_user_id"])} for r in map(dict, rows)]
+    rows = [
+        {**r, "discord_name": names[r["discord_user_id"]]}
+        for r in map(dict, await stats.guild_user_links(db, tags))
+        if r["discord_user_id"] in names
+    ]
     return "users.csv", await csv_table(db, cols, rows)
 
 
@@ -303,7 +313,7 @@ NOTHING = {  # instead of a file without a row; for missed attacks see nobody_mi
     "cwl": "No CWL attacks recorded for {month}.",
     "capital": "No Raid Weekend recorded {reach}.",
     "clangames": "No Clan Games points recorded for {month}.",
-    "users": "No member has linked an account yet.",
+    "users": "No clan member is linked to anybody in this server yet.",
 }
 
 
@@ -367,12 +377,15 @@ class Exports(BaseCog, name="Export"):
         await interaction.response.defer(ephemeral=True)
         choice = season.value if season else None
         window = games_window(choice) if kind == "clangames" else season_window(season)
-        month = window.id
+        month, not_named = window.id, 0
         if kind == "cwl":
             month = await cwl_month(self.db, tags, choice)
             filename, data = await export_cwl(self.db, tags, window, month)
         elif kind == "users":
-            filename, data = await export_users(self.db, tags, window, user_namer(interaction.guild))
+            people = {r["discord_user_id"] for r in await stats.guild_user_links(self.db, tags)}
+            here = await member_names(interaction.guild, people)
+            not_named = len(people) - len(here)
+            filename, data = await export_users(self.db, tags, window, here)
         else:
             filename, data = await EXPORTERS[kind](self.db, tags, window)
         rows = row_count(data)
@@ -390,6 +403,8 @@ class Exports(BaseCog, name="Export"):
                 _, before = await EXPORTERS[kind](self.db, tags, previous_game_season())
                 if row_count(before):
                     lines.append(f"Pick **{SEASON_CHOICES[1].name}** under `season` for the one before.")
+        if not_named:
+            lines.append(not_named_line(not_named))
         linked = {r["clan_tag"]: r for r in await self.db.get_guild_clan_rows(interaction.guild_id)}
         names = clan_names(linked.values())
         lines.append(await since_note(self.db, kind, tags, names, window, rows))
