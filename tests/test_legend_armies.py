@@ -333,8 +333,14 @@ async def test_no_armies_in_a_week(week, spy, texts, monkeypatch, days_ago, when
     assert field.value == f"None recorded {when}."
 
 
-async def test_every_army_of_a_busy_week_can_be_reached(db, spy, texts, monkeypatch):  # noqa: F811
-    """The picture has room for twelve. With an earlier day given, the list ends there."""
+def test_the_command_says_how_to_see_older_armies():
+    """The picture has room for the latest twelve of a week."""
+    params = {p.name: p for p in cog.Legends.legends_armies.parameters}
+    assert str(params["day_offset"].description).endswith("an earlier day shows older armies")
+
+
+async def test_an_earlier_day_shows_a_weeks_older_armies(db, spy, texts, monkeypatch):  # noqa: F811
+    """The list ends with that day, and has the latest twelve until then."""
     monkeypatch.setattr(cog, "_now", lambda: NOW)
     await add_day(db, MON, 0, 90, attacks=[*range(1, 10)])
     await add_day(db, TUE, 90, 201, attacks=[*range(10, 17)])
