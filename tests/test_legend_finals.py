@@ -154,7 +154,8 @@ async def test_a_weekly_seasons_final_is_the_one_of_its_page(db, pages, stored, 
     assert ("~" * card.trophies_estimated + str(card.trophies), card.peak) == (final, peak)
     assert [p.estimated for p in card.days if p.end is not None][-1] == card.trophies_estimated
     assert says_not_official(embed) == card.trophies_estimated == final.startswith("~")
-    assert f"**{final}** trophies" in embed.description.split("\n")[0]
+    first, *_, last = embed.description.split("\n")
+    assert f"**{final}** trophies" in first and last.replace("`", "").split()[4] == final
 
 
 async def test_a_season_that_went_on_in_legend_one(db, pages):

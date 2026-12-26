@@ -91,8 +91,9 @@ async def test_the_week_they_left_in_once_the_log_has_none_of_it(back, week_card
 
 
 async def test_the_day_they_left_on_the_season_page(back):
+    """Its last count, as on the card below: she can have fought on."""
     rows = season_rows(await logs(back, her_log()))
-    assert [rows[f"12/{d}"][3] for d in (14, 15, 16, 17, 22, 24)] == ["80", "80", "160", "—", "0", "240"]
+    assert [rows[f"12/{d}"][3] for d in (14, 15, 16, 17, 22, 24)] == ["80", "80", "160", "~200", "0", "240"]
 
 
 async def test_a_week_they_left_in_and_never_came_back(db, week_card):  # noqa: F811

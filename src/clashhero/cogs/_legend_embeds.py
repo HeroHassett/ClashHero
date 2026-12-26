@@ -1132,13 +1132,13 @@ def season_table(
     """``DATE ATK DEF +/- FINAL RANK`` rows, each value in its own inline-code box so the table
     reads in rows and columns: one per tracked day, the attack and defense totals with their
     battle count as superscript digits (``+268⁸``, ``-0⁰``; below Legend League I ``+0⁰``, as
-    defenses gain there), the net (``0`` when none), the
-    trophies at the end of the day and its end-of-day global rank (``ranks`` by legend day;
-    ``today``'s row, ``rank_now``). A day only in ``ends`` (the trophies in the nightly rankings)
-    has no battles: nobody knows them. A column's boxes are padded to one width and the values
-    right-aligned; a day the weekly reset set to 5000 (:func:`weekly_resets`) has ↺ just before
-    its FINAL value and one recorded only in part (``cut_short``) has *, in the padding, so the
-    column stays as wide."""
+    defenses gain there), the net (``0`` when none), the trophies at the end of the day (``~484``
+    when that's only ClashHero's last count) and its end-of-day global rank (``ranks`` by legend
+    day; ``today``'s row, ``rank_now``). A day only in ``ends`` (the trophies in the nightly
+    rankings) has no battles: nobody knows them. A column's boxes are padded to one width and the
+    values right-aligned; a day the weekly reset set to 5000 (:func:`weekly_resets`) has ↺ just
+    before its FINAL value and one recorded only in part (``cut_short``) has *, in the padding, so
+    the column stays as wide."""
     ranks, ends = ranks or {}, ends or {}
     resets = weekly_resets(summary, ends)
     tracked = {d.day: d for d in summary.days}
@@ -1146,16 +1146,20 @@ def season_table(
     rows = [["DATE", "ATK", "DEF", "+/-", "FINAL", "RANK"]]
     for day in days:
         rank = rank_now if day == today and rank_now is not None else ranks.get(day)
-        battles, end = [MISSING] * 3, ends.get(day)
+        battles, end = [MISSING] * 3, _cell(ends.get(day))
         if d := tracked.get(day):
-            s, end = d.stats, d.end if d.end is not None else end
+            s = d.stats
+            if d.end is not None:
+                end = str(d.end)
+            elif day not in ends and d.about is not None:
+                end = f"~{d.about}"
             if s.tracked:
                 battles = [
                     signed(s.offense) + str(len(s.attacks)).translate(SUPERSCRIPT),
                     defense_change(s.defense, gains=s.weekly) + str(len(s.defenses)).translate(SUPERSCRIPT),
                     net_change(s.net),
                 ]
-        rows.append([_table_date(day), *battles, _cell(end), f"#{rank}" if rank else MISSING])
+        rows.append([_table_date(day), *battles, end, f"#{rank}" if rank else MISSING])
     widths = [max(display_width(r[i]) for r in rows) for i in range(len(rows[0]))]
     marks = [PART_MARK * (day in cut_short) + RESET_MARK * (day in resets) for day in days]
     out = []
