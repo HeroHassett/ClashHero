@@ -4,7 +4,10 @@ title: ClashHero Terms of Service
 
 # ClashHero Terms of Service
 
-**Effective date:** December 24, 2026
+**Effective date:** December 26, 2026
+
+**What changed:** reverse engineering is no longer forbidden, since ClashHero's code is public. We also
+say more exactly which accounts you may link and how to stop using the bot.
 
 These terms apply to your use of ClashHero ("the bot", "the service"), a Discord bot for managing
 Clash of Clans clans, operated by the ClashHero Team (Alex Hassett) ("we", "us"). By adding ClashHero to a server or
@@ -49,7 +52,7 @@ You agree not to:
 - attempt to overload, disrupt or exploit the bot or its infrastructure, or bypass its limits or
   permissions;
 - use the bot to scrape or bulk-collect data, or to build a competing data service;
-- misrepresent who owns a Clash of Clans account, or link accounts you don't own;
+- misrepresent who owns a Clash of Clans account, or link an account to someone who doesn't own it;
 - use the bot in a way that breaks Discord's or Supercell's terms or policies, or the law.
 
 ## 5. Ending access

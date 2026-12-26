@@ -20,6 +20,7 @@ from clashhero.utils.seasons import season_by_id
 
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / "docs" / "privacy-policy.md"
+TERMS = ROOT / "docs" / "terms-of-service.md"
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
 
@@ -172,9 +173,8 @@ async def test_retention(db):
     assert await db.fetchval("SELECT COUNT(*) FROM players") == 1
 
 
-async def test_about_leads_to_the_website_and_the_commands(db):
-    """Also in a copy of the bot whose terms, privacy policy and support addresses aren't set."""
-    from clashhero.cogs.privacy import Privacy
+async def about_page(db, **addresses):
+    """/about in a copy of the bot with these addresses set."""
     from clashhero.config import Config
 
     sent = []
@@ -182,12 +182,33 @@ async def test_about_leads_to_the_website_and_the_commands(db):
     async def send_message(**kwargs):
         sent.append(kwargs)
 
-    config = Config("-", "-", "-", "-", Path(":memory:"), None, 60, 60, 120, 600, "INFO")
+    config = Config("-", "-", "-", "-", Path(":memory:"), None, 60, 60, 120, 600, "INFO", **addresses)
     cog = Privacy(NS(db=db, config=config, guilds=[]))
     await cog.about.callback(cog, NS(guild_id=1, response=NS(send_message=send_message)))
+    [page] = sent
+    return page
+
+
+async def test_about_leads_to_the_website_and_the_commands(db):
+    """Also in a copy of the bot whose terms, privacy policy and support addresses aren't set."""
     site = "https://herohassett.github.io/ClashHero/"
-    links = {button.label: button.url for button in sent[0]["view"].children}
+    links = {button.label: button.url for button in (await about_page(db))["view"].children}
     assert links == {"Website": site, "All commands": f"{site}commands"}
+
+
+async def test_about_says_when_the_policy_or_terms_changed(db):
+    """Section 9 of both promises a notice of a change."""
+    changed = max(
+        datetime.strptime(re.search(r"\*\*Effective date:\*\* (.+)", document.read_text())[1], "%B %d, %Y")
+        for document in (POLICY, TERMS)
+    )
+    ours = "https://herohassett.github.io/ClashHero/privacy-policy"
+    for address, told in ((ours, True), ("https://example.com/privacy", False), ("", False)):
+        page = await about_page(db, privacy_url=address)
+        [text] = [f.value for f in page["embed"].fields if f.name == "Your data"]
+        assert text.startswith("`/privacy mydata` · `/privacy delete`")
+        notice = f"Privacy policy and terms updated {changed:%B} {changed.day}, {changed.year}"
+        assert (notice in text) is told, address  # another operator has their own
 
 
 def test_the_website_address_is_where_the_docs_are_published():
@@ -674,7 +695,7 @@ async def test_target_calls_can_be_cleared_while_the_war_is_on_as_the_policy_say
     war_id = await add_war(db, state="warEnded")
     cog, interaction, _ = interaction_for(db)  # user 5, who claimed base 2
     await war.set_caller(db, 1, war_id, 2, player_tag="#A", user_id=5, note=None, assigned_by=5)
-    with pytest.raises(ResolveError, match="No active war"):
+    with pytest.raises(ResolveError, match="is over, and its claims with it"):
         await War.caller_clear.callback(cog, interaction, 2)
     assert len(await war.get_callers(db, 1, war_id)) == 1
     await db.execute("UPDATE wars SET state = 'inWar'")
@@ -694,3 +715,36 @@ async def test_countries_and_final_rankings_stay_as_the_policy_says(db):
         assert await db.fetchval(f"SELECT COUNT(*) FROM {table}") == 1
     assert kept_for()[COUNTRIES].startswith("No end date.")
     assert "the bot saves them again" in kept_for()[COUNTRIES]
+
+
+def policy_text() -> str:
+    """The policy on one line, for sentences that go over several."""
+    return " ".join(POLICY.read_text().split())
+
+
+async def test_linked_accounts_stay_when_the_bot_leaves_as_the_policy_says(db):
+    """They are the person's, not the server's, and no table says where a link was made."""
+    await seed_guild(db, 1)
+    await db.link_player("#P", 42)
+    await privacy.purge_guild(db, 1)
+    assert [r["player_tag"] for r in await db.get_links(42)] == ["#P"]
+    assert "Linked accounts and alerts sent to your DMs are kept either way" in policy_text()
+    summary = policy_text().split("## Summary")[1].split("## 1.")[0]
+    assert "alerts sent to your own DMs are yours, not the server's, so they stay" in summary
+
+
+async def test_a_clans_own_details_stay_as_the_policy_says(db):
+    await db.execute("INSERT INTO clans (clan_tag, name, updated_at) VALUES ('#C', 'Clan', '2020-01-01')")
+    await privacy.purge_old_data(db, NOW)
+    assert await db.fetchval("SELECT name FROM clans") == "Clan"
+    assert "only a clan's own details, such as its name, level and leagues, stay" in policy_text()
+
+
+async def test_signups_from_before_the_link_stay_as_the_policy_says(db):
+    """They carry the player's tag, not the Discord user who linked the account later."""
+    await seed_guild(db, 1)  # signed up #P, linked to 42
+    await db.execute("INSERT INTO roster_members (roster_id, player_tag) SELECT id, '#Q' FROM rosters")
+    await db.link_player("#Q", 42)
+    await privacy.purge_user(db, 42)
+    assert [r[0] for r in await db.fetchall("SELECT player_tag FROM roster_members")] == ["#Q"]
+    assert "roster signups or target calls entered before the account was linked to you" in policy_text()

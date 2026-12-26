@@ -4,7 +4,10 @@ title: ClashHero Privacy Policy
 
 # ClashHero Privacy Policy
 
-**Effective date:** December 24, 2026
+**Effective date:** December 26, 2026
+
+**What changed:** we now say more exactly what ClashHero stores, who can see it, how long it is kept and
+what `/privacy delete` does.
 
 ClashHero ("the bot", "we", "us") is a Discord bot that helps people run Clash of Clans clans. It is
 operated by the ClashHero Team (Alex Hassett). This policy explains what data the bot collects, why, how long it is
@@ -17,8 +20,8 @@ kept, and how you can see or delete it. Questions or requests: **[clashherobot@g
   below.
 - `/privacy mydata` shows what kind of data is saved with your Discord ID. `/privacy delete` deletes
   that data or takes your ID off it.
-- When ClashHero is removed from a server, everything set up there is deleted. Alerts sent to your own
-  DMs are yours, so they stay until you remove them.
+- When ClashHero is removed from a server, everything set up there is deleted. Linked accounts and
+  alerts sent to your own DMs are yours, not the server's, so they stay (see section 4).
 - All game data comes from the official Clash of Clans API. ClashHero never signs in to anyone's game
   account.
 
@@ -28,9 +31,9 @@ kept, and how you can see or delete it. Questions or requests: **[clashherobot@g
 
 | Data | Why |
 | --- | --- |
-| Discord user ID | To remember which Clash of Clans accounts are linked to you, your alerts, roster signups and target calls, roles you are about to lose, and who set up or changed something. Server managers can link an account to you or sign it up for a roster, and any member can claim a target for it. Flags and base cards show who added them |
+| Discord user ID | To remember which Clash of Clans accounts are linked to you, your alerts, roster signups and target calls, roles you are about to lose, and who set up or changed something. The bot also uses it to ping or DM you about your linked accounts, e.g. in reminders or when a manager tells you about a ban or strike. Server managers can link an account to you or sign it up for a roster, and any member can claim a target for it. Posts and lists can name who did something, e.g. who added a flag or a base card or changed a roster |
 | Server (guild), channel and role IDs, and the IDs of the bot's own posts | To store each server's settings (tracked clans, log channels, reminders, autoroles and similar) and keep the posts up to date |
-| Server member list and members' roles | To give and remove roles, set nicknames, put names in the managers' downloads, and check who is in the server. Discord sends the list when the bot starts, and the bot keeps it in memory while it runs. The only part it stores is which role a member is about to lose |
+| Server member list and members' roles | To give and remove roles, set nicknames, see who may use manager commands and whom a reminder may ping, show names in lists and downloads, and check who is in the server. Discord sends the list when the bot starts, and the bot keeps it in memory while it runs. The only part it stores is which role a member is about to lose |
 | What you type into commands | To carry out the command, e.g. player tags, roster names, base names and links, reminder text, target-call notes, flag reasons, and push event prizes, notes and reasons |
 | Images you attach to `/bases add` or `/bases edit`, or upload in the base library panel's form | We store the image itself, so the bot can show it on the base card and attach it again when the base is posted or sent |
 
@@ -41,8 +44,9 @@ Discord usernames or avatars.
 
 ClashHero reads **public** game data from Supercell's official Clash of Clans API for the clans that
 servers add, the players linked to or tracked by the bot, and their opponents in wars and ranked
-battles. This includes player tags and names, Town Hall, hero, troop, spell and equipment levels,
-trophies and league, donations, war and Clan War League attacks, Clan Capital raids, Clan Games
+battles. It also reads any other player or clan that someone looks up with a command, but doesn't save
+that data. What it reads includes player tags and names, Town Hall, hero, troop, spell and equipment
+levels, trophies and league, donations, war and Clan War League attacks, Clan Capital raids, Clan Games
 progress, clan membership and clan settings, achievement progress, and recent ranked battles from
 players' public battle logs (opponent name and tag, stars, destruction and the army used).
 
@@ -123,20 +127,23 @@ you open a page. We don't collect anything about visitors.
 
 ## 2. How we use data
 
-Only to provide ClashHero's features: tracking and statistics, logs and live messages, reminders and
-alerts, rosters, base tracking, push events, autoroles and nicknames, account linking, and keeping the
-bot secure and working. We may look at totals, such as the number of servers.
+Only to provide ClashHero's features: tracking and statistics, logs, boards and live messages,
+reminders and alerts, rosters, target calls, flags (bans and strikes), base tracking, push events,
+autoroles and nicknames, account linking, downloads, and keeping the bot secure and working. We may look
+at totals, such as the number of servers.
 
 ## 3. Who can see it
 
-- **Members of the servers you use the bot in** can see what the bot posts there, e.g. stats, logs,
+- **Members of any server that has the bot** can see what the bot posts there, e.g. stats, logs,
   rosters and push event standings. They can also read the server's flags and download its rosters, with
-  Discord IDs and names.
+  Discord IDs and names. A server can add any clan and flag any player, so this can include you even if
+  you aren't in that server.
 - **Server managers** can also see and manage server data such as flags, rosters, reminders and push
-  event results. They can download a list of the Discord users linked to their clans' players, with
-  their IDs, names and all their linked accounts.
+  event results. They can download a list of the Discord users linked to their clans' players, in the
+  server or not, with their IDs, all their linked accounts and, if they're in the server, their names.
 - **Anyone who uses the bot** can look up the game data it has on a player, and which Discord and Clash
   of Clans accounts are linked to each other, for example with `/player info`, `/whois` or `/profile`.
+  They can also follow any player to get alerts about their ranked battles (`/track add`).
 - **Service providers** that host and run the bot, only as needed to operate it.
 - **Supercell** receives the requests the bot makes to the Clash of Clans API, such as player tags,
   and verification tokens you provide.
@@ -174,7 +181,11 @@ When ClashHero is removed from a server, everything set up in that server is del
 the bot was offline at that moment, as soon as it starts again. The one exception: if the bot finds
 itself missing from most of its servers at once, which points to a technical problem rather than real
 removals, it waits about a week before deleting, in case it comes back. Game data about the server's
-clans is deleted later, as the table says. Alerts sent to your DMs are kept either way.
+clans is deleted later, as the table says; only a clan's own details, such as its name, level and
+leagues, stay.
+
+Linked accounts and alerts sent to your DMs are kept either way, and the bot goes on reading those
+players' game data. If you can't use its commands any more, email us to have them removed.
 
 ## 5. Your choices and rights
 
@@ -183,14 +194,15 @@ clans is deleted later, as the table says. Alerts sent to your DMs are kept eith
 - **Delete your data:** `/privacy delete` removes your linked accounts, alerts, roster signups and
   target calls in every server.
   - Things you set up for a server (such as reminders, flags and bases) stay, without your Discord ID.
-  - What is stored about your Clash of Clans accounts also stays: game history, flags, base layouts and
-    places in push events. It is deleted as section 4 says.
+  - What is stored about your Clash of Clans accounts also stays: game history, flags, base layouts,
+    places in push events, and roster signups or target calls entered before the account was linked to
+    you. It is deleted as section 4 says.
   - Messages the bot already posted stay in Discord.
   - If a server removes roles with a delay, the bot notes your Discord ID until it has removed them
     (see section 4).
-- **Remove specific things:** `/link delete` unlinks an account, `/track remove` stops alerts, and
-  `/caller clear` takes back a target call while the war is on. While signups are open, you can leave
-  a roster with its Opt out button; after that, ask a roster manager.
+- **Remove specific things:** `/link delete` unlinks an account, `/track remove` stops alerts you set
+  up, and `/caller clear` takes back a target call while the war is on. While signups are open, you can
+  leave a roster with its Opt out button; after that, ask a roster manager.
 - **Other requests**, such as correcting data or removing game history about a player tag you own:
   email **[clashherobot@gmail.com](mailto:clashherobot@gmail.com)**. We respond within 30 days. If the
   bot reads the player again, it saves new data about them.

@@ -76,6 +76,9 @@ DEFAULT_EMBED_COLOR = 0xE5AC52  # the gold of the logo and cards; red already me
 
 WEBSITE_URL = "https://herohassett.github.io/ClashHero/"  # docs/, as published
 COMMANDS_URL = f"{WEBSITE_URL}commands"
+# The newest effective date of the privacy policy and the terms (docs/). Both promise a notice of a change:
+# /about tells it.
+POLICIES_UPDATED = "December 26, 2026"
 
 # Required by Supercell's Fan Content Policy (https://supercell.com/en/fan-content-policy/).
 SUPERCELL_DISCLAIMER = (
