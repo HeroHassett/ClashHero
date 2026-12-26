@@ -453,12 +453,13 @@ async def test_a_past_week_begins_at_0(db, show):
 
 
 async def test_a_week_in_legend_league_one_stays_as_recorded(db, show):
-    """Its trophies aren't only its battles: auto defenses and the reset to 5000 come in between."""
+    """Its trophies aren't only its battles: auto defenses and the reset to 5000 come in between. A day that
+    doesn't go on from the one before is marked, as on the season page."""
     await add_day(db, MON, 5000, 5012, attacks=[40], defenses=[-28], battle_type="legend")
     await add_day(db, TUE, 4980, 5020, attacks=[40], battle_type="legend")
     await add_player(db, 5020, league="Legend League I")
     shown = rows((await show(cog.Legends.legends_week, 0)).embed)
-    assert shown["Dec 21"] == ["5000", "5012", "+12"] and shown["Dec 22"] == ["4980", "5020", "+40"]
+    assert shown["Dec 21"] == ["5000", "5012", "+12"] and shown["Dec 22"] == ["4980", "5020*", "+40"]
 
 
 async def test_no_weekly_count_in_a_legend_league_one_week(db, show):

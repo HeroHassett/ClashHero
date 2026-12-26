@@ -316,8 +316,13 @@ async def test_a_week_nobody_recorded(left_in_a_weekly_league, drawn):
 
 async def test_nothing_more_comes_on_a_day_or_in_a_week_that_is_over(left_in_a_weekly_league):
     """It said "No attacks yet" about a day of three weeks ago."""
-    for day in ("2026-12-03", "2026-12-18"):  # in Legend League I, and the week in Legend League II
-        text = (await page(left_in_a_weekly_league, "day", day)).description
+    db = left_in_a_weekly_league
+    await fought(db, "2026-12-09", 5069, -32, battle_type="legend")
+    await recorded(db, "2026-12-10", 5069, 5069)
+    for day, league in (("2026-12-10", "I · DEC 10"), ("2026-12-18", "II · WEEK")):
+        embed = await page(db, "day", day)
+        assert embed.footer.text.startswith(f"LEGEND LEAGUE {league}")
+        text = embed.description
         assert "No attacks\n" in text and "No defenses\n" in text and " yet" not in text, day
 
 
@@ -452,6 +457,8 @@ async def test_a_day_that_doesnt_go_on_from_the_one_before_is_marked(
     [row] = [line for line in embed.description.splitlines() if f"{day[5:7]}/{day[8:]}" in line]
     assert ("*" in row) is in_part
     assert [p.partial for p in drawn["season"].days if p.day.isoformat() == day] == [in_part]
+    week = await cog.week_page(bot_without_api(left), TAG, ranked_week(cog._noon(day)), None)
+    assert ("*" in week_rows(week["embed"])[E._date(day)][1]) is in_part
     note = "ℹ️ Only part of this day was recorded for **Alice**."  # above the day itself too
     assert (await cog.stored_day_card(NS(db=left), TAG, day, None)).note == (note if in_part else None)
     assert (note in (await page(left, "day", day)).description) is in_part

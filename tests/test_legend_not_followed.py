@@ -887,9 +887,28 @@ async def test_the_armies_of_a_day_the_log_only_has_part_of(left):
 
 
 async def test_the_battles_of_a_day_the_log_only_has_part_of(left):
+    """Nor do they lead to its end from where the ranking has Dec 21, but one line about it is enough."""
+    await ranks.store_full_ranking(left, "2026-12-21", [(TAG, 800, 5250)])
     embed = await logs(left, Api(cut_log()), "day", "2026-12-22")
     assert embed.description.startswith("ℹ️ Only part of this day is still in **Alice**'s battle log.\n")
-    assert "Attacks 6/8" in embed.description
+    assert "Attacks 6/8" in embed.description and embed.description.count("ℹ️") == 1
+
+
+@pytest.mark.parametrize("before", [4, 0])  # battles of Dec 22 that the log still has
+@pytest.mark.parametrize("attacks", [0, 5])
+async def test_a_whole_day_after_an_evening_of_auto_defenses(db, before, attacks):
+    """The nightly ranking is read before those: Dec 22 ended at 5264, where the battles of Dec 23 begin. The
+    day page said that only part of it was recorded."""
+    log = [api_battle(f"{YESTERDAY}T09:{i:02d}") for i in range(attacks)]
+    log += [api_battle(f"{YESTERDAY}T07:{i:02d}", attack=False, stars=1, pct=71) for i in range(3)]
+    log += log_of({"2026-12-22": before}) or [api_battle("2026-12-22T08:00", kind="homeVillage")]
+    api = Api([api_battle(f"{TODAY}T06:00"), *log], trophies=5264 - 36 + 40 * attacks + 40)
+    for day, trophies in (("2026-12-21", 5250), ("2026-12-22", 5300), (YESTERDAY, 5228 + 40 * attacks)):
+        await ranks.store_full_ranking(db, day, [(TAG, 700, trophies)])
+    text = (await logs(db, api, "day", YESTERDAY)).description
+    assert f"5264 → {5228 + 40 * attacks}" in text and "ℹ️" not in text
+    assert "*" not in season_rows(await logs(db, api))["12/23"][3]
+    assert "*" not in week_rows((await week(db, api))["embed"])["Dec 23"][1]
 
 
 async def test_a_day_recorded_in_part_is_whole_with_the_log(db):

@@ -904,7 +904,7 @@ async def _season_image(
             day_ranks=day_ranks,
             day_ends=day_ends,
             rank_now=await ranks.current_rank(bot.db, tag, now) if window.contains(now) else None,
-            cut_short=await _season_cut_short(bot, tag, window, summary, day_ends),
+            cut_short=await _season_cut_short(bot, tag, summary.days, day_ends),
         )
         if card.today is None:
             estimated = await _last_count(bot.db, tag, window, card.trophies, summary.days)
@@ -1722,7 +1722,7 @@ async def _logs_day_view(
     today = day == legend_day_id(_now())
     trophies = _total_now(day, player.row["trophies"], end) if today else end
     note = None if stats.tracked else NOT_RECORDED
-    if await _day_cut_short(bot, tag, record):
+    if not stats.partial and await _days_cut_short(bot, tag, [record], player):  # else it says so below
         note = _cut_short_note(player.row["name"])
     embed = E.legends_today_embed(
         author=f"{league or 'Legend League'} · {'Today' if today else _day_label(day)}",
@@ -1782,7 +1782,7 @@ async def _logs_season_view(
         ranks=day_ranks,
         ends=day_ends,
         rank_now=await ranks.current_rank(bot.db, tag, now) if today is not None else None,
-        cut_short=await _season_cut_short(bot, tag, window, summary, day_ends),
+        cut_short=await _season_cut_short(bot, tag, summary.days, day_ends),
     )
 
 
@@ -1960,7 +1960,7 @@ async def _day_note(bot, tag: str, day: str, week: RankedWeek | None) -> str | N
         return NOT_RECORDED
     start, end = await repo.day_trophies(bot.db, tag, day)
     recorded = repo.WeekDay(day, start, end, await repo.day_stats(bot.db, tag, day))
-    if not await _day_cut_short(bot, tag, recorded):
+    if not await _days_cut_short(bot, tag, [recorded]):
         return None
     return _cut_short_note(await _player_name(bot, tag))
 
@@ -2004,14 +2004,19 @@ async def _cut_short(bot, tag: str, days: Sequence[repo.WeekDay | repo.SeasonDay
     }
 
 
-async def _day_cut_short(bot, tag: str, day: repo.WeekDay) -> bool:
-    """Whether a ``day`` in Legend I shown by itself was recorded only in part, as the season page has it."""
-    if await _cut_short(bot, tag, [day]):
-        return True
-    eve = (date.fromisoformat(day.day) - timedelta(days=1)).isoformat()
-    return _began_late(
-        day, LEGEND_RESET_TROPHIES if _season_begins(day.day) else await repo.day_end(bot.db, tag, eve)
+async def _days_cut_short(
+    bot, tag: str, days: Sequence[repo.WeekDay], player: PlayerNow | None = None
+) -> set[str]:
+    """``_season_cut_short`` for some ``days`` in a row in Legend I. ``player``: if the days are from their
+    battle log too, it can say better how the one before ended: the nightly ranking is read before the auto
+    defenses."""
+    eve = (date.fromisoformat(days[0].day) - timedelta(days=1)).isoformat()
+    before = repo.WeekDay(
+        eve, None, await repo.day_end(bot.db, tag, eve), await repo.day_stats(bot.db, tag, eve)
     )
+    if player is not None:
+        before, *_ = await _with_log(bot, [before, *days], player)
+    return await _season_cut_short(bot, tag, days, {} if before.end is None else {eve: before.end})
 
 
 def _began_late(d: repo.WeekDay | repo.SeasonDay, before: int | None) -> bool:
@@ -2038,15 +2043,15 @@ async def _is_known(bot, player: PlayerNow) -> bool:
 
 
 async def _season_cut_short(
-    bot, tag: str, window: Window, summary: repo.SeasonSummary, nights: Mapping[str, int]
+    bot, tag: str, days: Sequence[repo.WeekDay | repo.SeasonDay], nights: Mapping[str, int]
 ) -> set[str]:
-    """``_cut_short`` for a season, with the days that ``_began_late``. ``nights``: the trophies at the end
-    of the days in the nightly rankings."""
-    cut = await _cut_short(bot, tag, summary.days)
-    eve = legend_day_id(window.start - timedelta(seconds=1))  # everyone starts a season at 5000
-    ends = {**nights, **{d.day: d.end for d in summary.days if d.end is not None}, eve: LEGEND_RESET_TROPHIES}
-    for d in summary.days:
-        if _began_late(d, ends.get((date.fromisoformat(d.day) - timedelta(days=1)).isoformat())):
+    """``_cut_short`` for the days of a season, with those that ``_began_late``. ``nights``: the trophies at
+    the end of the days in the nightly rankings."""
+    cut = await _cut_short(bot, tag, days)
+    ends = {**nights, **{d.day: d.end for d in days if d.end is not None}}
+    for d in days:
+        eve = (date.fromisoformat(d.day) - timedelta(days=1)).isoformat()
+        if _began_late(d, LEGEND_RESET_TROPHIES if _season_begins(d.day) else ends.get(eve)):
             cut.add(d.day)
     return cut
 
@@ -2577,7 +2582,7 @@ async def week_page(bot, tag: str, week: Window, guild_id: int | None) -> dict[s
         color=await guild_color(bot, guild_id),
         missing=played.missing if played else 0,
         note=_lost_note(played, who) if played and played.trophies is None else None,
-        cut_short=await _cut_short(bot, tag, days),
+        cut_short=await (_cut_short(bot, tag, days) if weekly else _days_cut_short(bot, tag, days, who)),
     )
     with_notice(embed, stored_notice(bot, who.stored))
     if played:  # Legend I is shown day by day (/legends day), as in the game
