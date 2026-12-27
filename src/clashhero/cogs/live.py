@@ -23,6 +23,7 @@ from clashhero.cogs._base import (
     closed_lines,
     keep_running,
     live_stopped,
+    picked_or_here,
     send_embeds,
     set_up_live,
 )
@@ -307,7 +308,7 @@ class Live(BaseCog):
         note: str = "",
     ) -> None:
         tag = await resolve_clan(interaction, clan)
-        target = channel or interaction.channel
+        target = await picked_or_here(interaction, channel)
         check_can_post(interaction, channel)
         await interaction.response.defer(ephemeral=True)
         what = f"Live **{LIVE_KINDS[kind]}** for {clan_label(await self._clan_name(tag), tag)}"

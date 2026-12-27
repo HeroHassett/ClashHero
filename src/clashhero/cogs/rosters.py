@@ -27,7 +27,9 @@ from clashhero.cogs._base import (
     closed_lines,
     error_message,
     keep_running,
+    picked_or_here,
     send_embeds,
+    stayed_line,
 )
 from clashhero.cogs._options import ACCOUNT_OPTION, CHANNEL_OPTION, NEEDED_CLAN_OPTION
 from clashhero.cogs._roster_views import md_name
@@ -719,8 +721,8 @@ class Rosters(BaseCog):
         self, interaction: discord.Interaction, roster: str, channel: ChannelOrThread | None = None
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
+        target = await picked_or_here(interaction, channel)
         check_can_post(interaction, channel, check_user=channel is not None)
-        target = channel or interaction.channel
         await interaction.response.defer(ephemeral=True, thinking=True)
         text = await _post(self.bot, row, target)
         await interaction.followup.send(embed=ok_embed(text), ephemeral=True)
@@ -951,8 +953,9 @@ class Rosters(BaseCog):
         if not plan.users:
             await interaction.followup.send(embed=fail_embed(plan.nobody), ephemeral=True)
             return
+        target = await picked_or_here(interaction, channel)
         check_can_post(interaction, channel, embeds=False, check_user=channel is not None)
-        view = _ConfirmPing(row["name"], plan, channel or interaction.channel)
+        view = _ConfirmPing(row["name"], plan, target)
         here = "here " if view.channel.id == interaction.channel_id else ""
         are = "is" if len(plan.users) == 1 else "are"
         question = f"Ping {view.people} who {are} {plan.who} {here}in <#{view.channel.id}>?"
@@ -1091,6 +1094,8 @@ class Rosters(BaseCog):
             except (discord.NotFound, discord.Forbidden) as e:
                 raise ResolveError(f"I can't see <#{saved}> any more. Pick another channel.") from e
         picked = channel is not None or target is None  # named, or "here"
+        if target is None:
+            await picked_or_here(interaction, None)  # not in a private thread it can't see
         check_can_post(interaction, target, embeds=False, check_user=picked)
         channel_id = target.id if target else interaction.channel_id
         fields: dict = {"channel_id": channel_id}
@@ -1426,9 +1431,11 @@ def group_label(g) -> str:
 
 async def _post(bot, roster, channel) -> str:
     """Post a roster in ``channel``; returns the answer."""
-    await views.post_roster(bot, roster, channel)
+    _, stayed = await views.post_roster(bot, roster, channel)
     text = f"Posted **{md_name(roster['name'])}** in {channel.mention}."
-    if roster["message_id"]:
+    if stayed:
+        text += f"\n{stayed_line(stayed)}"
+    elif roster["message_id"]:
         text += " The earlier post was removed."
     ping_channel = roster["autoping_channel_id"] or channel.id
     if ping_channel != channel.id and repo.describe_autoping(roster, datetime.now(UTC)):

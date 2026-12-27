@@ -465,6 +465,9 @@ class Setup(BaseCog):
         if clan is None:
             await self.db.set_channel_clan(target.id, interaction.guild_id, None)
             msg = f"Cleared the default clan for {target.mention}."
+            parent = target.parent_id if isinstance(target, discord.Thread) else None
+            if parent and (tag := await self.db.get_channel_clan(parent)):
+                msg += f" Commands there use the one of <#{parent}> now: `{tag}`."
         else:
             tag = await resolve_clan(interaction, clan)
             await self.db.set_channel_clan(target.id, interaction.guild_id, tag)

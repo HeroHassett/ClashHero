@@ -45,6 +45,7 @@ from clashhero.cogs._base import (
     keep_running,
     live_stopped,
     no_record,
+    picked_or_here,
     rights_in,
     send_answer,
     send_embeds,
@@ -3499,7 +3500,7 @@ class Legends(BaseCog):
         if to_channel:
             if interaction.guild_id is None:
                 raise ResolveError("Channel alerts can only be set up inside a server.")
-            target = channel or interaction.channel
+            target = await picked_or_here(interaction, channel)
             check_can_post(interaction, target, files=bool(reminder))
             channel_id = target.id  # type: ignore[union-attr]
         if ping_role and not to_channel:

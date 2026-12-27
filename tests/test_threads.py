@@ -15,6 +15,8 @@ from clashhero.cogs import _roster_views as roster_views
 from clashhero.cogs import autoboards as autoboards_cog
 from clashhero.cogs import bases as bases_cog
 from clashhero.cogs import logs as logs_cog
+from clashhero.cogs import rosters as rosters_cog
+from clashhero.cogs.setup import Setup
 from clashhero.repos import autoboards, bases, rosters
 from clashhero.services import outbox
 from clashhero.utils.resolve import ResolveError, resolve_clan
@@ -115,6 +117,18 @@ async def test_a_live_message_in_a_locked_thread_waits_for_the_thread(live, thre
     assert await live("6 stars") == message and len(thread.sent) == 1
 
 
+async def test_a_live_message_in_a_hidden_thread_waits_for_it(live, thread, db):
+    """Somebody may take the bot out of a private thread, or its rights in the channel, only for a while."""
+    message = await live("3 stars")
+    thread.archive()
+    thread.hidden = True
+    assert await live("6 stars") is None
+    [row] = await db.live_messages("war_embed")
+    assert row["message_id"] == message
+    thread.hidden = False
+    assert await live("6 stars") == message and len(thread.sent) == 1
+
+
 async def test_a_live_message_in_a_thread_thats_gone_is_dropped(live, bot, db):
     await live("3 stars")
     bot.channels.clear()
@@ -140,6 +154,35 @@ async def test_a_live_board_goes_on_in_an_archived_thread(bot, thread, db):
     row = await autoboards.get_board(db, 1, row["id"])
     assert await boards.deliver(row, discord.Embed(description="two"), now) == "ok"
     assert len(thread.sent) == 1 and thread.last()["embed"].description == "two"
+
+
+async def test_a_live_board_opens_no_thread_for_nothing(bot, thread, db):
+    """As a live message: nobody could close its thread otherwise."""
+    boards, row = autoboards_cog.Autoboards(bot), await board(db, "live", None, None, None, 10)
+    now = datetime.now(UTC)
+    await boards.deliver(row, standings("one"), now)
+    thread.archive()
+    row = await autoboards.get_board(db, 1, row["id"])
+    for _ in range(3):
+        assert await boards.deliver(row, standings("one"), now) == "ok"
+    assert thread.archived and thread.opened == 0
+    assert await boards.deliver(row, standings("two"), now) == "ok"
+    assert thread.opened == 1 and thread.last()["embed"].description == "two"
+    thread.archive()
+    assert await boards.deliver(row, standings("two"), now) == "ok" and thread.opened == 1
+
+
+async def test_somebody_who_asks_for_a_live_board_gets_it(bot, thread, db, monkeypatch):
+    boards, row = autoboards_cog.Autoboards(bot), await board(db, "live", None, None, None, 10)
+    await boards.deliver(row, standings("one"), datetime.now(UTC))
+    thread.archive()
+
+    async def the_same(*args, **kw):
+        return standings("one")
+
+    monkeypatch.setattr(boards, "build_embed", the_same)
+    await boards.post_now.callback(boards, FakeInteraction(bot), str(row["id"]))
+    assert thread.opened == 1 and len(thread.sent) == 1
 
 
 async def test_a_live_board_in_a_locked_thread_isnt_removed(bot, thread, db):
@@ -250,6 +293,20 @@ async def test_a_roster_posted_again_leaves_no_old_buttons_in_the_thread(db, bot
     assert old.deleted and thread.archived  # deleting doesn't open it
 
 
+@pytest.mark.parametrize(("locked", "gone"), [(False, False), (True, False), (False, True)])
+async def test_the_answer_says_whether_the_earlier_roster_post_is_gone(db, bot, thread, roster, locked, gone):
+    """In a locked thread that is archived, only those who may manage threads can delete it. Somebody may
+    have done that already."""
+    bot.channels[100], thread.locked = Channel(100), locked
+    [old] = thread.messages.values()
+    old.deleted = gone
+    text = await rosters_cog._post(bot, await rosters.get_roster(db, roster), bot.channels[100])
+    stays = (
+        "⚠️ I couldn't delete the old message in <#300>. Please delete it yourself: it isn't updated any more."
+    )
+    assert (stays in text, "The earlier post was removed." in text) == (locked, not locked)
+
+
 # ------------------------------------------------------------------ bases
 
 
@@ -299,3 +356,17 @@ async def test_a_thread_has_the_default_clan_of_its_channel(db, bot, thread):
     await db.set_channel_clan(THREAD, 1, BRAVO)
     assert await resolve_clan(asked, None) == BRAVO
     assert await resolve_clan(asked, ALPHA) == ALPHA
+
+
+@pytest.mark.parametrize("own", [BRAVO, None])
+async def test_clearing_a_threads_clan_names_the_one_that_counts_now(db, bot, thread, own):
+    thread.parent_id = 100
+    await db.set_channel_clan(THREAD, 1, own)
+    cog, asked = Setup(bot), FakeInteraction(bot, channel=thread)
+    await cog.setup_channel.callback(cog, asked)
+    assert asked.response.last("send")["embed"].description == "✅ Cleared the default clan for <#300>."
+    await db.set_channel_clan(100, 1, ALPHA)
+    await cog.setup_channel.callback(cog, asked)
+    assert asked.response.last("send")["embed"].description == (
+        f"✅ Cleared the default clan for <#300>. Commands there use the one of <#100> now: `{ALPHA}`."
+    )

@@ -34,6 +34,7 @@ from clashhero.cogs._base import (
     closed_lines,
     keep_running,
     make_log_public,
+    picked_or_here,
 )
 from clashhero.cogs._options import CHANNEL_OPTION, NEEDED_CLAN_OPTION
 from clashhero.constants import CLAN_LOG_TYPES, ROLE_RANK, SERVER_LOG_TYPES
@@ -389,7 +390,7 @@ class Logs(BaseCog):
                 channel_id = old["channel_id"]
                 target = self.bot.get_channel(channel_id)
             else:
-                target = channel or interaction.channel
+                target = await picked_or_here(interaction, channel)
                 check_can_post(interaction, target, check_user=False)
                 channel_id = target.id
             role = ping_role or (ping_id and guild and guild.get_role(ping_id))
@@ -435,7 +436,7 @@ class Logs(BaseCog):
                 embed=ok_embed(f"Disabled **{log_type.name}**."), ephemeral=True
             )
             return
-        target = channel or interaction.channel
+        target = await picked_or_here(interaction, channel)
         check_can_post(interaction, target, check_user=False)
         old = await self.db.server_log_channel(interaction.guild_id, log_type.value)
         await self.db.set_server_log(interaction.guild_id, log_type.value, target.id)

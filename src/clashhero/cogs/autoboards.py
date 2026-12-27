@@ -24,6 +24,7 @@ from clashhero.cogs._base import (
     closed_channels,
     closed_lines,
     keep_running,
+    picked_or_here,
     send_answer,
     send_embeds,
 )
@@ -64,8 +65,10 @@ from clashhero.repos import legends, ranks, stats, war
 from clashhero.services.outbox import (
     FAILURES,
     Undelivered,
+    apart_from_time,
     discord_down,
     edit_post,
+    is_archived,
     not_updated,
     reopened,
     send_to_channel,
@@ -695,6 +698,10 @@ class Autoboards(BaseCog):
         name="autoboard", description="Leaderboards posted on a schedule or kept live", guild_only=True
     )
 
+    def __init__(self, bot) -> None:
+        super().__init__(bot)
+        self._shown: dict[int, tuple[int, Any]] = {}  # live board -> its message, and what that shows
+
     async def cog_load(self) -> None:
         self.board_loop.start()
 
@@ -766,11 +773,15 @@ class Autoboards(BaseCog):
             return await ranks.final_ranking_id(self.db, season) is None
         return await _open_wars(self.db, row["board_type"], await self._clan_tags(row), season) > 0
 
-    async def deliver(self, row, embed: discord.Embed, slot: datetime, *, unfinished: bool = False) -> str:
+    async def deliver(
+        self, row, embed: discord.Embed, slot: datetime, *, unfinished: bool = False, again: bool = False
+    ) -> str:
         """Post (fixed) or edit-or-repost (live). ``unfinished``: a post that :meth:`complete_post` will
-        edit. Returns "ok", "failed", "later" (Discord couldn't take it now), or "gone" (the channel no
+        edit. ``again``: somebody asked for it, so an archived thread is opened even with nothing new to
+        show. Returns "ok", "failed", "later" (Discord couldn't take it now), or "gone" (the channel no
         longer exists, so the board was removed)."""
         live = row["schedule"] == "live"
+        news = apart_from_time([embed], None)
         what = f"board #{row['id']} (server {row['guild_id']})"
         try:
             ch = await self._channel(row["channel_id"])
@@ -779,9 +790,12 @@ class Autoboards(BaseCog):
                 await repo.delete_board_by_id(self.db, row["id"])
                 return "gone"
             if live and row["message_id"]:
+                if is_archived(ch) and not again and self._shown.get(row["id"]) == (row["message_id"], news):
+                    return "ok"
                 try:
                     ch = await reopened(ch)
                     await ch.get_partial_message(row["message_id"]).edit(embed=embed)
+                    self._shown[row["id"]] = row["message_id"], news
                     return "ok"
                 except discord.NotFound:
                     pass  # deleted: repost below
@@ -801,6 +815,8 @@ class Autoboards(BaseCog):
             return "failed"
         if live or unfinished:
             await repo.set_message_id(self.db, row["id"], msg.id)
+        if live:
+            self._shown[row["id"]] = msg.id, news
         return "ok"
 
     async def run_board(self, row, now: datetime) -> str | None:
@@ -972,7 +988,7 @@ class Autoboards(BaseCog):
                 f"This server already has {repo.MAX_BOARDS_PER_GUILD} boards. Delete one first."
             )
         tags = await resolve_clans(interaction, clans)  # validates input; errors if no clans linked
-        target = channel or interaction.channel
+        target = await picked_or_here(interaction, channel)
         if target is None or not isinstance(target, discord.abc.Messageable):
             raise ResolveError("Pick a channel or thread for the board.")
         check_can_post(interaction, channel)
@@ -1076,7 +1092,7 @@ class Autoboards(BaseCog):
             await repo.claim_run(self.db, row["id"], row["last_run"], now)
             row = await repo.get_board(self.db, interaction.guild_id, row["id"]) or row
         unfinished = alone and await self._waits(row, ref, now)
-        status = await self.deliver(row, embed, now, unfinished=unfinished)
+        status = await self.deliver(row, embed, now, unfinished=unfinished, again=True)
         if status == "gone":
             raise ResolveError(f"Board `#{row['id']}`'s channel no longer exists, so the board was removed.")
         if status == "later":

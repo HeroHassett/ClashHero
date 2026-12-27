@@ -24,6 +24,7 @@ from clashhero.cogs._base import (
     closed_channels,
     closed_lines,
     keep_running,
+    picked_or_here,
     private_log_line,
     send_embeds,
 )
@@ -727,8 +728,8 @@ class Reminders(BaseCog):
         )
         self._check_filters(type.value, filters)
         tags = await resolve_clans(interaction, clans)
+        target = await picked_or_here(interaction, channel)
         check_can_post(interaction, channel, embeds=False)
-        target = channel or interaction.channel
         rid = await R.create_reminder(
             self.db,
             interaction.guild_id,
