@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from itertools import groupby
 from typing import Any
 
 from clashhero.db.database import Database
@@ -275,14 +276,35 @@ async def best_finish(db: Database, tag: str) -> Finish | None:
 FULL_RANK_DAYS = 62  # how long daily rankings are kept (/legends day reaches 60 days back)
 
 
-def competition_ranks(players: Iterable[tuple[str, int]]) -> list[tuple[str, int, int]]:
-    """(tag, rank, trophies) by trophies, highest first; equal trophies share a rank (1, 2, 2, 4)."""
-    ordered = sorted(players, key=lambda p: (-p[1], p[0]))
-    out: list[tuple[str, int, int]] = []
-    for i, (tag, trophies) in enumerate(ordered):
-        rank = out[-1][1] if out and out[-1][2] == trophies else i + 1
-        out.append((tag, rank, trophies))
+def _in_tie(first: int, last: int, games: int | None) -> int:
+    """The rank of a player whose trophies are at the places ``first`` to ``last``, the only one or tied
+    with others. The game gives everyone in a tie a place of their own, in an order that it shows only for
+    its top 200: ``games``, the player's place there, if it's one of these. Everyone else gets the middle."""
+    return games if games is not None and first <= games <= last else (first + last) // 2
+
+
+def rank_by_trophies(
+    players: Iterable[tuple[str, int]], top_200: Mapping[str, tuple[int, int]] | None = None
+) -> list[tuple[str, int, int]]:
+    """(tag, rank, trophies) by trophies, highest first. ``top_200``: the game's own (rank, trophies) of
+    that day (:func:`games_top_200`)."""
+    games, out, first = top_200 or {}, [], 1
+    for trophies, tied in groupby(sorted(players, key=lambda p: (-p[1], p[0])), key=lambda p: p[1]):
+        tags = [tag for tag, _ in tied]
+        last = first + len(tags) - 1
+        for tag in tags:
+            rank, then = games.get(tag, (None, None))
+            out.append((tag, _in_tie(first, last, rank if then == trophies else None), trophies))
+        first = last + 1
     return out
+
+
+async def games_top_200(db: Database, legend_day: str) -> dict[str, tuple[int, int]]:
+    """(rank, trophies) by tag in the game's top 200, as last read before the end of ``legend_day``."""
+    rows = await db.fetchall(
+        "SELECT player_tag, rank, trophies FROM legend_day_ranks WHERE legend_day = ?", (legend_day,)
+    )
+    return {r["player_tag"]: (r["rank"], r["trophies"]) for r in rows}
 
 
 async def legend_one_candidates(db: Database, since_day: str) -> set[str]:
@@ -311,11 +333,16 @@ async def place(db: Database, legend_day: str, trophies: int, tag: str) -> int |
     """Where ``trophies`` rank in ClashHero's ranking of ``legend_day`` among everyone but ``tag``,
     or None when that day has no ranking."""
     row = await db.fetchone(
-        "SELECT COUNT(*) AS n, SUM(player_tag != ?3 AND rank > 0 AND trophies > ?2) AS above "
+        "SELECT COUNT(*) AS n, SUM(player_tag != ?3 AND rank > 0 AND trophies > ?2) AS above, "
+        "SUM(player_tag != ?3 AND rank > 0 AND trophies = ?2) AS tied, (SELECT g.rank FROM "
+        "legend_day_ranks g WHERE g.player_tag = ?3 AND g.legend_day = ?1 AND g.trophies = ?2) AS games "
         "FROM legend_day_full_ranks WHERE legend_day = ?1",
         (legend_day, trophies, tag),
     )
-    return 1 + (row["above"] or 0) if row and row["n"] else None
+    if row is None or not row["n"]:
+        return None
+    first = 1 + row["above"]
+    return _in_tie(first, first + row["tied"], row["games"])
 
 
 async def follow_day_end(db: Database, tag: str, legend_day: str, trophies: int) -> None:
@@ -323,12 +350,16 @@ async def follow_day_end(db: Database, tag: str, legend_day: str, trophies: int)
     recorded end. The ranking reads trophies before the reset, so it misses what changes them after
     (the day's auto defenses, a battle in the last minutes); the entry takes its place among the
     others, whose ranks stay as read."""
-    await db.execute(
-        "UPDATE legend_day_full_ranks SET trophies = ?1, rank = 1 + (SELECT COUNT(*) FROM "
-        "legend_day_full_ranks o WHERE o.legend_day = ?2 AND o.player_tag != ?3 AND o.rank > 0 "
-        "AND o.trophies > ?1) WHERE player_tag = ?3 AND legend_day = ?2 AND trophies != ?1",
-        (trophies, legend_day, tag),
-    )
+    entry = "player_tag = ? AND legend_day = ? AND trophies != ?"
+    async with db.batch():
+        if await db.fetchone(
+            f"SELECT 1 FROM legend_day_full_ranks WHERE {entry}", (tag, legend_day, trophies)
+        ):
+            rank = await place(db, legend_day, trophies, tag)
+            await db.execute(
+                f"UPDATE legend_day_full_ranks SET rank = ?, trophies = ? WHERE {entry}",
+                (rank, trophies, tag, legend_day, trophies),
+            )
 
 
 async def has_full_ranking(db: Database, legend_day: str) -> bool:
@@ -367,7 +398,18 @@ async def _leave_out_idle(db: Database, legend_day: str) -> None:
         "AND e.legend_day BETWEEN ?1 AND ?2 AND e.battle_type IS NOT 'ranked')",
         (season.id, legend_day, LEGEND_RESET_TROPHIES),
     )
+    if not idle:
+        return
     await db.execute(
         "UPDATE legend_day_full_ranks SET rank = rank - ? WHERE legend_day = ? AND trophies < ?",
         (idle, legend_day, LEGEND_RESET_TROPHIES),
     )
+    for r in await db.fetchall(  # whoever plays was tied with them
+        "SELECT player_tag FROM legend_day_full_ranks WHERE legend_day = ? AND trophies = ? AND rank > 0",
+        (legend_day, LEGEND_RESET_TROPHIES),
+    ):
+        rank = await place(db, legend_day, LEGEND_RESET_TROPHIES, r["player_tag"])
+        await db.execute(
+            "UPDATE legend_day_full_ranks SET rank = ? WHERE player_tag = ? AND legend_day = ?",
+            (rank, r["player_tag"], legend_day),
+        )

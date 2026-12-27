@@ -2211,7 +2211,7 @@ class Collector:
                 len(candidates),
             )
             return []
-        return ranks.competition_ranks(found.items())
+        return ranks.rank_by_trophies(found.items(), await ranks.games_top_200(self.db, legend_day_id(now)))
 
     # ------------------------------------------------------------------ capital raids
 

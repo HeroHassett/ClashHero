@@ -268,7 +268,7 @@ def evaluate(event: PushEvent, facts: Facts, undecided: Literal["keep", "skip"] 
         return Standings((), facts.entrants)
 
     def finish(e: Entrant) -> tuple:
-        # The game's ranking has broken its ties. In the bot's, equal trophies share a rank, and
+        # The game's ranking has broken its ties. In the bot's, most equal trophies share a rank, and
         # correcting a player's trophies later re-ranks only them: there the trophies decide.
         return (0 if facts.official else -(e.trophies or 0), e.rank, e.name.casefold(), e.tag)
 
