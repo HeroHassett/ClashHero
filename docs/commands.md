@@ -170,7 +170,7 @@ Prizes for the clan's best finishes of a legend season
 
 | Command | What it does |
 | --- | --- |
-| `/pushevent create <channel> <leaders_channel> [clan] [season] [cwl_check]` | 🔒 Set up prizes for a season's best finishes in the clan |
+| `/pushevent create <leaders_channel> [channel] [clan] [season] [cwl_check]` | 🔒 Set up prizes for a season's best finishes in the clan |
 | `/pushevent results [event]` | 🔒 Who won what, who didn't qualify and why (only you see it) |
 | `/pushevent add <players> [event]` | 🔒 Add players to a push event |
 | `/pushevent decide <player> <decision> [reason] [event]` | 🔒 Count or skip a player, whatever the rules say |

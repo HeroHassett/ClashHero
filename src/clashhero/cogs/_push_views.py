@@ -21,8 +21,8 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs import _push_embeds as posts
-from clashhero.cogs._base import send_error
-from clashhero.cogs._roster_views import EphemeralView, md_name, names_text
+from clashhero.cogs._base import check_can_post, send_error
+from clashhero.cogs._roster_views import ChannelPicker, EphemeralView, md_name, names_text
 from clashhero.repos import push_events as repo
 from clashhero.repos.push_rules import (
     OUT,
@@ -60,8 +60,11 @@ MAX_PLAYERS = 75
 PRIZES_MAX, NOTE_MAX, PLAYERS_MAX = 600, 500, 4000  # characters
 DEFAULT_DAYS = 14
 RETRY_AFTER = timedelta(hours=1)  # after a post that was refused
+NO_PINGS = discord.AllowedMentions.none()
 DRAFTS = 100  # filled-in forms kept in memory
 GONE = "That push event no longer exists."
+CHANGED = "The results have changed since you opened them."
+CHECK_AGAIN = f"{CHANGED} Check them, then press the button again."
 
 
 def _now() -> datetime:
@@ -222,11 +225,16 @@ async def _edit(
 
 
 async def _show(
-    bot, key: tuple[int, str], at: tuple[int | None, int | None], channel_id: int, embeds: list[discord.Embed]
-) -> tuple[int, int | None]:
+    bot,
+    key: tuple[int, str],
+    at: tuple[int | None, int | None],
+    channel_id: int | None,
+    embeds: list[discord.Embed],
+) -> tuple[int | None, int | None]:
     """For a leader who asked for it: make the post ``at`` (channel, message) show ``embeds``, or send
     it to ``channel_id`` when there's none (any more), or when its own channel doesn't let the bot edit
-    it and that's another one. Returns where it is; without a message, that channel refused it."""
+    it and that's another one. Returns where it is; without a message, that channel refused it. Without
+    a channel either, it had to be sent and ``channel_id`` is None."""
     _state().shown.pop(key, None)  # look at the post itself: it may have been deleted since
     old_channel, message_id = at
     if message_id is not None and bot.get_channel(old_channel) is not None:
@@ -234,6 +242,8 @@ async def _show(
         edited = await _edit(bot, key, old_channel, message_id, embeds, lost=(discord.NotFound, *locked))
         if edited is not False:
             return old_channel, message_id if edited else None
+    if channel_id is None:
+        return None, None
     message = await _send(bot, key, channel_id, embeds)
     return channel_id, message.id if message else None
 
@@ -346,15 +356,21 @@ async def keep_up(bot, event: PushEvent, now: datetime, *, leader: bool = False)
         return replace(r, event=fresh) if fresh else None
 
 
-async def _post_winners(bot, r: Reading, now: datetime) -> tuple[int, int | None, str]:
-    """Post the winners, or bring the post that's already there up to date. Returns where, as
-    ``_show``, and what to tell the leader about an old post that's still there."""
+async def _post_winners(
+    bot, r: Reading, now: datetime, picked: int | None = None
+) -> tuple[int | None, int | None, str]:
+    """Post the winners, or bring the post that's already there up to date. ``picked``: the channel a
+    leader wants them in, for an event without a public one. Returns where, as ``_show`` (no channel:
+    ask a leader), and what to tell the leader about an old post that's still there."""
     event, winners = r.event, posts.winners_json(r.standings)
     if event.posted and posts.winners_key(event.posted) != posts.winners_key(winners):
         event = replace(event, winners_changed_at=now)
     embeds = posts.winners_embeds(event, r.standings, r.clan, color=r.color)
     old = (event.winners_channel_id, event.winners_message_id)
-    channel_id, message_id = await _show(bot, (event.id, "winners"), old, event.channel_id, embeds)
+    to = picked or (event.channel_id if event.public else None)
+    # In the leaders' channel they aren't public yet: they stay there only if that's what a leader wants.
+    at = (None, None) if posts.not_public(event) and to != old[0] else old
+    channel_id, message_id = await _show(bot, (event.id, "winners"), at, to, embeds)
     if message_id is None:
         return channel_id, None, ""
     await repo.set_state(
@@ -522,11 +538,7 @@ def _warnings(bot, guild, r: Reading, repeated: Sequence[str], now: datetime, *,
             + ("may have to decide on some players." if some else "will have to decide on every player.")
         )
     leaders = bot.get_channel(event.leaders_channel_id)
-    if event.leaders_channel_id == event.channel_id:
-        out.append(
-            "The leaders' results go to the same channel as the standings: whoever sees one sees both."
-        )
-    elif leaders is not None and leaders.permissions_for(guild.default_role).view_channel:
+    if leaders is not None and leaders.permissions_for(guild.default_role).view_channel:
         out.append(f"Everyone can read <#{event.leaders_channel_id}>, where the leaders' results go.")
     return out
 
@@ -706,8 +718,9 @@ def _saved(r: Reading, now: datetime, old: PushEvent | None = None) -> str:
             "another channel with `/pushevent edit`."
         )
     elif old is None:
+        where = f"to {leaders}" if event.public else "there too"
         when = "once the game has published the season's final ranking"
-        lines.append(f"The leaders' results go to {leaders} {when}.")
+        lines.append(f"The leaders' results go {where} {when}.")
     if event.posted is not None:
         lines.append(
             "The winners' post stays as it is until you press **Update winners** in `/pushevent results`."
@@ -822,22 +835,32 @@ async def send_results(
 
 
 class ResultsView(EphemeralView):
-    """**Post winners**: the list goes public exactly as the leader saw it, or not at all."""
+    """**Post winners**: the list goes public exactly as the leader saw it, or not at all. **Copy as
+    text**: the same list for a post of their own."""
 
     def __init__(self, r: Reading, now: datetime) -> None:
         super().__init__(timeout=840)
-        self.event_id = r.event.id
+        self.event = r.event
         self.above: list[discord.Message] = []  # the results' other messages, from the top down
         self._show(r, now)
 
     def _show(self, r: Reading, now: datetime) -> None:
-        """Make the button fit the results it's under: green only when it changes something."""
+        """Make the buttons fit the results they're under: green only when it changes something."""
         self.seen = posts.winners_json(r.standings)
         self.post.label = "Update winners" if r.event.posted else "Post winners"
-        self.post.disabled = blocked(r.event, r.facts, now) is not None
+        self.post.disabled = self.copy.disabled = blocked(r.event, r.facts, now) is not None
         due = r.event.posted is None or posts.winners_due(r.event, r.standings)
         green = due and not self.post.disabled
         self.post.style = discord.ButtonStyle.success if green else discord.ButtonStyle.secondary
+
+    async def _read(self, interaction: discord.Interaction, now: datetime) -> tuple[Reading, bool]:
+        """How the event stands now, and whether its winners are still those the leader saw."""
+        event = await repo.get_event(interaction.client.db, interaction.guild_id, self.event.id)
+        if event is None:
+            raise ResolveError(GONE)
+        r = await read(interaction.client, event, now)
+        same = posts.winners_key(posts.winners_json(r.standings)) == posts.winners_key(self.seen)
+        return r, same and blocked(event, r.facts, now) is None
 
     async def _redraw(self, interaction: discord.Interaction, r: Reading, now: datetime) -> None:
         """Show how things are after a press: on every message of the results, or on new ones."""
@@ -867,43 +890,96 @@ class ResultsView(EphemeralView):
     async def post(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await require(interaction)
         await interaction.response.defer()
-        bot, now = interaction.client, _now()
-        where, due = None, []
-        async with event_lock(self.event_id):
-            event = await repo.get_event(bot.db, interaction.guild_id, self.event_id)
-            if event is None:
-                await interaction.followup.send(embed=fail_embed(GONE), ephemeral=True)
-                return
-            r = await read(bot, event, now)
-            same = posts.winners_key(posts.winners_json(r.standings)) == posts.winners_key(self.seen)
-            if same and blocked(event, r.facts, now) is None:
-                due = posts.winners_due(event, r.standings) if event.posted else []
-                where = await _post_winners(bot, r, now)
-        if where is None:
-            notice = (
-                "The results have changed since you opened them. Check them, then press the button again."
-            )
-            await send_results(interaction, r, now, notice=notice)
+        try:
+            text = await self.publish(interaction)
+        except ResolveError as e:
+            await interaction.followup.send(embed=fail_embed(str(e)), ephemeral=True)
             return
-        channel_id, message_id, left = where
+        if text is not None:
+            await interaction.followup.send(embed=done(self.event, text), ephemeral=True)
+
+    async def publish(self, interaction: discord.Interaction, picked: int | None = None) -> str | None:
+        """Post or update the winners for a press of the button (``interaction``). ``picked``: the
+        channel a leader was asked for. Returns the answer; None when the leader got something else to
+        look at first: the results as they are now, or the question where to post them."""
+        bot, now = interaction.client, _now()
+        async with event_lock(self.event.id):
+            r, same = await self._read(interaction, now)
+            event, due = r.event, []
+            if same:
+                due = posts.winners_due(event, r.standings) if event.posted else []
+                channel_id, message_id, left = await _post_winners(bot, r, now, picked)
+        if not same and picked is not None:
+            raise ResolveError(f"{CHANGED} Nothing was posted: run `/pushevent results` again.")
+        if not same:
+            await send_results(interaction, r, now, notice=CHECK_AGAIN)
+            return None
+        if channel_id is None:
+            picker = WinnersPicker(self, interaction, r.color)
+            sent = await interaction.followup.send(
+                embed=picker.embed(), view=picker, ephemeral=True, wait=True
+            )
+            await picker.remember(interaction, sent)
+            return None
         if message_id is None:
             text = f"I couldn't post in <#{channel_id}>. Check my permissions there, then try again"
-            text += "." if event.posted else ", or pick another channel with `/pushevent edit`."
-            await interaction.followup.send(embed=fail_embed(text), ephemeral=True)
-            return
+            if picked is not None:
+                text += ", or pick another channel"
+            elif event.posted is None:
+                text += ", or pick another channel with `/pushevent edit`"
+            raise ResolveError(f"{text}.")
         after = await keep_up(bot, event, now)  # the standings link to the winners
         if after is not None:
-            await self._redraw(interaction, after, now)
+            try:
+                await self._redraw(interaction, after, now)
+            except discord.HTTPException as e:  # closed while the leader was asked for a channel
+                log.info("Couldn't show the results of push event %s again: %s", event.id, e)
         if event.posted is None:
             text = f"Posted the winners in <#{channel_id}>."
+        elif posts.not_public(event) and channel_id != event.winners_channel_id:
+            text = f"Moved the winners to <#{channel_id}>."
         elif due:
             text = f"Updated the winners in <#{channel_id}>."
         elif message_id != event.winners_message_id:  # it had been deleted
             text = f"Posted the winners in <#{channel_id}> again."
         else:
             text = f"The winners' post in <#{channel_id}> is up to date."
-        lines = [text, left, posts.pay_note(event, r.standings, now)]
-        await interaction.followup.send(embed=done(event, "\n".join(filter(None, lines))), ephemeral=True)
+        return "\n".join(filter(None, [text, left, posts.pay_note(event, r.standings, now)]))
+
+    @discord.ui.button(label="Copy as text", style=discord.ButtonStyle.secondary)
+    async def copy(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await require(interaction)
+        await interaction.response.defer()
+        now = _now()
+        try:
+            r, same = await self._read(interaction, now)
+        except ResolveError as e:
+            await interaction.followup.send(embed=fail_embed(str(e)), ephemeral=True)
+            return
+        if not same:
+            await send_results(interaction, r, now, notice=CHECK_AGAIN)
+            return
+        *above, last = posts.winners_text(r.event, r.standings, r.clan)
+        for page in above:
+            await interaction.followup.send(page, ephemeral=True, allowed_mentions=NO_PINGS)
+        it = "each text" if above else "the text"
+        how = f"📋 For your own post, right-click {it} above (or hold it on a phone) and pick **Copy Text**."
+        hint = discord.Embed(description=how, color=r.color)
+        await interaction.followup.send(last, embed=hint, ephemeral=True, allowed_mentions=NO_PINGS)
+
+
+class WinnersPicker(ChannelPicker):
+    """Where to post the winners of an event without a public channel. ``pressed``: the press of the
+    button under ``results`` that asked."""
+
+    def __init__(self, results: ResultsView, pressed: discord.Interaction, color: discord.Color) -> None:
+        super().__init__("the winners", color=color)
+        self.results, self.pressed = results, pressed
+
+    async def post(self, interaction: discord.Interaction, channel) -> str:
+        check_can_post(interaction, channel)
+        await interaction.response.defer()
+        return await self.results.publish(self.pressed, channel.id) or ""
 
 
 def decision_text(entrant: Entrant, decision: str | None, r: Reading) -> str:

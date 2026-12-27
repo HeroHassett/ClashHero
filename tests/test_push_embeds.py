@@ -1202,7 +1202,10 @@ def test_results_that_arent_in_the_leaders_channel_yet_say_so():
 
 def test_the_results_say_why_the_winners_cant_be_posted_yet():
     """The button is only greyed out: every reason of ``blocked`` has to be on the page."""
-    wait = "**Post winners** works once the season is over and the game has published its final ranking."
+    wait = (
+        "**Post winners** and **Copy as text** work once the season is over and the game has published "
+        "its final ranking."
+    )
     undecided = final(ALICE, UNSURE, CARA, known_from=LATE_START)[1]
     for fx, now, why, said in (
         (facts(ALICE), MID + timedelta(hours=1), "season", wait),

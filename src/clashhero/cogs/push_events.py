@@ -102,8 +102,9 @@ async def event_autocomplete(
 
 def settled(event: PushEvent, now: datetime) -> bool:
     """Nothing more is coming, and nothing's left to do: the winners are posted, and their CWL check or
-    the game's last corrections are behind them."""
-    if event.posted is None:
+    the game's last corrections are behind them. Without a public channel, the leaders may have announced
+    the winners themselves."""
+    if event.posted is None and event.public:
         return False
     if event.cwl_check and event.posted != "[]":
         return event.cwl_sent and now >= repo.cwl_check_at(event.season) + ACT_WITHIN
@@ -207,8 +208,8 @@ class PushEvents(BaseCog):
 
     @pushevent.command(name="create", description="Set up prizes for a season's best finishes in the clan")
     @app_commands.describe(
-        channel="Where the standings and the winners go",
         leaders_channel="Where the leaders' results go when the season ends",
+        channel="Where everyone sees the standings and the winners (default: only the leaders see them)",
         clan=CLAN_OPTION,
         season=SEASON_OPTION,
         cwl_check="Check the winners for missed CWL attacks before you pay (default: yes)",
@@ -218,14 +219,15 @@ class PushEvents(BaseCog):
     async def create(
         self,
         interaction: discord.Interaction,
-        channel: discord.TextChannel,
         leaders_channel: discord.TextChannel,
+        channel: discord.TextChannel | None = None,
         clan: str | None = None,
         season: str | None = None,
         cwl_check: bool = True,
     ) -> None:
-        check_can_post(interaction, channel)
-        check_can_post(interaction, leaders_channel)
+        channel = channel or leaders_channel
+        for picked in (channel, leaders_channel):
+            check_can_post(interaction, picked)
         tag = await resolve_clan(interaction, clan)
         window = pick_season(season, views._now())
         if any(
@@ -272,10 +274,13 @@ class PushEvents(BaseCog):
         for picked in (channel, leaders_channel):
             if picked is not None:
                 check_can_post(interaction, picked)
+        leaders_id = leaders_channel.id if leaders_channel else old.leaders_channel_id
+        # Standings that aren't public stay with the leaders.
+        standings_id = old.channel_id if old.public else leaders_id
         new = replace(
             old,
-            channel_id=channel.id if channel else old.channel_id,
-            leaders_channel_id=leaders_channel.id if leaders_channel else old.leaders_channel_id,
+            channel_id=channel.id if channel else standings_id,
+            leaders_channel_id=leaders_id,
             cwl_check=old.cwl_check if cwl_check is None else cwl_check,
         )
         await interaction.response.send_modal(views.PushForm(new, views.FormText.of(old)))

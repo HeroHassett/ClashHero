@@ -102,6 +102,7 @@ class World:
         self.post, self.leaders = Channel(POST), Channel(LEADERS, private=True)
         self.bot = Bot(db, [self.post, self.leaders])
         self.cog = cog_mod.PushEvents(self.bot)
+        self.leaders_only = False  # events are set up without a public channel
         self.at(MID)
 
     def at(self, now):
@@ -188,7 +189,8 @@ class World:
         return it
 
     async def form(self, **options):
-        it = await self.run("create", self.post, self.leaders, **options)
+        channels = () if self.leaders_only else (self.post,)
+        it = await self.run("create", self.leaders, *channels, **options)
         return it.response.last("modal")["modal"]
 
     async def preview(self, **typed):
@@ -593,11 +595,13 @@ async def test_the_preview_leaves_room_for_the_checks(world, monkeypatch):
     assert sum(map(len, embeds(it.original_edits[-1]))) <= 1800
 
 
-async def test_leaders_results_among_the_standings_are_pointed_out(world):
-    world.post.private = True  # members only: "everyone" can't read it, but the players can
-    it = await world.run("create", world.post, world.post)
-    it = await world.submit(it.response.last("modal")["modal"], clan_prizes=PRIZES)
-    assert "same channel as the standings" in said(it)
+async def test_results_that_everyone_could_read_are_pointed_out(world):
+    warning = "Everyone can read <#200>, where the leaders' results go."
+    assert warning not in said((await world.preview())[0])
+    world.leaders.private = False
+    assert warning in said((await world.preview())[0])
+    world.leaders_only = True
+    assert warning in said((await world.preview())[0])
 
 
 def _slow_posts(monkeypatch):
@@ -2215,3 +2219,282 @@ async def test_what_makes_an_event_settled(world):
     ):
         event = views.replace(event, posted=posted, cwl_check=cwl_check, cwl_sent=cwl_sent)
         assert cog_mod.settled(event, now) is done, (posted, cwl_check, cwl_sent, now)
+
+
+# ------------------------------------------------------------------ without a public channel
+
+
+@pytest.fixture
+async def private(world):
+    """The same server, whose leaders set events up without a public channel."""
+    world.leaders_only = True
+    return world
+
+
+async def _pick(world, asked, channel, user=LEADER):
+    """Pick a channel in the menu that ``asked`` where to post the winners."""
+    picker, it = last_view(asked), world.act(user)
+    picker.channel_select._values = [NS(id=channel.id)]
+    await picker.pick(it)
+    return it
+
+
+async def _ask(world, label="Post winners"):
+    """Press the button under the results of an event without a public channel."""
+    it = await world.press(last_view(await world.run("results")), label)
+    assert "📨 Where should I post **the winners**?" in said(it)
+    return it
+
+
+async def test_without_a_public_channel_everything_goes_to_the_leaders(private):
+    it, view = await private.preview()
+    assert "**Post it** puts the standings in <#200>. The results go there too after the season." in said(it)
+    assert "Nothing is public" in said(it) and "Worth a look" not in said(it)
+    done = await private.press(view, "Post it")
+    assert "Posted the standings in <#200>." in said(done) and "The leaders' results go there too" in said(
+        done
+    )
+    await private.end_season()
+    await private.tick()
+    await private.tick(SEASON.end + timedelta(days=40))
+    titles = [embeds(kw)[0].title for _, kw in private.leaders.sent]
+    assert [t.split(" · ")[0] for t in titles] == ["Push event", "Push event results", "Push event CWL check"]
+    assert private.post.sent == []
+
+
+@pytest.mark.parametrize(
+    ("now", "says"),
+    [
+        (
+            SEASON.end + timedelta(minutes=5),
+            "go there too once the game has published the season's final rank",
+        ),
+        (OVER, "**Post it** puts the standings and the leaders' results in <#200>."),
+    ],
+)
+async def test_the_preview_says_where_the_results_of_a_season_thats_over_go(private, now, says):
+    if now == OVER:
+        await private.end_season()
+    private.at(now)
+    form = await private.form(season="last")
+    it = await private.submit(form, clan_prizes=PRIZES)
+    assert says in said(it) and "Nothing is public" in said(it)
+
+
+async def test_the_winners_go_where_a_leader_says(private):
+    eid = await private.create()
+    await private.end_season()
+    await private.tick()
+    before = len(private.leaders.sent)
+    it = await private.run("results")
+    assert "Nothing is public yet. **Post winners** asks you for the channel" in said(it)
+    asked = await private.press(last_view(it), "Post winners")
+    assert "📨 Where should I post **the winners**?" in said(asked)
+    assert (await private.event(eid)).posted is None and private.post.sent == []
+    done = await _pick(private, asked, private.post)
+    assert "Posted the winners in <#100>." in said(done) and done.original_edits[-1]["view"] is None
+    event = await private.event(eid)
+    assert (event.winners_channel_id, event.channel_id) == (POST, LEADERS)
+    assert "Alice" in text(embeds(private.post.sent[-1][1])[0]) and len(private.leaders.sent) == before
+    # The standings link to it, and the results it was asked from say where it is.
+    assert str(event.winners_message_id) in shows(private.leaders.messages[event.message_id])
+    assert "are posted in <#100>, and nothing has changed since" in said(asked)
+    assert [b.label for b in asked.original_edits[-1]["view"].children] == ["Update winners", "Copy as text"]
+
+
+async def test_public_winners_are_updated_without_asking_again(private):
+    eid = await private.create()
+    await private.end_season()
+    await _pick(private, await _ask(private), private.post)
+    await private.run("decide", "#PQ0", "skip")
+    it = await private.press(last_view(await private.run("results")), "Update winners")
+    assert "Updated the winners in <#100>." in said(it) and len(private.post.sent) == 1
+    event = await private.event(eid)
+    assert "Alice" not in shows(private.post.messages[event.winners_message_id])
+    # Deleted: a leader says where it goes, as for the first one.
+    private.post.messages[event.winners_message_id].deleted = True
+    it = await private.run("results")
+    assert "If the post was deleted, **Update winners** asks you where to post it." in said(it)
+    it = await _pick(private, await _ask(private, "Update winners"), private.post)
+    assert "Posted the winners in <#100> again." in said(it) and len(private.post.sent) == 2
+
+
+async def test_winners_whose_channel_is_gone_are_asked_about_again(private):
+    eid = await private.create()
+    await private.end_season()
+    await _pick(private, await _ask(private), private.post)
+    del private.bot.channels[POST]
+    other = private.bot.channels[300] = Channel(300)
+    await _pick(private, await _ask(private, "Update winners"), other)
+    assert (await private.event(eid)).winners_channel_id == 300 and len(other.sent) == 1
+
+
+async def test_winners_in_the_leaders_channel_can_still_go_public(private):
+    eid = await private.create()
+    await private.end_season()
+    await _pick(private, await _ask(private), private.leaders)
+    first = await private.event(eid)
+    assert first.winners_channel_id == LEADERS
+    it = await private.run("results")
+    assert "**Update winners** asks you for a channel, so they can still go public." in said(it)
+    # A correction can stay there too: it's edited in place.
+    await private.run("decide", "#PQ0", "skip")
+    it = await private.run("results")
+    assert "**Update winners** asks you for a channel, then corrects the post or moves it there." in said(it)
+    done = await _pick(private, await _ask(private, "Update winners"), private.leaders)
+    assert "Updated the winners in <#200>." in said(done)
+    assert (await private.event(eid)).winners_message_id == first.winners_message_id
+    done = await _pick(private, await _ask(private, "Update winners"), private.post)
+    event = await private.event(eid)
+    assert event.winners_channel_id == POST and "Moved the winners to <#100>." in said(done)
+    assert private.leaders.messages[first.winners_message_id].deleted
+
+
+async def test_winners_in_the_leaders_channel_follow_the_standings_when_those_go_public(private):
+    eid = await private.create()
+    await private.end_season()
+    await _pick(private, await _ask(private), private.leaders)
+    first = await private.event(eid)
+    await _save_edit(private, private.post)
+    it = await private.run("results")
+    view = last_view(it)
+    assert "**Update winners** moves the post to <#100>." in said(it)
+    assert button(view, "Update winners").style is discord.ButtonStyle.success
+    done = await private.press(view, "Update winners")
+    assert "Moved the winners to <#100>." in said(done)
+    assert (await private.event(eid)).winners_channel_id == POST
+    assert private.leaders.messages[first.winners_message_id].deleted
+
+
+async def test_a_channel_that_wont_do_can_be_replaced_by_another(private):
+    eid = await private.create()
+    await private.end_season()
+    asked = await _ask(private)
+    private.post.down = True
+    with pytest.raises(ResolveError, match="<#100>"):
+        await _pick(private, asked, private.post)
+    with pytest.raises(ResolveError, match="can't see that channel"):
+        await _pick(private, asked, Channel(400))
+    assert (await private.event(eid)).posted is None
+    other = private.bot.channels[300] = Channel(300)
+    await _pick(private, asked, other)
+    assert (await private.event(eid)).winners_channel_id == 300
+
+
+async def test_the_winners_are_posted_even_when_the_results_were_closed_meanwhile(private):
+    """The leader is asked for a channel in a message of its own, and may close the results before."""
+    eid = await private.create()
+    await private.end_season()
+    asked = await _ask(private)
+
+    async def closed(**kw):
+        raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Message")
+
+    asked.edit_original_response = closed
+    done = await _pick(private, asked, private.post)
+    assert "Posted the winners in <#100>." in said(done) and done.original_edits[-1]["view"] is None
+    assert (await private.event(eid)).winners_channel_id == POST and len(private.post.sent) == 1
+
+
+async def test_only_managers_can_say_where(private):
+    eid = await private.create()
+    await private.end_season()
+    asked = await _ask(private)
+    with pytest.raises(MissingManagerRole):
+        await _pick(private, asked, private.post, user=PLAYER)
+    assert (await private.event(eid)).posted is None
+
+
+async def test_winners_that_changed_while_a_leader_was_asked_arent_posted(private):
+    eid = await private.create()
+    await private.end_season()
+    asked = await _ask(private)
+    await private.run("decide", "#PQ0", "skip")
+    with pytest.raises(ResolveError, match="The results have changed since you opened them"):
+        await _pick(private, asked, private.post)
+    assert (await private.event(eid)).posted is None and private.post.sent == []
+
+
+async def test_a_new_leaders_channel_takes_the_standings_along(private):
+    eid = await private.create()
+    old = (await private.event(eid)).message_id
+    other = private.bot.channels[300] = Channel(300, private=True)
+    await _save_edit(private, leaders_channel=other)
+    event = await private.event(eid)
+    assert (event.channel_id, event.leaders_channel_id) == (300, 300)
+    assert len(other.sent) == 1 and private.leaders.messages[old].deleted
+
+
+async def test_the_standings_can_go_public_and_back(private):
+    eid = await private.create()
+    await _save_edit(private, private.post)
+    event = await private.event(eid)
+    assert (event.channel_id, event.leaders_channel_id) == (POST, LEADERS) and event.public
+    other = private.bot.channels[300] = Channel(300, private=True)
+    await _save_edit(private, leaders_channel=other)  # public standings stay where they are
+    event = await private.event(eid)
+    assert (event.channel_id, event.leaders_channel_id) == (POST, 300)
+    await _save_edit(private, other)
+    assert not (await private.event(eid)).public
+
+
+async def test_an_event_leaders_announce_themselves_gives_way_to_the_next_one(private):
+    """Nobody presses Post winners for it, so nothing else would tell that it's done."""
+    event = await private.event(await private.create())
+    checked = views.replace(event, cwl_sent=True)
+    late = repo.cwl_check_at(event.season) + cog_mod.ACT_WITHIN
+    assert cog_mod.settled(checked, late) and not cog_mod.settled(checked, late - timedelta(minutes=1))
+    assert not cog_mod.settled(event, late)  # the CWL check hasn't been sent
+    public = views.replace(checked, channel_id=POST)
+    assert not cog_mod.settled(public, late)  # its winners are still to be posted
+
+
+# ------------------------------------------------------------------ the winners as text
+
+
+async def test_the_winners_can_be_copied_as_text(world):
+    await world.create()
+    it = await world.run("results")
+    assert button(last_view(it), "Copy as text").disabled  # there are no winners yet
+    await world.end_season()
+    await world.db.execute("UPDATE players SET name = '@everyone' WHERE player_tag = '#PQ2'")
+    it = await world.press(last_view(await world.run("results")), "Copy as text")
+    ((copy, kw),) = it.followup.sent
+    assert kw[
+        "ephemeral"
+    ] and "right-click the text above (or hold it on a phone) and pick **Copy Text**" in said(it)
+    assert copy.startswith("**Test Clan · Push event winners · Nov 30 – Dec 28, 2026**\n")
+    assert "🥇 **Alice** · **$70** ($50 + $20)\n-# 🏆 5,414 · global #219 · #PQ0" in copy
+    assert "@everyone" not in copy and "@\u200beveryone" in copy  # it would ping the whole server
+    assert "http" not in copy and "<:" not in copy and "<t:" not in copy
+    assert world.post.sent[1:] == [] and (await world.db.fetchval("SELECT posted FROM push_events")) is None
+
+
+async def test_text_of_other_winners_than_the_leader_saw_isnt_given(world):
+    await world.create()
+    await world.end_season()
+    view = last_view(await world.run("results"))
+    await world.run("decide", "#PQ0", "skip")
+    it = await world.press(view, "Copy as text")
+    assert "The results have changed since you opened them." in said(it)
+    assert not any(content for content, _ in it.followup.sent)
+
+
+async def test_only_managers_can_copy_the_winners(world):
+    await world.create()
+    await world.end_season()
+    view = last_view(await world.run("results"))
+    with pytest.raises(MissingManagerRole):
+        await world.press(view, "Copy as text", user=PLAYER)
+
+
+async def test_a_long_list_to_copy_comes_in_several_messages(world):
+    await world.create()
+    await world.end_season()
+    many = "A name as long as they get in the game " * 14  # so that three winners fill more than one message
+    await world.db.execute("UPDATE players SET name = ?", (many,))
+    it = await world.press(last_view(await world.run("results")), "Copy as text")
+    copies = [content for content, _ in it.followup.sent]
+    assert len(copies) > 1 and all(0 < len(c) <= 2000 for c in copies)
+    assert "right-click each text above" in said(it)
+    assert all(kw["ephemeral"] for _, kw in it.followup.sent)
