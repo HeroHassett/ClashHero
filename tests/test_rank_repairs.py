@@ -1,9 +1,13 @@
 """The one-time repairs of ClashHero's stored nightly Legend I rankings."""
 
+from datetime import UTC, datetime
+
 from clashhero.db.database import ONE_TIME_FIXES
 from clashhero.repos import ranks
 
 START = next(i for i, sql in enumerate(ONE_TIME_FIXES) if "idle_rank_fix" in sql)
+TIES = next(i for i, sql in enumerate(ONE_TIME_FIXES) if "AS first" in sql)
+NOW = datetime(2026, 12, 11, 4, 30, tzinfo=UTC)
 WED, THU, FRI, SAT = "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12"
 
 
@@ -14,7 +18,7 @@ async def repair(db):
 
 async def store_night(db, legend_day, **trophies):
     """A night's ranking as it was stored before idle accounts were left out."""
-    ranked = ranks.competition_ranks((f"#{tag}", t) for tag, t in trophies.items())
+    ranked = ranks.rank_by_trophies((f"#{tag}", t) for tag, t in trophies.items())
     await db.executemany(
         "INSERT INTO legend_day_full_ranks (legend_day, player_tag, rank, trophies) VALUES (?, ?, ?, ?)",
         [(legend_day, *r) for r in ranked],
@@ -106,7 +110,7 @@ async def test_a_rank_from_before_the_last_battles_follows_the_days_end(db):
     await follow(db, "ME", THU, 4972, 4980, 8)
     await repair(db)
     assert (await night(db, WED))["ME"] == (2, 4972)
-    assert (await night(db, WED))["B"] == (3 - 1, 4950)  # the others stay as read, without the idle one
+    assert (await night(db, WED))["B"] == (3, 4950)  # behind them now, and without the idle one
 
 
 async def test_a_day_that_ended_under_the_weekly_floor_counts_as_certain_too(db):
@@ -180,3 +184,20 @@ async def test_top_200_lists_read_hours_too_early_go(db):
     assert await ranks.eod_ranks(db, "#A", days[0], days[-1]) == {
         "2026-11-08": 101, "2026-11-30": 104, "2026-12-01": 105, "2026-12-03": 107
     }  # fmt: skip
+
+
+async def test_equal_trophies_move_to_the_middle_of_their_places(db):
+    """They all had the first of them. The game's order counts where its top 200 of that day has it."""
+    for day in (WED, THU):
+        await db.executemany(
+            "INSERT INTO legend_day_full_ranks (legend_day, player_tag, rank, trophies) VALUES (?, ?, ?, ?)",
+            [(day, "#TOP", 1, 5400), *((day, f"#{x}", 2, 5300) for x in "ABCDE"), (day, "#X", 7, 5200),
+             (day, "#IDLE", 0, 5000), (day, "#Y", 8, 4990), (day, "#Z", 8, 4990)],
+        )  # fmt: skip
+    games = [{"tag": "#A", "rank": 6, "trophies": 5300}, {"tag": "#B", "rank": 3, "trophies": 5260}]
+    await ranks.store_rankings(db, games, THU, NOW)
+    await db.execute(f"PRAGMA user_version = {TIES}")
+    await db._run_one_time_fixes()
+    rest = {"TOP": (1, 5400), "X": (7, 5200), "IDLE": (0, 5000), "Y": (8, 4990), "Z": (8, 4990)}
+    assert await night(db, WED) == {**rest, **{x: (4, 5300) for x in "ABCDE"}}
+    assert await night(db, THU) == {**rest, "A": (6, 5300), **{x: (4, 5300) for x in "BCDE"}}

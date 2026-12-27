@@ -403,7 +403,7 @@ async def test_a_normal_win_doesnt_take_an_auto_defenses_place(game):
 async def rank(game, day, trophies):
     """The bot's own ranking of ``day``, read just before the reset, with Alice at ``trophies``."""
     others = [(f"#X{i}", 5900 - 10 * i) for i in range(300)]
-    ranked = ranks.competition_ranks([("#A", trophies), *others])
+    ranked = ranks.rank_by_trophies([("#A", trophies), *others])
     await ranks.store_full_ranking(game.bot.db, f"2026-{day}", ranked)
 
 

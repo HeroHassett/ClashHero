@@ -215,8 +215,10 @@ async def test_a_day_ends_where_its_battles_lead_and_the_next_began(db):
     assert await place(db, THU) == (5, 4966)
 
 
-async def test_a_day_that_was_right_keeps_its_place_in_the_ranking(db):
-    """Players with the same trophies stand one after the other there."""
+async def test_a_day_that_was_right_keeps_its_place_in_the_ranking(db, monkeypatch):
+    """Players with the same trophies stand one after the other there. (A later repair evens them out.)"""
+    this_one = ONE_TIME_FIXES[: ONE_TIME_FIXES.index("DROP TABLE day_sum_fix") + 1]
+    monkeypatch.setattr("clashhero.db.database.ONE_TIME_FIXES", this_one)
     await store(db, THU, 5000, 5190, attacks=[40] * 8, defenses=[-20] * 5 + [-10] * 3)
     await ranking(db, THU, 5190)
     await repair(db)

@@ -312,6 +312,16 @@ ONE_TIME_FIXES = (
     "DROP TABLE total_fix",
     "DROP TABLE week_fix",
     "DROP TABLE day_sum_fix",
+    # In ClashHero's nightly rankings everyone with equal trophies had the first of their places. They get
+    # the middle, or the game's own place where its top 200 of that day has them with these trophies
+    # (repos.ranks._in_tie).
+    "UPDATE legend_day_full_ranks SET rank = n.rank FROM (SELECT t.player_tag, t.legend_day, CASE WHEN "
+    "g.rank BETWEEN t.first AND t.first + t.tied - 1 THEN g.rank ELSE t.first + (t.tied - 1) / 2 END AS rank "
+    "FROM (SELECT player_tag, legend_day, trophies, RANK() OVER (PARTITION BY legend_day ORDER BY trophies "
+    "DESC) AS first, COUNT(*) OVER (PARTITION BY legend_day, trophies) AS tied FROM legend_day_full_ranks "
+    "WHERE rank > 0) t LEFT JOIN legend_day_ranks g ON g.player_tag = t.player_tag AND g.legend_day = "
+    "t.legend_day AND g.trophies = t.trophies) n WHERE n.player_tag = legend_day_full_ranks.player_tag "
+    "AND n.legend_day = legend_day_full_ranks.legend_day AND n.rank != legend_day_full_ranks.rank",
 )
 
 

@@ -415,9 +415,34 @@ async def test_a_season_it_cant_read_doesnt_stop_the_others(game):
     assert await ranks.stored_seasons(game.db) == {NEW}
 
 
-def test_competition_ranks():
-    ranked = ranks.competition_ranks([("#C", 5000), ("#A", 5100), ("#B", 5000), ("#D", 4990)])
-    assert ranked == [("#A", 1, 5100), ("#B", 2, 5000), ("#C", 2, 5000), ("#D", 4, 4990)]
+def test_players_are_ranked_by_trophies():
+    ranked = ranks.rank_by_trophies([("#C", 4995), ("#A", 5100), ("#B", 5000), ("#D", 4990)])
+    assert ranked == [("#A", 1, 5100), ("#B", 2, 5000), ("#C", 3, 4995), ("#D", 4, 4990)]
+
+
+def test_equal_trophies_get_the_middle_of_their_places():
+    """The game gives each of them a rank of their own, in an order it doesn't publish."""
+    cups = {"#TOP": 5100, "#A": 5000, "#B": 5000, "#C": 5000, "#D": 4990, "#E": 4990, "#LAST": 4980}
+    ranked = {tag: rank for tag, rank, _ in ranks.rank_by_trophies(cups.items())}
+    assert ranked == {"#TOP": 1, "#A": 3, "#B": 3, "#C": 3, "#D": 5, "#E": 5, "#LAST": 7}
+
+
+def test_a_player_in_a_big_tie_isnt_ranked_as_the_first_of_it():
+    """1,727 players had more, and 14 had the same: the game's rank was 1,733, the bot's 1,728."""
+    players = [(f"#UP{i}", 5300) for i in range(1727)] + [(f"#T{i}", 5228) for i in range(14)]
+    assert {rank for _, rank, trophies in ranks.rank_by_trophies(players) if trophies == 5228} == {1734}
+
+
+def test_equal_trophies_are_in_the_games_order_where_it_tells():
+    """Its top 200 was read some minutes before or after ours: a place outside the tie doesn't count, nor
+    does the place of a player who had other trophies then."""
+    players = [("#TOP", 6100), *((tag, 6000) for tag in ("#A", "#B", "#C")), ("#LAST", 5900)]
+    tops = {"#C": (2, 6000), "#A": (3, 6000), "#B": (4, 6000), "#TOP": (1, 6090), "#LAST": (5, 5900)}
+    ranked = {tag: rank for tag, rank, _ in ranks.rank_by_trophies(players, tops)}
+    assert ranked == {"#TOP": 1, "#C": 2, "#A": 3, "#B": 4, "#LAST": 5}
+    tops = {"#C": (7, 6000), "#A": (2, 5960)}
+    ranked = {tag: rank for tag, rank, _ in ranks.rank_by_trophies(players, tops)}
+    assert ranked == {"#TOP": 1, "#C": 3, "#A": 3, "#B": 3, "#LAST": 5}
 
 
 async def test_full_ranking_wins_over_the_top_200(db):
@@ -462,7 +487,7 @@ DAY = "2026-12-03"  # in the season of 2026-11-30
 
 async def rank_day(db, legend_day, **trophies):
     """One night's ranking, as the collector stores it: ``A=5100`` is player #A."""
-    ranked = ranks.competition_ranks((f"#{tag}", t) for tag, t in trophies.items())
+    ranked = ranks.rank_by_trophies((f"#{tag}", t) for tag, t in trophies.items())
     return await ranks.store_full_ranking(db, legend_day, ranked)
 
 
@@ -536,6 +561,44 @@ async def test_an_idle_account_whose_day_end_moves_gets_a_rank(db):
     assert await shown_ranks(db, DAY, "ME") == [3]
 
 
+async def test_idle_accounts_arent_part_of_a_tie_at_5000(db):
+    for tag in ("A", "B", "C"):
+        await fought(db, tag, "2026-11-30", "legend")
+    await rank_day(db, DAY, TOP=5100, IDLE=5000, IDLE2=5000, IDLE3=5000, A=5000, B=5000, C=5000, LAST=4990)
+    assert await shown_ranks(db, DAY, "TOP", "A", "B", "C", "LAST") == [1, 3, 3, 3, 5]
+
+
+async def test_a_day_end_that_moves_into_a_tie_gets_the_middle_of_it(db):
+    await rank_day(db, DAY, TOP=5100, A=4990, B=4990, C=4990, D=4990, ME=4950)
+    assert await ranks.place(db, DAY, 4990, "#X") == 4  # with the four there: 2 to 6
+    assert await ranks.place(db, DAY, 4990, "#A") == 3  # themselves: 2 to 5
+    assert await ranks.place(db, DAY, 4995, "#ME") == 2
+    await ranks.follow_day_end(db, "#ME", DAY, 4990)
+    assert await shown_ranks(db, DAY, "ME") == [4]
+
+
+async def test_a_day_end_takes_the_games_place_in_a_tie(db):
+    """The game's top 200 of that day has the player with these trophies."""
+    await rank_day(db, DAY, TOP=5900, A=5880, B=5880, C=5880, ME=5840)
+    await ranks.store_rankings(db, [{"tag": "#ME", "rank": 5, "trophies": 5880}], DAY, NOW)
+    assert await ranks.place(db, DAY, 5880, "#ME") == 5
+    await ranks.follow_day_end(db, "#ME", DAY, 5880)
+    assert await ranks.eod_rank(db, "#ME", DAY) == 5
+    await ranks.store_rankings(db, [{"tag": "#ME", "rank": 2, "trophies": 5890}], DAY, NOW)
+    assert await ranks.place(db, DAY, 5880, "#ME") == 3  # they had others then
+    await ranks.follow_day_end(db, "#ME", DAY, 5840)
+    assert await ranks.eod_rank(db, "#ME", DAY) == 5  # last of five
+    await ranks.follow_day_end(db, "#ME", DAY, 5900)
+    assert await ranks.eod_rank(db, "#ME", DAY) == 1
+
+
+async def test_a_day_without_a_ranking_has_no_places(db):
+    await rank_day(db, DAY, A=5100)
+    assert await ranks.place(db, "2026-12-04", 5000, "#ME") is None
+    await ranks.follow_day_end(db, "#ME", "2026-12-04", 5000)
+    assert await ranks.eod_ranks(db, "#ME", "2026-11-30", "2026-12-31") == {}
+
+
 async def test_legend_one_candidates(db):
     await ranks.store_season_finishes(db, "v2-2026-09-28T05:00:00Z", items(("#OLD", 1)))
     await ranks.store_season_finishes(db, "v2-2026-10-26T05:00:00Z", items(("#FIN", 1)))
@@ -572,8 +635,13 @@ async def test_collector_ranks_legend_one(setup):  # noqa: F811
             return {"tag": tag, "trophies": trophies, "leagueTier": {"name": name}}
 
     coc_client.http = Http()
-    ranked = await col.build_legend_ranking(datetime(2026, 11, 8, 4, 48, tzinfo=UTC))
+    at = datetime(2026, 11, 8, 4, 48, tzinfo=UTC)
+    ranked = await col.build_legend_ranking(at)
     assert ranked == [("#B", 1, 5200), ("#A", 2, 5100)]  # Legend II and missing players left out
+    # Equal trophies are in the order of the day's top 200, as far as the game published it.
+    league["#A"] = league["#B"]
+    await ranks.store_rankings(bot.db, [{"tag": "#B", "rank": 2, "trophies": 5200}], "2026-11-07", at)
+    assert sorted(await col.build_legend_ranking(at)) == [("#A", 1, 5200), ("#B", 2, 5200)]
     # Past the reset deadline nothing more is read.
     assert await col.build_legend_ranking(datetime(2026, 11, 8, 4, 59, 45, tzinfo=UTC)) == []
 
