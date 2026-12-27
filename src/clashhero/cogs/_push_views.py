@@ -21,7 +21,7 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs import _push_embeds as posts
-from clashhero.cogs._base import check_can_post, send_error
+from clashhero.cogs._base import check_can_post, rights_in, send_error
 from clashhero.cogs._roster_views import ChannelPicker, EphemeralView, md_name, names_text
 from clashhero.repos import push_events as repo
 from clashhero.repos.push_rules import (
@@ -46,6 +46,7 @@ from clashhero.services.outbox import (
     Undelivered,
     not_updated,
     on_server,
+    open_channel,
     send_to_channel,
 )
 from clashhero.utils.checks import require
@@ -203,17 +204,20 @@ async def _edit(
     embeds: list[discord.Embed],
     *,
     lost: tuple[type[discord.HTTPException], ...] = (discord.NotFound,),
+    unreachable: bool | None = None,
 ) -> bool | None:
     """Make a posted message show ``embeds`` (nothing to do when it already does). False: it was
-    deleted, or whatever else ``lost`` names. None: it couldn't be edited now."""
+    deleted, or whatever else ``lost`` names. None: it couldn't be edited now. ``unreachable``: what it
+    is when the bot can't get into its channel or thread, which may be deleted, hidden or locked."""
     shown, content = _state().shown, _content(embeds)
     if shown.get(key) == (message_id, content):
         return True
     shown.pop(key, None)  # it shows something else until the edit below went through
-    channel = bot.get_channel(channel_id)
-    if channel is None:
-        return None
     try:
+        try:
+            channel = await open_channel(bot, channel_id)
+        except (discord.NotFound, discord.Forbidden):
+            return unreachable
         await channel.get_partial_message(message_id).edit(embeds=embeds)
     except lost:
         return False
@@ -237,9 +241,10 @@ async def _show(
     a channel either, it had to be sent and ``channel_id`` is None."""
     _state().shown.pop(key, None)  # look at the post itself: it may have been deleted since
     old_channel, message_id = at
-    if message_id is not None and bot.get_channel(old_channel) is not None:
+    if message_id is not None:
         locked = (discord.Forbidden,) if old_channel != channel_id else ()
-        edited = await _edit(bot, key, old_channel, message_id, embeds, lost=(discord.NotFound, *locked))
+        lost = (discord.NotFound, *locked)
+        edited = await _edit(bot, key, old_channel, message_id, embeds, lost=lost, unreachable=False)
         if edited is not False:
             return old_channel, message_id if edited else None
     if channel_id is None:
@@ -250,15 +255,16 @@ async def _show(
 
 async def _delete(bot, channel_id: int | None, message_id: int | None) -> str:
     """Delete an old post. What to tell the leader when it's still there, or ""."""
-    channel = bot.get_channel(channel_id) if channel_id and message_id else None
-    if channel is not None:
-        try:
-            await channel.get_partial_message(message_id).delete()
-        except discord.NotFound:
-            pass  # someone else deleted it
-        except discord.HTTPException as e:
-            log.info("Couldn't delete an old push event post: %s", e)
-            return f"I couldn't delete the old post in <#{channel_id}>: please delete it yourself."
+    if channel_id is None or message_id is None:
+        return ""
+    try:
+        channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+        await channel.get_partial_message(message_id).delete()  # works in an archived thread as well
+    except discord.NotFound:
+        pass  # someone else deleted it, or the whole channel
+    except FAILURES as e:
+        log.info("Couldn't delete an old push event post: %s", e)
+        return f"I couldn't delete the old post in <#{channel_id}>: please delete it yourself."
     return ""
 
 
@@ -508,11 +514,24 @@ async def read_form(bot, guild, event: PushEvent, text: FormText, now: datetime)
         repeated = [name for tag, name in listed if tag in typed.repeated]
         entrants = [Entrant(tag, name) for tag, name in listed]
     r = await read(bot, event, now, entrants)
-    warnings = _warnings(bot, guild, r, repeated, now, new=event.id is None)
+    warnings = _warnings(r, repeated, now, new=event.id is None)
+    if await _open_to_all(bot, guild, event.leaders_channel_id):
+        warnings.append(f"Everyone can read <#{event.leaders_channel_id}>, where the leaders' results go.")
     return Setup(event, text, tuple(listed), tuple(problems), tuple(warnings)), r
 
 
-def _warnings(bot, guild, r: Reading, repeated: Sequence[str], now: datetime, *, new: bool) -> list[str]:
+async def _open_to_all(bot, guild: discord.Guild, channel_id: int) -> bool:
+    """Whether everyone in the server can read a channel or thread. A private thread is only for those who
+    were added to it, wherever it is."""
+    there = (await rights_in(bot, [channel_id])).get(channel_id)
+    if there is None:
+        return False
+    channel, _ = there
+    private = isinstance(channel, discord.Thread) and channel.is_private()
+    return not private and channel.permissions_for(guild.default_role).view_channel
+
+
+def _warnings(r: Reading, repeated: Sequence[str], now: datetime, *, new: bool) -> list[str]:
     """What's worth a second look, though it can be right."""
     event, facts = r.event, r.facts
     out = posts.upside_down_lines(event)
@@ -537,9 +556,6 @@ def _warnings(bot, guild, r: Reading, repeated: Sequence[str], now: datetime, *,
             f"clan at {len(every) - known} of the season's {len(every)} daily resets, so the leaders "
             + ("may have to decide on some players." if some else "will have to decide on every player.")
         )
-    leaders = bot.get_channel(event.leaders_channel_id)
-    if leaders is not None and leaders.permissions_for(guild.default_role).view_channel:
-        out.append(f"Everyone can read <#{event.leaders_channel_id}>, where the leaders' results go.")
     return out
 
 
@@ -971,6 +987,8 @@ class ResultsView(EphemeralView):
 class WinnersPicker(ChannelPicker):
     """Where to post the winners of an event without a public channel. ``pressed``: the press of the
     button under ``results`` that asked."""
+
+    threads = True
 
     def __init__(self, results: ResultsView, pressed: discord.Interaction, color: discord.Color) -> None:
         super().__init__("the winners", color=color)

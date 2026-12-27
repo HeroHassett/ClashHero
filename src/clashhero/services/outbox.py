@@ -321,6 +321,17 @@ async def send_to_channel(
     return await _post(bot, ("channel", channel_id), what, post, once, until, patience, known_as)
 
 
+async def open_channel(bot: ClashHeroBot, channel_id: int) -> Any:
+    """The channel or thread of a post that's about to be edited. One the bot doesn't know may be a thread
+    that Discord archived after some quiet days: nothing in it can be edited until it's open again, and
+    whoever may write there may open it, unless it's locked. Raises what Discord says when it's gone,
+    hidden or locked."""
+    channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+    if isinstance(channel, discord.Thread) and channel.archived:
+        channel = await channel.edit(archived=False)
+    return channel
+
+
 async def is_member(guild: discord.Guild | None, user_id: int) -> bool:
     """Whether the user is in the server now: its member list first, then Discord itself. Links
     count in every server, and anyone can make a server and add any clan to it, so check this

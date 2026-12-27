@@ -425,6 +425,7 @@ POST_PERMISSIONS = {
     "view_channel": "View Channel",
     "send_messages": "Send Messages",
     "send_messages_in_threads": "Send Messages in Threads",
+    "manage_threads": "Manage Threads",
     "embed_links": "Embed Links",
     "attach_files": "Attach Files",
 }
@@ -436,9 +437,13 @@ def missing_to_post(
     """What's missing for posting in ``channel``, by its names in Discord. View Channel, else Send
     Messages, stands alone: without it Discord takes the others away too, so nobody can tell which of
     them is really missing. ``embeds=False``: the posts are plain text; ``files``: with a picture."""
-    write = "send_messages_in_threads" if isinstance(channel, discord.Thread) else "send_messages"
+    write = ["send_messages"]
+    if isinstance(channel, discord.Thread):
+        write = ["send_messages_in_threads"]
+        if channel.locked:  # only those who may manage threads can write in it
+            write.append("manage_threads")
     content = [p for p, there in (("embed_links", embeds), ("attach_files", files)) if there]
-    for needed in (["view_channel"], [write], content):
+    for needed in (["view_channel"], write, content):
         if missing := [POST_PERMISSIONS[p] for p in needed if not getattr(perms, p)]:
             return missing
     return []
@@ -475,6 +480,47 @@ def check_can_post(
             f"I can't post {where}: I'm missing {and_list([f'**{name}**' for name in missing])}{there}. "
             f"Give the ClashHero role {that} in the channel's settings, then try again."
         )
+
+
+THREADS = [
+    discord.ChannelType.public_thread,
+    discord.ChannelType.private_thread,
+    discord.ChannelType.news_thread,
+]
+CHANNELS_AND_THREADS = [discord.ChannelType.text, discord.ChannelType.news, *THREADS]
+
+
+async def picked_channel(bot: Any, picked: Any) -> Any:
+    """The channel or thread somebody picked from a list of Discord's, which also has those the bot can't
+    see, and archived threads, which it doesn't know."""
+    rights = await rights_in(bot, [picked.id])
+    if picked.id not in rights:
+        raise ResolveError("Discord didn't answer in time. Try again in a moment.")
+    if (there := rights[picked.id]) is not None:
+        return there[0]
+    if picked.type in THREADS:
+        raise ResolveError(
+            "I can't see that thread. I need **View Channel** in the channel it's in, and somebody has to "
+            "mention me in it first if it's private."
+        )
+    raise ResolveError("I can't see that channel.")
+
+
+class _ChannelOrThread(app_commands.Transformer):
+    @property
+    def type(self) -> discord.AppCommandOptionType:
+        return discord.AppCommandOptionType.channel
+
+    @property
+    def channel_types(self) -> list[discord.ChannelType]:
+        return CHANNELS_AND_THREADS
+
+    async def transform(self, interaction: discord.Interaction, value: Any) -> Any:
+        return await picked_channel(interaction.client, value)
+
+
+# A command's option for a channel or a thread. discord.py's own fails for a thread that's archived.
+ChannelOrThread = app_commands.Transform[discord.TextChannel | discord.Thread, _ChannelOrThread]
 
 
 ASK_TIMEOUT = 1.5  # seconds to wait for what Discord is asked: a reply has to go out within 3

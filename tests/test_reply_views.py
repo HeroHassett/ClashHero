@@ -604,6 +604,7 @@ def test_plain_text_posts_need_no_embed_links():
 def test_a_thread_has_its_own_permission_to_write():
     """Send Messages does nothing in a thread: Send Messages in Threads is what counts there."""
     thread = discord.Thread.__new__(discord.Thread)
+    thread.locked = False
     writer = ("view_channel", "send_messages_in_threads", "embed_links")
     _base.check_can_post(used_in(thread, person=writer, bot=writer), None)
     with pytest.raises(ResolveError, match="You can't send messages here"):

@@ -17,7 +17,7 @@ from discord.ext import tasks
 from discord.utils import escape_markdown
 
 from clashhero.cogs import _push_views as views
-from clashhero.cogs._base import BaseCog, check_can_post, keep_running
+from clashhero.cogs._base import BaseCog, ChannelOrThread, check_can_post, keep_running
 from clashhero.cogs._options import CLAN_OPTION, SEASON_OPTION
 from clashhero.cogs._roster_views import clip_lines, md_name, names_text
 from clashhero.cogs.rosters import _ask
@@ -208,8 +208,8 @@ class PushEvents(BaseCog):
 
     @pushevent.command(name="create", description="Set up prizes for a season's best finishes in the clan")
     @app_commands.describe(
-        leaders_channel="Where the leaders' results go when the season ends",
-        channel="Where everyone sees the standings and the winners (default: only the leaders see them)",
+        leaders_channel="Channel or thread where the leaders' results go when the season ends",
+        channel="Channel or thread for the public standings and winners (default: only the leaders see them)",
         clan=CLAN_OPTION,
         season=SEASON_OPTION,
         cwl_check="Check the winners for missed CWL attacks before you pay (default: yes)",
@@ -219,8 +219,8 @@ class PushEvents(BaseCog):
     async def create(
         self,
         interaction: discord.Interaction,
-        leaders_channel: discord.TextChannel,
-        channel: discord.TextChannel | None = None,
+        leaders_channel: ChannelOrThread,
+        channel: ChannelOrThread | None = None,
         clan: str | None = None,
         season: str | None = None,
         cwl_check: bool = True,
@@ -255,8 +255,8 @@ class PushEvents(BaseCog):
 
     @pushevent.command(name="edit", description="Change a push event's prizes, days, note or channels")
     @app_commands.describe(
-        channel="Move the standings to another channel (default: no change)",
-        leaders_channel="Send the leaders' results to another channel (default: no change)",
+        channel="Move the standings to another channel or thread (default: no change)",
+        leaders_channel="Send the leaders' results to another channel or thread (default: no change)",
         cwl_check="Check the winners for missed CWL attacks before you pay (default: no change)",
         event=EVENT_OPTION,
     )
@@ -265,8 +265,8 @@ class PushEvents(BaseCog):
     async def edit(
         self,
         interaction: discord.Interaction,
-        channel: discord.TextChannel | None = None,
-        leaders_channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
+        leaders_channel: ChannelOrThread | None = None,
         cwl_check: bool | None = None,
         event: str | None = None,
     ) -> None:

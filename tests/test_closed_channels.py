@@ -37,7 +37,7 @@ class Thread(discord.Thread):
     """An archived thread: the bot forgets it, and it still takes posts."""
 
     def __init__(self, cid, perms):
-        self.id, self.guild, self.perms = cid, Channel.guild, perms
+        self.id, self.guild, self.perms, self.locked = cid, Channel.guild, perms, False
 
     def permissions_for(self, who):
         return self.perms
@@ -260,3 +260,12 @@ async def test_discords_own_trouble_marks_nothing(bot, trouble):
 
     bot.fetch_channel = fails
     assert await _base.closed_channels(bot, [DELETED]) == {}
+
+
+async def test_a_locked_thread_only_takes_posts_from_those_who_may_manage_it(bot):
+    perms = discord.Permissions(view_channel=True, embed_links=True, send_messages_in_threads=True)
+    thread = bot.channels[ARCHIVED] = Thread(ARCHIVED, perms)
+    thread.locked = True
+    assert await _base.closed_channels(bot, [ARCHIVED]) == {ARCHIVED: "I need Manage Threads"}
+    perms.manage_threads = True
+    assert await _base.closed_channels(bot, [ARCHIVED]) == {}
