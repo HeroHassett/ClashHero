@@ -9,6 +9,7 @@ from test_collector import battle, clock, setup  # noqa: F401
 
 from clashhero.repos import ranks
 from clashhero.services import collector as C
+from clashhero.services.pace import CycleStats
 from clashhero.utils.seasons import BATTLE_OVERRUN
 
 DAY, NEXT = "2026-12-08", "2026-12-09"  # a Tuesday that ends on Wednesday, 05:00 UTC
@@ -220,3 +221,19 @@ def test_the_reads_wait_for_the_last_battles(setup):  # noqa: F811
     after = timedelta(hours=first.hour - 5, minutes=first.minute)
     assert BATTLE_OVERRUN < after < timedelta(hours=1)
     assert col.day_end_loop in col._loops
+
+
+async def test_quiet_reads_leave_the_api_to_it_as_they_do_to_the_first_read(night, monkeypatch):
+    """Only on a busy bot (see test_collector.py). The pause, and catching up after it, isn't falling
+    behind."""
+    col, waiting, request = night.col, [], Api.request
+
+    async def watched(self, route, **kw):
+        waiting.append(col.ranking_running)
+        return await request(self, route, **kw)
+
+    monkeypatch.setattr(Api, "request", watched)
+    await night({"A": 5228, "B": 5220}, {"A": 5210, "B": 5220})
+    assert waiting == [True, True] and not col.ranking_running
+    after = CycleStats("players", 5, 60, oldest_read_age=9999, not_reached=1)
+    assert col.pace.record(after, datetime.now(UTC)) is None
