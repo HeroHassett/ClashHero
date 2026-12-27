@@ -23,7 +23,6 @@ from clashhero.utils.fmt import (
     MISSING,
     and_list,
     chunk_lines,
-    clip,
     maintenance_notice,
     make_embed,
     plain_name,
@@ -536,7 +535,7 @@ class ChannelMenu(discord.ui.ChannelSelect):
         """Show ``channel`` as the one that's picked now (None: nothing is). A thread stands in the menu's
         own text: that a menu can hold one, as it holds a channel, isn't in Discord's documentation."""
         thread = getattr(channel, "type", None) in THREADS
-        self.placeholder = clip(f"Thread: {channel.name}", 150) if thread else self.prompt
+        self.placeholder = f"Thread: {channel.name}" if thread else self.prompt
         kind = discord.SelectDefaultValueType.channel
         held = channel is not None and not thread
         self.default_values = [discord.SelectDefaultValue(id=channel.id, type=kind)] if held else []

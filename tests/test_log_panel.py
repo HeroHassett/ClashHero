@@ -361,8 +361,9 @@ async def test_the_channel_menu_starts_with_the_channel_it_was_used_in(db, chann
 async def test_used_in_a_thread_the_panel_posts_in_that_thread(db):
     """Whether Discord's menu shows a thread that was set for it isn't documented, so its own text does."""
     await link(db, ALPHA)
-    bot, thread = server_bot(db), quiet_thread(THREAD, "War logs")
-    bot.channels[THREAD] = thread
+    bot, thread = server_bot(db), quiet_thread(THREAD, "War logs", parent_id=HERE)
+    bot.channels[THREAD], thread.guild = thread, NS(id=1, get_channel=bot.get_channel)
+    assert thread.parent.id == HERE  # where the panel doesn't post
     panel, _ = await open_panel(bot, channel=thread)
     assert (panel.channel_select.placeholder, panel.channel_select.default_values) == ("Thread: War logs", [])
     await tick(panel, "war_state")
