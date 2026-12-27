@@ -2336,7 +2336,8 @@ async def test_without_a_public_channel_everything_goes_to_the_leaders(private):
     it, view = await private.preview()
     assert "**Post it** puts the standings in <#200>. The results go there too after the season." in said(it)
     assert "Whoever can read <#200> sees everything, with the reasons and Discord names." in said(it)
-    assert "The winners only go public when you post them." in said(it) and "Worth a look" not in said(it)
+    assert "The winners' post only goes out when you press **Post winners**." in said(it)
+    assert "Worth a look" not in said(it)
     done = await private.press(view, "Post it")
     assert "Posted the standings in <#200>." in said(done) and "The leaders' results go there too" in said(
         done
@@ -2609,12 +2610,14 @@ async def test_an_edit_says_who_will_see_the_results(world):
     other = world.bot.channels[300] = Channel(300, private=True)
     who = "Whoever can read <#300> sees everything, with the reasons and Discord names."
     assert who not in await preview(leaders_channel=other)  # the standings stay where everyone reads them
-    assert who in await preview(other, leaders_channel=other)
+    both = await preview(other, leaders_channel=other)
+    assert who in both and "To leave the standings" not in both
     await _save_edit(world, other, leaders_channel=other)
     assert "sees everything" not in await preview()  # nothing moves
     new = world.bot.channels[400] = Channel(400, private=True)
     moves = "**Save** moves the standings from <#300> to <#400>, and the leaders' results go there too. "
-    assert moves + who.replace("300", "400") in await preview(leaders_channel=new)
+    stays = " To leave the standings in <#300>, pick it as `channel` too."
+    assert moves + who.replace("300", "400") + stays in await preview(leaders_channel=new)
     apart = "from <#300> to <#100>; the leaders' results go to <#400> instead of <#300>."
     assert f"**Save** moves the standings {apart}" in await preview(world.post, leaders_channel=new)
 
@@ -2629,6 +2632,7 @@ async def test_winners_only_the_leaders_saw_can_be_posted_after_their_channel_ch
     it = await private.run("edit", *([private.post] if public else []), leaders_channel=other)
     it = await private.submit(it.response.last("modal")["modal"])
     assert "It also deletes the winners' post in <#200>, so that you can post them again." in said(it)
+    assert "The leaders still have to confirm the winners." in said(it) and "See the winners" not in said(it)
     done = await private.press(last_view(it), "Save")
     assert private.leaders.messages[first.winners_message_id].deleted
     assert "The winners aren't posted any more: `/pushevent results` posts them again." in said(done)
@@ -2640,6 +2644,52 @@ async def test_winners_only_the_leaders_saw_can_be_posted_after_their_channel_ch
     else:
         await _pick(private, await _ask(private), private.post)
     assert (await private.event(eid)).winners_channel_id == POST
+
+
+@pytest.mark.parametrize("leaders", [POST, LEADERS, 300])
+@pytest.mark.parametrize("public", [POST, LEADERS, 300])
+async def test_the_winners_stay_wherever_the_event_still_is(private, public, leaders):
+    """They were posted in the only channel it had. If that's the public one now, that's where they belong."""
+    eid = await private.create()
+    await private.end_season()
+    await _pick(private, await _ask(private), private.leaders)
+    first = await private.event(eid)
+    private.bot.channels[300] = Channel(300)
+    at = private.bot.channels
+    await _save_edit(private, at[public], leaders_channel=at[leaders])
+    stays, event = LEADERS in (public, leaders), await private.event(eid)
+    assert private.leaders.messages[first.winners_message_id].deleted is not stays
+    assert event.winners_message_id == (first.winners_message_id if stays else None)
+    assert (event.posted is not None) is stays
+
+
+async def test_old_posts_that_cant_be_deleted_are_counted(private):
+    eid = await private.create()
+    await private.end_season()
+    await private.tick()
+    await _pick(private, await _ask(private), private.leaders)
+    event = await private.event(eid)
+    for mid in (event.message_id, event.leaders_message_id, event.winners_message_id):
+        _refuse(private.leaders.messages[mid], "delete")
+    other = private.bot.channels[300] = Channel(300, private=True)
+    done = await _save_edit(private, leaders_channel=other)
+    assert said(done).count("I couldn't delete 3 old posts in <#200>: please delete them yourself.") == 1
+
+
+async def test_the_leaders_post_says_how_to_move_the_winners_once_theres_a_public_channel(private):
+    eid = await private.create()
+    await private.end_season()
+    await private.tick()
+    await _pick(private, await _ask(private), private.leaders)
+    mine = (await private.event(eid)).leaders_message_id
+    assert "The winners](" in shows(private.leaders.messages[mine])
+    await _save_edit(private, private.post)
+    now = shows(private.leaders.messages[mine])
+    assert re.search(
+        r"Press \*\*Update winners\*\* in `/pushevent results` to move \[their post\]\(\S+\) to <#100>\.", now
+    )
+    await private.press(last_view(await private.run("results")), "Update winners")
+    assert "The winners](" in shows(private.leaders.messages[mine])
 
 
 async def test_public_winners_stay_when_the_leaders_channel_changes(private):

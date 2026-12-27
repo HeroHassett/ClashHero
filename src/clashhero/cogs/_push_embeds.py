@@ -531,9 +531,9 @@ def not_public(event: PushEvent) -> bool:
 
 
 def takes_winners_down(old: PushEvent, new: PushEvent) -> bool:
-    """Whether an edit takes a winners' post away that only the leaders saw. In a channel that's no longer
-    theirs it would count as public, and the winners could never be posted anywhere else."""
-    return not_public(old) and old.leaders_channel_id != new.leaders_channel_id
+    """Whether an edit takes a winners' post away: one only the leaders saw, in a channel the event is
+    leaving. Left there it would count as public, and the winners could never be posted anywhere else."""
+    return not_public(old) and old.winners_channel_id not in (new.channel_id, new.leaders_channel_id)
 
 
 def winners_due(event: PushEvent, standings: Standings) -> list[str]:
@@ -760,10 +760,12 @@ def _next(event: PushEvent, facts: Facts, standings: Standings, now: datetime) -
         results += " or copy them for your own post"
     pay = [x for x in [pay_note(event, standings, now)] if x]
     decide = undecided_matter(event, facts)
-    if event.posted and not decide and not winners_changes(event.posted, standings):
+    move = event.public and not_public(event)
+    if event.posted and not move and not decide and not winners_changes(event.posted, standings):
         return [f"[The winners]({url}) are posted.", *pay]
     if event.posted:
-        post = f"Press **Update winners** in `/pushevent results` to change [their post]({url})."
+        does = f"move [their post]({url}) to <#{event.channel_id}>" if move else f"change [their post]({url})"
+        post = f"Press **Update winners** in `/pushevent results` to {does}."
     elif not standings.winners:
         post = "`/pushevent results` can post that nobody won."
     elif decide:
@@ -1089,8 +1091,9 @@ def _on_press(event: PushEvent, facts: Facts, old: PushEvent | None, now: dateti
         both = "" if when else " and the leaders' results"
         later = f" The results go there too{when}." if when else ""
         return (
-            f"**Post it** puts the standings{both} in {leaders}.{later} {who}\nThe winners only go public "
-            "when you post them. For public standings, pick a channel with `/pushevent edit`."
+            f"**Post it** puts the standings{both} in {leaders}.{later} {who}\nThe winners' post only goes "
+            "out when you press **Post winners**. For public standings, pick a channel with "
+            "`/pushevent edit`."
         )
     old = old or event  # deleted since the form was opened: saving will say so
     if old.message_id is None:
@@ -1106,6 +1109,8 @@ def _on_press(event: PushEvent, facts: Facts, old: PushEvent | None, now: dateti
     says = [f"**Save** {does}."]
     if not event.public and (old.public or old.leaders_channel_id != event.leaders_channel_id):
         says.append(who)
+        if not old.public:  # they follow the leaders' channel, which may be a surprise
+            says.append(f"To leave the standings in <#{old.channel_id}>, pick it as `channel` too.")
     if takes_winners_down(old, event):
         says.append(
             f"It also deletes the winners' post in <#{old.winners_channel_id}>, so that you can post them "

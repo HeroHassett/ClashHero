@@ -287,6 +287,7 @@ class PushEvents(BaseCog):
             leaders_channel_id=leaders_id,
             cwl_check=old.cwl_check if cwl_check is None else cwl_check,
         )
+        new = replace(new, **views.without_winners(old, new))  # for the preview
         await interaction.response.send_modal(views.PushForm(new, views.FormText.of(old)))
 
     @pushevent.command(name="delete", description="Delete a push event and its standings post")

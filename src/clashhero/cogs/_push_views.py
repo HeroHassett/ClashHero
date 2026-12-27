@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import weakref
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -253,19 +254,26 @@ async def _show(
     return channel_id, message.id if message else None
 
 
-async def _delete(bot, channel_id: int | None, message_id: int | None) -> str:
-    """Delete an old post. What to tell the leader when it's still there, or ""."""
-    if channel_id is None or message_id is None:
-        return ""
-    try:
-        channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
-        await channel.get_partial_message(message_id).delete()  # works in an archived thread as well
-    except discord.NotFound:
-        pass  # someone else deleted it, or the whole channel
-    except FAILURES as e:
-        log.info("Couldn't delete an old push event post: %s", e)
-        return f"I couldn't delete the old post in <#{channel_id}>: please delete it yourself."
-    return ""
+async def _delete(bot, *old: tuple[int | None, int | None]) -> str:
+    """Delete old posts, each given as its channel and message. What to tell the leader about those that
+    are still there, or ""."""
+    left: Counter[int] = Counter()
+    for channel_id, message_id in old:
+        if channel_id is None or message_id is None:
+            continue
+        try:
+            channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+            await channel.get_partial_message(message_id).delete()  # works in an archived thread as well
+        except discord.NotFound:
+            pass  # someone else deleted it, or the whole channel
+        except FAILURES as e:
+            log.info("Couldn't delete an old push event post: %s", e)
+            left[channel_id] += 1
+    lines = []
+    for channel_id, n in left.items():
+        what, it = ("the old post", "it") if n == 1 else (f"{n} old posts", "them")
+        lines.append(f"I couldn't delete {what} in <#{channel_id}>: please delete {it} yourself.")
+    return "\n".join(lines)
 
 
 def _standings(r: Reading, now: datetime, **kw) -> discord.Embed:
@@ -304,7 +312,7 @@ async def show_results(bot, r: Reading, now: datetime) -> None:
         message = await _send_or_wait(bot, key, event.leaders_channel_id, embeds, now, news)
         if message is not None:
             await repo.set_state(bot.db, event.id, leaders_message_id=message.id, **state)
-            await _delete(bot, event.leaders_channel_id, event.leaders_message_id)
+            await _delete(bot, (event.leaders_channel_id, event.leaders_message_id))
             return
     if event.leaders_message_id is not None:
         edited = await _edit(bot, key, event.leaders_channel_id, event.leaders_message_id, post(event))
@@ -388,7 +396,7 @@ async def _post_winners(
         cwl_noted=posts.cwl_noted(event, r.standings),
         winners_changed_at=event.winners_changed_at,
     )
-    return channel_id, message_id, "" if channel_id == old[0] else await _delete(bot, *old)
+    return channel_id, message_id, "" if channel_id == old[0] else await _delete(bot, old)
 
 
 async def delete_event(bot, event: PushEvent) -> str:
@@ -399,7 +407,7 @@ async def delete_event(bot, event: PushEvent) -> str:
         if fresh is None:
             return ""
         await repo.delete_event(bot.db, event.id)
-        return await _delete(bot, fresh.channel_id, fresh.message_id)
+        return await _delete(bot, (fresh.channel_id, fresh.message_id))
 
 
 # ------------------------------------------------------------------ the form
@@ -751,6 +759,11 @@ def _saved(r: Reading, now: datetime, old: PushEvent | None = None) -> str:
     return "\n".join(lines)
 
 
+def without_winners(old: PushEvent, new: PushEvent) -> dict[str, None]:
+    """What an edit forgets about the winners' post when it takes that post down."""
+    return dict.fromkeys(repo.WINNERS) if posts.takes_winners_down(old, new) else {}
+
+
 def _cant_post(channel_id: int, command: str) -> ResolveError:
     return ResolveError(
         f"I couldn't post in <#{channel_id}>, so nothing was saved. Check that I have View Channel, Send "
@@ -796,7 +809,7 @@ async def _save_changes(bot, setup: Setup, by: int, now: datetime) -> str:
     """Save an event's new settings and move its posts when their channel changed; returns the reply. A
     standings post that was deleted comes back. ``ResolveError``: what went wrong."""
     fields = {name: getattr(setup.event, name) for name in repo.SETUP}
-    left = []  # old posts that are still there
+    gone = []  # posts that are somewhere else now
     news = await untold(bot, setup.event, now)
     async with event_lock(setup.event.id):
         old = await repo.get_event(bot.db, setup.event.guild_id, setup.event.id)
@@ -808,7 +821,7 @@ async def _save_changes(bot, setup: Setup, by: int, now: datetime) -> str:
                 "`/pushevent edit` again."
             )
         new = replace(old, **fields)
-        no_winners = dict.fromkeys(repo.WINNERS) if posts.takes_winners_down(old, new) else {}
+        no_winners = without_winners(old, new)
         new = replace(new, **no_winners)
         r = await read(bot, new, now)
         moved = new.channel_id != old.channel_id
@@ -820,21 +833,22 @@ async def _save_changes(bot, setup: Setup, by: int, now: datetime) -> str:
         await repo.update_event(bot.db, new.id, by, now, **fields)
         await repo.set_state(bot.db, new.id, message_id=message_id)
         if moved:
-            left.append(await _delete(bot, old.channel_id, old.message_id))
+            gone.append((old.channel_id, old.message_id))
         if new.leaders_channel_id != old.leaders_channel_id:
             again = {"results_shown": None, "results_changed_at": None, "leaders_message_id": None}
             if news:
                 again["results_before"] = old.results_before or old.results_shown
             await repo.set_state(bot.db, new.id, **again, **no_winners)
-            left.append(await _delete(bot, old.leaders_channel_id, old.leaders_message_id))
+            gone.append((old.leaders_channel_id, old.leaders_message_id))
         if no_winners:
-            left.append(await _delete(bot, old.winners_channel_id, old.winners_message_id))
+            gone.append((old.winners_channel_id, old.winners_message_id))
+        left = await _delete(bot, *gone)
         for post in ("results", "cwl"):  # they may have failed for what was just fixed: try them now
             _state().retry.pop((new.id, post), None)
     r = await keep_up(bot, new, now, leader=not news)
     if r is None:
         raise ResolveError(GONE)
-    return "\n".join([_saved(r, now, old), *filter(None, left)])
+    return "\n".join(filter(None, [_saved(r, now, old), left]))
 
 
 # ------------------------------------------------------------------ results
