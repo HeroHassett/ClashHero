@@ -114,10 +114,7 @@ def missing_here(perms: discord.Permissions, channel: Any) -> list[str]:
             "Give the ClashHero role this permission in the channel's settings. Then run `/debug` again: "
             "without it, Discord doesn't show what else is missing.",
         ]
-    checked = {"view_channel", "send_messages"}
-    if isinstance(channel, discord.Thread):
-        checked.add("send_messages_in_threads")
-    rest = [p for p in CHANNEL_PERMS if p[0] not in checked]
+    rest = [p for p in CHANNEL_PERMS if p[0] not in ("view_channel", "send_messages")]
     return missing_permissions(perms, rest, "the channel's settings")
 
 

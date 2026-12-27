@@ -2109,6 +2109,37 @@ async def test_repick_greys_out_when_only_a_leaders_picks_wait(db, monkeypatch):
     assert await pressable(w, rid) == ["change", "send", "settings"]
 
 
+async def test_the_settings_name_a_thread_that_discord_archived(db, monkeypatch):
+    """The bot no longer knows it, so the menu can only have its name from the settings themselves."""
+    w = await world(db, monkeypatch, channel=PostChannel(CLAN_CHANNEL))
+    leaders(monkeypatch)
+
+    async def fetch_channel(cid):
+        assert cid == THREAD and w.bot.get_channel(cid) is None
+        return quiet_thread(THREAD, "CWL bases", archived=True)
+
+    w.bot.fetch_channel = fetch_channel
+    await add_bases(db, "Ring", "Moat")
+    rid = await rounds.prepare_round(w.bot, event(1))
+
+    async def settings():
+        it = await press_round(await panel_view(w, rid), "settings", act(w.bot))
+        return it.response.last("send")["view"]
+
+    view = await settings()
+    view.channel_select._values = [NS(id=THREAD)]
+    await view.channel_select.callback(act(w.bot, guild=ServerGuild()))
+    assert (await cwl_bases.get_settings(db, 1, "#C")).channel_id == THREAD
+    assert view.channel_select.placeholder == "Thread: CWL bases"  # just picked
+    view = await settings()
+    assert view.channel_select.placeholder == "Thread: CWL bases"  # opened again
+    # Another leader moves the posts to a channel meanwhile: the next change shows that one.
+    await db.execute("UPDATE cwl_base_settings SET channel_id = ? WHERE clan_tag = '#C'", (CLAN_CHANNEL,))
+    await view.toggles["reminders"].callback(act(w.bot, guild=ServerGuild()))
+    assert view.channel_select.placeholder == "Channel or thread for CWL bases"
+    assert [v.id for v in view.channel_select.default_values] == [CLAN_CHANNEL]
+
+
 async def test_settings_save_each_toggle(db, monkeypatch):
     """The settings view: every switch and menu saves at once (by whoever changed it) and the
     private reply says what changed; a channel the bot can't post in is refused. It opens from the
