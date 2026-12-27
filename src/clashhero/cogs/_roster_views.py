@@ -29,7 +29,13 @@ from discord import app_commands
 from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import MAX_OPTIONS, account_options
-from clashhero.cogs._base import ExpiringView, UpdatedReply, send_error
+from clashhero.cogs._base import (
+    CHANNELS_AND_THREADS,
+    ExpiringView,
+    UpdatedReply,
+    picked_channel,
+    send_error,
+)
 from clashhero.cogs._info_embeds import PHONE_POINTS, progress_bar, row_width, shorten_icons
 from clashhero.cogs._log_embeds import arrow, clan_author
 from clashhero.cogs._war_embeds import cwl_season_label
@@ -2271,13 +2277,16 @@ class ChannelPicker(EphemeralView):
     there. A subclass posts it (``post``); ``name`` is escaped already."""
 
     scope: Scope = "bot"  # the managers who may
+    threads = False  # whether it can go to a thread as well
 
     def __init__(self, name: str, *, color: discord.Color | None) -> None:
         super().__init__(timeout=600)
         self.name, self.color = name, color
         self.channel_select = discord.ui.ChannelSelect(
-            placeholder="Channel",
-            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            placeholder="Channel or thread" if self.threads else "Channel",
+            channel_types=CHANNELS_AND_THREADS
+            if self.threads
+            else [discord.ChannelType.text, discord.ChannelType.news],
         )
         self.channel_select.callback = self.pick
         self.add_item(self.channel_select)
@@ -2292,9 +2301,7 @@ class ChannelPicker(EphemeralView):
 
     async def pick(self, interaction: discord.Interaction) -> None:
         await require(interaction, self.scope)
-        channel = interaction.client.get_channel(self.channel_select.values[0].id)
-        if channel is None:
-            raise ResolveError("I can't see that channel.")
+        channel = await picked_channel(interaction.client, self.channel_select.values[0])
         text = await self.post(interaction, channel)
         self.stop()
         await interaction.edit_original_response(embed=ok_embed(text), view=None)

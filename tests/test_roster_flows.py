@@ -995,7 +995,7 @@ async def pick_channel(picker, channel_id, bot, user=None):
     it = FakeInteraction(bot)
     it.user = user or it.user
     (menu,) = picker.children
-    menu._values = [NS(id=channel_id)]
+    menu._values = [NS(id=channel_id, type=discord.ChannelType.text)]
     await menu.callback(it)
     return it
 

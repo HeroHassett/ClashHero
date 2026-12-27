@@ -14,6 +14,7 @@ import discord
 import pytest
 from test_roster_flows import FakeBot, FakeChannel, FakeFollowup, FakeGuild, FakeInteraction, FakeMessage
 
+from clashhero.cogs import _base
 from clashhero.cogs import _push_views as views
 from clashhero.cogs import push_events as cog_mod
 from clashhero.repos import push_events as repo
@@ -89,9 +90,69 @@ class Followup(FakeFollowup):
         return self.messages[-1]
 
 
+class Thread(Channel, discord.Thread):
+    """A thread as Discord treats it. After some quiet days it's archived: the bot no longer knows it,
+    and nothing in it can be changed until it's opened again, which a new message does by itself."""
+
+    mention = None  # set for each, as for the other channels
+
+    def __init__(self, cid, *, private=False, parent_private=False):
+        super().__init__(cid, private=private)
+        self.parent_private = parent_private
+        self.archived = self.locked = self.hidden = False
+        self.opened = 0
+
+    def is_private(self):
+        return self.private
+
+    def permissions_for(self, who):  # those of the channel it's in
+        if who == "everyone" and self.parent_private:
+            return discord.Permissions.none()
+        perms = discord.Permissions.none() if self.down else discord.Permissions.all()
+        perms.manage_threads = False
+        return perms
+
+    async def edit(self, *, archived):
+        assert archived is False
+        if self.locked:
+            raise _forbidden()
+        self.archived, self.opened = False, self.opened + 1
+        return self
+
+    async def send(self, content=None, **kw):
+        if self.locked:
+            raise _forbidden()
+        self.archived = False
+        return await super().send(content, **kw)
+
+    def get_partial_message(self, mid):
+        message = super().get_partial_message(mid)
+        for change, refused in (("edit", self.archived), ("delete", self.archived and self.locked)):
+            if refused:
+                setattr(message, change, _archived)
+            elif getattr(message, change) is _archived:
+                delattr(message, change)
+        return message
+
+
+async def _archived(**kw):
+    e = discord.HTTPException(NS(status=400, reason="Bad Request"), "Thread is archived")
+    e.code = 50083
+    raise e
+
+
 class Bot(FakeBot):
+    def get_channel(self, cid):
+        known = super().get_channel(cid)
+        return None if getattr(known, "archived", False) or getattr(known, "hidden", False) else known
+
     async def fetch_channel(self, cid):
-        raise discord.NotFound(NS(status=404, reason="Not Found"), "unknown channel")
+        found = self.channels.get(cid)
+        if found is None:
+            raise discord.NotFound(NS(status=404, reason="Not Found"), "unknown channel")
+        if getattr(found, "hidden", False):
+            raise _forbidden()
+        return found
 
 
 class World:
@@ -2234,7 +2295,7 @@ async def private(world):
 async def _pick(world, asked, channel, user=LEADER):
     """Pick a channel in the menu that ``asked`` where to post the winners."""
     picker, it = last_view(asked), world.act(user)
-    picker.channel_select._values = [NS(id=channel.id)]
+    picker.channel_select._values = [NS(id=channel.id, type=discord.ChannelType.text)]
     await picker.pick(it)
     return it
 
@@ -2498,3 +2559,175 @@ async def test_a_long_list_to_copy_comes_in_several_messages(world):
     assert len(copies) > 1 and all(0 < len(c) <= 2000 for c in copies)
     assert "right-click each text above" in said(it)
     assert all(kw["ephemeral"] for _, kw in it.followup.sent)
+
+
+# ------------------------------------------------------------------ threads
+
+A_CHANNEL = {discord.ChannelType.text, discord.ChannelType.news}
+A_THREAD = {
+    discord.ChannelType.public_thread,
+    discord.ChannelType.private_thread,
+    discord.ChannelType.news_thread,
+}
+
+
+@pytest.fixture
+async def threads(world):
+    """The same server, where both places are threads."""
+    world.post, world.leaders = Thread(500), Thread(600, private=True)
+    world.bot.channels |= {500: world.post, 600: world.leaders}
+    return world
+
+
+def _option(command, name):
+    return next(p for p in command.parameters if p.name == name)
+
+
+async def _picks(world, command, name, kind, cid):
+    """What the command gets for the channel or thread that was picked for its option."""
+    picked = NS(id=cid, type=kind)
+    return await _option(command, name)._Parameter__parent.transform(world.act(), picked)
+
+
+async def test_every_place_can_be_a_channel_or_a_thread(private):
+    for command in (private.cog.create, private.cog.edit):
+        for name in ("channel", "leaders_channel"):
+            assert set(_option(command, name).channel_types) == A_CHANNEL | A_THREAD
+            assert "thread" in str(_option(command, name).description)
+    await private.create()
+    await private.end_season()
+    menu = last_view(await _ask(private)).channel_select
+    assert set(menu.channel_types) == A_CHANNEL | A_THREAD and menu.placeholder == "Channel or thread"
+
+
+async def test_an_archived_thread_can_be_picked_and_one_the_bot_cant_see_is_explained(threads):
+    thread = discord.ChannelType.private_thread
+    threads.leaders.archived = True
+    assert await _picks(threads, threads.cog.create, "leaders_channel", thread, 600) is threads.leaders
+    threads.leaders.hidden = True
+    with pytest.raises(ResolveError, match="somebody has to mention me in it first if it's private"):
+        await _picks(threads, threads.cog.create, "leaders_channel", thread, 600)
+    with pytest.raises(ResolveError, match=r"I can't see that channel\.$"):
+        await _picks(threads, threads.cog.edit, "channel", discord.ChannelType.text, 700)
+
+
+async def test_a_thread_discord_is_too_slow_about_can_be_picked_again(threads, monkeypatch):
+    answered = asyncio.Event()
+    found = threads.bot.fetch_channel
+
+    async def slow(cid):
+        await answered.wait()
+        return await found(cid)
+
+    monkeypatch.setattr(_base, "ASK_TIMEOUT", 0.01)
+    monkeypatch.setattr(threads.bot, "fetch_channel", slow)
+    threads.leaders.archived = True
+    thread = discord.ChannelType.private_thread
+    with pytest.raises(ResolveError, match="Discord didn't answer in time"):
+        await _picks(threads, threads.cog.create, "leaders_channel", thread, 600)
+    answered.set()
+    monkeypatch.setattr(_base, "ASK_TIMEOUT", 5)
+    assert await _picks(threads, threads.cog.create, "leaders_channel", thread, 600) is threads.leaders
+
+
+async def test_an_event_runs_in_two_threads(threads):
+    eid = await threads.create()
+    await threads.end_season()
+    await threads.tick()
+    await threads.press(last_view(await threads.run("results")), "Post winners")
+    event = await threads.event(eid)
+    assert (event.channel_id, event.leaders_channel_id, event.winners_channel_id) == (500, 600, 500)
+    assert [embeds(kw)[0].title.split(" · ")[0] for _, kw in threads.post.sent] == [
+        "Push event",
+        "Push event winners",
+    ]
+    assert [embeds(kw)[0].title.split(" · ")[0] for _, kw in threads.leaders.sent] == ["Push event results"]
+
+
+async def test_posts_in_archived_threads_are_kept_up_to_date(threads):
+    eid = await threads.create()
+    await threads.end_season()
+    await threads.tick()
+    await threads.press(last_view(await threads.run("results")), "Post winners")
+    before = await threads.event(eid)
+    threads.post.archived = threads.leaders.archived = True
+    await threads.run("decide", "#PQ0", "skip")
+    assert "Alice" not in shows(threads.post.messages[before.message_id]).split("Not counted")[0]
+    assert threads.leaders.messages[before.leaders_message_id].edits
+    threads.post.archived = True
+    done = await threads.press(last_view(await threads.run("results")), "Update winners")
+    assert "Updated the winners in <#500>." in said(done)
+    assert "Alice" not in shows(threads.post.messages[before.winners_message_id])
+    # Edited where they were, not sent again.
+    after = await threads.event(eid)
+    ids = ("message_id", "leaders_message_id", "winners_message_id")
+    assert [getattr(after, x) for x in ids] == [getattr(before, x) for x in ids]
+    assert len(threads.post.sent) == 2 and len(threads.leaders.sent) == 1
+
+
+async def test_a_thread_isnt_opened_when_nothing_changes(threads):
+    await threads.create()
+    threads.post.archived = True
+    await threads.tick()
+    await threads.tick()
+    assert threads.post.archived and threads.post.opened == 0
+
+
+@pytest.mark.parametrize("locked", [False, True])
+async def test_posts_move_out_of_an_archived_thread(threads, locked):
+    """Nobody needs to see that thread again, so it stays archived."""
+    eid = await threads.create()
+    old = (await threads.event(eid)).message_id
+    threads.post.archived, threads.post.locked = True, locked
+    other = threads.bot.channels[300] = Channel(300)
+    done = await _save_edit(threads, other)
+    assert len(other.sent) == 1 and threads.post.archived and threads.post.opened == 0
+    assert threads.post.messages[old].deleted is not locked
+    left = "I couldn't delete the old post in <#500>: please delete it yourself."
+    assert (left in said(done)) is locked
+
+
+async def test_a_locked_thread_needs_the_right_to_manage_it(threads):
+    await threads.create()
+    locked = threads.bot.channels[700] = Thread(700)
+    locked.locked = True
+    with pytest.raises(ResolveError, match="<#700>"):
+        await threads.run("edit", locked)
+    # Locked later: the leader hears that nothing arrives there any more.
+    threads.post.archived = threads.post.locked = True
+    it = await threads.run("remove", "#PQ8")
+    assert "I couldn't update the standings in <#500>: check my permissions there." in said(it)
+
+
+async def test_a_thread_the_bot_was_taken_out_of_keeps_its_post(threads):
+    """It may be let in again. Until then the leader hears that nothing arrives there."""
+    eid = await threads.create()
+    before = (await threads.event(eid)).message_id
+    threads.post.hidden = True
+    it = await threads.run("remove", "#PQ8")
+    assert "I couldn't update the standings in <#500>: check my permissions there." in said(it)
+    threads.post.hidden = False
+    await threads.tick()
+    assert (await threads.event(eid)).message_id == before and threads.post.messages[before].edits
+
+
+async def test_a_private_thread_isnt_open_to_everyone(threads):
+    warning = "Everyone can read <#600>, where the leaders' results go."
+    assert warning not in said((await threads.preview())[0])
+    threads.leaders.private = False
+    assert warning in said((await threads.preview())[0])
+    threads.leaders.archived = True  # the bot has to ask Discord about it
+    assert warning in said((await threads.preview())[0])
+    threads.leaders.parent_private = True
+    assert warning not in said((await threads.preview())[0])
+
+
+async def test_the_winners_can_go_to_an_archived_thread(private):
+    eid = await private.create()
+    await private.end_season()
+    asked = await _ask(private)
+    thread = private.bot.channels[500] = Thread(500)
+    thread.archived = True
+    done = await _pick(private, asked, thread)
+    assert "Posted the winners in <#500>." in said(done)
+    assert (await private.event(eid)).winners_channel_id == 500 and len(thread.sent) == 1
