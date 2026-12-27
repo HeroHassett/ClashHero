@@ -2130,6 +2130,16 @@ class Collector:
         if end is not None:
             await ranks.follow_day_end(self.db, tag, day, end)
 
+    @contextmanager
+    def _reading_ranking(self) -> Iterator[None]:
+        """On a busy bot quiet player reads pause meanwhile, leaving the API to the ranking."""
+        self.ranking_running = True
+        try:
+            yield
+        finally:
+            self.ranking_running = False
+            self.pace.hold(datetime.now(UTC))  # catching up after the pause isn't falling behind
+
     async def _rank_legend_one(self) -> None:
         """Rank every known Legend I player by trophies just before the 05:00 UTC reset and store
         it as that legend day's end-of-day ranking (the API's daily ranking stops at 200)."""
@@ -2140,12 +2150,8 @@ class Collector:
         if self.in_maintenance:  # the reads would fail: no ranking beats a wrong one
             log.warning("Legend I ranking has to wait: the Clash API is down")
             return
-        self.ranking_running = True  # quiet player reads pause, leaving the API to the ranking
-        try:
+        with self._reading_ranking():
             ranked = await self.build_legend_ranking(now)
-        finally:
-            self.ranking_running = False
-            self.pace.hold(datetime.now(UTC))  # catching up after the pause isn't falling behind
         if ranked:
             stored = await ranks.store_full_ranking(self.db, day, ranked)
             await self._end_unread_days(day, {tag: count for tag, _, count in ranked}, now)
@@ -2201,7 +2207,8 @@ class Collector:
         async def end(tag: str) -> int:
             return await self._day_end(tag, before[tag], reset)
 
-        ends = await self._ask_each(before, end, now + LEGEND_END_TAKES)
+        with self._reading_ranking():
+            ends = await self._ask_each(before, end, now + LEGEND_END_TAKES)
         if not ends:
             return
         await ranks.store_day_ends(self.db, day, ends)
