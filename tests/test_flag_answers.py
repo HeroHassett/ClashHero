@@ -118,6 +118,18 @@ async def test_a_ban_says_when_the_logs_channel_takes_no_posts(server, channel, 
     )
 
 
+async def test_an_archived_thread_isnt_taken_for_a_deleted_channel(server, monkeypatch):
+    """The bot doesn't know it, but it's there: what's missing is a permission, not another channel."""
+    await server.set_server_log(1, "flag_alert", LOG)
+
+    async def fetch_channel(self, channel_id):
+        return Channel(LOG, SILENT)
+
+    monkeypatch.setattr(Bot, "fetch_channel", fetch_channel)
+    text = await give(server, BAN, channel=Channel(99))
+    assert text.endswith("⚠️ Nothing arrives in <#50>: I need Send Messages.")
+
+
 async def test_without_clans_nobody_is_warned(db):
     await db.set_server_log(1, "flag_alert", LOG)
     text = await give(db, BAN)

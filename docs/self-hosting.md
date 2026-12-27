@@ -22,12 +22,12 @@ You'll need:
 2. Under **Bot → Privileged Gateway Intents**, enable **Server Members Intent**. Autoroles,
    nicknames, roster roles and reminders limited to a role need it.
 3. Invite the bot with the `bot` and `applications.commands` scopes and these permissions: View
-   Channels, Send Messages, Embed Links, Attach Files (image cards), Read Message History and Add
-   Reactions (base voting), Use External Emojis (other servers' emojis in reminder and roster
-   messages), Manage Roles (autoroles and roster roles), Manage Nicknames, and Mention Everyone.
-   Mention Everyone is optional: it lets reminders, logs and Legend alerts ping roles that aren't
-   mentionable. The bot never pings @everyone or @here. `/debug` shows which of these the bot is
-   missing in a channel.
+   Channels, Send Messages, Send Messages in Threads (posts in threads), Embed Links, Attach Files
+   (image cards), Read Message History and Add Reactions (base voting), Use External Emojis (other
+   servers' emojis in reminder and roster messages), Manage Roles (autoroles and roster roles),
+   Manage Nicknames, and Mention Everyone. Mention Everyone is optional: it lets reminders, logs and
+   Legend alerts ping roles that aren't mentionable. The bot never pings @everyone or @here. `/debug`
+   shows which of these the bot is missing in a channel.
 
 ## 2. Get Clash of Clans API access
 

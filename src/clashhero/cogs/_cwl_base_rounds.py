@@ -71,6 +71,7 @@ from clashhero.services.outbox import (
     is_member,
     not_on_server,
     not_updated,
+    open_channel,
     send_dm,
     send_to_channel,
 )
@@ -467,12 +468,10 @@ async def refresh_panel(bot, round_id: int) -> None:
     rnd = await repo.get_round(bot.db, round_id)
     if rnd is None or not rnd["panel_channel_id"] or not rnd["panel_message_id"]:
         return
-    channel = bot.get_channel(rnd["panel_channel_id"])
-    if channel is None:
-        return
     settings = await repo.get_settings(bot.db, rnd["guild_id"], rnd["clan_tag"])
     embed, view = await _panel(bot, rnd, settings)
     try:
+        channel = await open_channel(bot, rnd["panel_channel_id"])
         await channel.get_partial_message(rnd["panel_message_id"]).edit(embed=embed, view=view)
     except discord.NotFound:
         await _update_round(bot.db, round_id, panel_channel_id=None, panel_message_id=None)

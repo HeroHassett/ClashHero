@@ -447,7 +447,15 @@ async def test_everyone_in_several_manager_roles_is_one_warning(db):
     assert "everybody" not in answer.description  # and nobody has it now
 
 
-async def debug_fields(db, in_channel, in_server):
+class ThreadHere(discord.Thread):
+    def __init__(self, perms):
+        self.name, self.locked, self.perms = "logs", False, perms
+
+    def permissions_for(self, member):
+        return self.perms
+
+
+async def debug_fields(db, in_channel, in_server, *, thread=False):
     """/debug's answer to a member in #logs, as {field name: its lines}, for a bot with these permissions.
     What managers see beside that is in test_debug.py."""
     sent = []
@@ -457,6 +465,8 @@ async def debug_fields(db, in_channel, in_server):
 
     me = NS(guild_permissions=in_server, top_role=NS(mention="<@&1>"))
     channel = NS(name="logs", permissions_for=lambda member: in_channel)
+    if thread:
+        channel = ThreadHere(in_channel)
     cog = Setup(NS(db=db))
     response = NS(send_message=send_message, is_done=lambda: False)
     interaction = NS(guild=NS(id=1, me=me), channel=channel, user=None, response=response)
@@ -477,6 +487,7 @@ async def test_debug_names_what_is_missing_and_what_it_is_for(db):
         add_reactions=True,
         use_external_emojis=True,
         mention_everyone=True,
+        send_messages_in_threads=True,
     )
     fields = await debug_fields(db, in_channel, discord.Permissions(manage_roles=True))
     assert fields["In #logs"] == [
@@ -489,6 +500,19 @@ async def test_debug_names_what_is_missing_and_what_it_is_for(db):
         "❌ **Manage Nicknames** (nicknames)",
         "Give the ClashHero role this permission in the server's settings, under Roles.",
     ]
+
+
+async def test_debug_says_when_the_bot_cant_write_in_threads(db):
+    """Everything it posts can go to a thread, and Send Messages does nothing there."""
+    here = discord.Permissions.all()
+    here.send_messages_in_threads = False
+    fields = await debug_fields(db, here, discord.Permissions.all())
+    assert fields["In #logs"][:2] == ["Missing:", "❌ **Send Messages in Threads** (posts in threads)"]
+    in_thread = await debug_fields(db, here, discord.Permissions.all(), thread=True)
+    assert in_thread["In #logs"][:2] == ["Missing:", "❌ **Send Messages in Threads** (every post)"]
+    here.send_messages, here.send_messages_in_threads = False, True
+    in_thread = await debug_fields(db, here, discord.Permissions.all(), thread=True)
+    assert in_thread["In #logs"] == ["All good ✅"]
 
 
 async def test_debug_in_a_channel_the_bot_cant_use_at_all(db):

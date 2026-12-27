@@ -17,6 +17,7 @@ from clashhero import events as ev
 from clashhero.cogs import _live_embeds as L
 from clashhero.cogs._base import (
     BaseCog,
+    ChannelOrThread,
     check_can_post,
     closed_channels,
     closed_lines,
@@ -301,7 +302,7 @@ class Live(BaseCog):
         interaction: discord.Interaction,
         kind: str,
         clan: str | None,
-        channel: discord.TextChannel | None,
+        channel: discord.TextChannel | discord.Thread | None,
         options: dict | None = None,
         note: str = "",
     ) -> None:
@@ -334,7 +335,7 @@ class Live(BaseCog):
         self,
         interaction: discord.Interaction,
         clan: str | None = None,
-        channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
     ) -> None:
         await self._create(interaction, "war_embed", clan, channel)
 
@@ -349,7 +350,7 @@ class Live(BaseCog):
         self,
         interaction: discord.Interaction,
         clan: str | None = None,
-        channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
     ) -> None:
         await self._create(interaction, "cwl_embed", clan, channel)
 
@@ -365,7 +366,7 @@ class Live(BaseCog):
         self,
         interaction: discord.Interaction,
         clan: str | None = None,
-        channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
         cap: app_commands.Range[int, 1000, L.MAX_GAMES_CAP] | None = None,
     ) -> None:
         # Always stored, no cap included, so running it again without one clears an earlier cap.
@@ -387,7 +388,7 @@ class Live(BaseCog):
         self,
         interaction: discord.Interaction,
         clan: str | None = None,
-        channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
     ) -> None:
         await self._create(interaction, "last_seen", clan, channel)
 
@@ -402,7 +403,7 @@ class Live(BaseCog):
         self,
         interaction: discord.Interaction,
         clan: str | None = None,
-        channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
     ) -> None:
         await self._create(interaction, "clan_embed", clan, channel)
 

@@ -108,7 +108,7 @@ async def test_so_does_everything_that_was_opened_from_it(db, monkeypatch, resta
     card = pick.followup.sent[-1][1]["view"]
     assert await answers(restarted, card) == panel_again(["Edit", "Delete", "Post"])
     post, delete = await opened(card, "Post"), await opened(card, "Delete")
-    assert await answers(restarted, post) == panel_again(["Channel"])
+    assert await answers(restarted, post) == panel_again(["Channel or thread"])
     assert await answers(restarted, delete) == panel_again(["Delete", "Cancel"])
 
 

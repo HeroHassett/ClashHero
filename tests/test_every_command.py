@@ -12,6 +12,7 @@ from discord import app_commands
 from clashhero import commands_doc
 from clashhero.bot import ClashHeroBot, discover_extensions
 from clashhero.cogs import _options
+from clashhero.cogs._base import CHANNELS_AND_THREADS
 from clashhero.config import Config
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.repos import capital, reminders
@@ -267,6 +268,22 @@ def characters(sent):
     """What counts towards Discord's limit for one command: all names, texts and values."""
     own = sum(len(str(sent[key])) for key in ("name", "description", "value") if key in sent)
     return own + sum(characters(part) for key in ("options", "choices") for part in sent.get(key, ()))
+
+
+async def test_whoever_asks_for_a_channel_takes_a_thread_too(bot):
+    """And says so, or nobody would look for one in Discord's list."""
+    channel = discord.AppCommandOptionType.channel
+    asks = {
+        (c.qualified_name, o.display_name): o
+        for c in commands(bot)
+        for o in c.parameters
+        if o.type is channel
+    }
+    assert len(asks) > 15  # it does find them
+    assert not {
+        name for name, option in asks.items() if set(option.channel_types) != set(CHANNELS_AND_THREADS)
+    }
+    assert not {name: text for name in asks if "thread" not in (text := option_texts(bot)[name])}
 
 
 async def test_no_command_is_longer_than_discord_takes(bot):

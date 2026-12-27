@@ -832,6 +832,7 @@ class FakeBot:
     def __init__(self, db):
         self.db = db
         self.cogs = {}
+        self.get_channel = lambda channel_id: NS(id=channel_id)
 
     def get_cog(self, name):
         return self.cogs.get(name)

@@ -23,6 +23,7 @@ from clashhero.utils.fmt import (
     MISSING,
     and_list,
     chunk_lines,
+    clip,
     maintenance_notice,
     make_embed,
     plain_name,
@@ -482,6 +483,7 @@ def check_can_post(
         )
 
 
+HIDDEN = "deleted, or hidden from me"  # why a channel takes no posts, when the bot can't see it
 THREADS = [
     discord.ChannelType.public_thread,
     discord.ChannelType.private_thread,
@@ -521,6 +523,23 @@ class _ChannelOrThread(app_commands.Transformer):
 
 # A command's option for a channel or a thread. discord.py's own fails for a thread that's archived.
 ChannelOrThread = app_commands.Transform[discord.TextChannel | discord.Thread, _ChannelOrThread]
+
+
+class ChannelMenu(discord.ui.ChannelSelect):
+    """A menu for a channel or a thread to post in. ``prompt``: what it says while nothing is picked."""
+
+    def __init__(self, prompt: str = "Channel or thread", *, row: int | None = None) -> None:
+        super().__init__(placeholder=prompt, channel_types=CHANNELS_AND_THREADS, row=row)
+        self.prompt = prompt
+
+    def show(self, channel: Any) -> None:
+        """Show ``channel`` as the one that's picked now (None: nothing is). A thread stands in the menu's
+        own text: that a menu can hold one, as it holds a channel, isn't in Discord's documentation."""
+        thread = getattr(channel, "type", None) in THREADS
+        self.placeholder = clip(f"Thread: {channel.name}", 150) if thread else self.prompt
+        kind = discord.SelectDefaultValueType.channel
+        held = channel is not None and not thread
+        self.default_values = [discord.SelectDefaultValue(id=channel.id, type=kind)] if held else []
 
 
 ASK_TIMEOUT = 1.5  # seconds to wait for what Discord is asked: a reply has to go out within 3
@@ -569,7 +588,7 @@ def closed_among(
     is asked about them once."""
     closed = {}
     for channel_id, there in rights.items():
-        why = "deleted, or hidden from me"
+        why = HIDDEN
         if there is not None:
             channel, perms = there
             missing = missing_to_post(perms, channel, embeds=embeds, files=files)

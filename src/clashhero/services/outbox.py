@@ -321,15 +321,22 @@ async def send_to_channel(
     return await _post(bot, ("channel", channel_id), what, post, once, until, patience, known_as)
 
 
+def is_archived(channel: Any) -> bool:
+    """Whether it's a thread that Discord archived after some quiet days. Nothing in it can be edited until
+    it's open again; a new message opens it by itself."""
+    return isinstance(channel, discord.Thread) and channel.archived
+
+
+async def reopened(channel: Any) -> Any:
+    """The channel or thread of a post that's about to be edited, open again if it was archived. Whoever may
+    write in a thread may open it, unless it's locked: then this raises what Discord says."""
+    return await channel.edit(archived=False) if is_archived(channel) else channel
+
+
 async def open_channel(bot: ClashHeroBot, channel_id: int) -> Any:
-    """The channel or thread of a post that's about to be edited. One the bot doesn't know may be a thread
-    that Discord archived after some quiet days: nothing in it can be edited until it's open again, and
-    whoever may write there may open it, unless it's locked. Raises what Discord says when it's gone,
-    hidden or locked."""
-    channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
-    if isinstance(channel, discord.Thread) and channel.archived:
-        channel = await channel.edit(archived=False)
-    return channel
+    """``reopened`` by its ID. One the bot doesn't know may be an archived thread, so Discord is asked.
+    Raises what it says when the channel is gone or hidden too."""
+    return await reopened(bot.get_channel(channel_id) or await bot.fetch_channel(channel_id))
 
 
 async def is_member(guild: discord.Guild | None, user_id: int) -> bool:
@@ -474,11 +481,15 @@ async def send_clan_log(
     return posts
 
 
-async def edit_post(channel_id: int, message: discord.Message, embed: discord.Embed) -> None:
+async def edit_post(bot: ClashHeroBot, channel_id: int, message: Any, embed: discord.Embed) -> None:
     """Change a post, in turn with what else goes to its channel. Raises what it fails with (``FAILURES``):
     ``discord_down`` means that it's worth another try later."""
-    key = ("channel", channel_id)
-    await _one_at_a_time(key, lambda: message.edit(embed=embed), patience=SHORT_PATIENCE)
+
+    async def edit() -> None:
+        await open_channel(bot, channel_id)
+        await message.edit(embed=embed)
+
+    await _one_at_a_time(("channel", channel_id), edit, patience=SHORT_PATIENCE)
 
 
 async def send_all(posts: Iterable[Awaitable[Any]]) -> None:
@@ -524,8 +535,9 @@ async def update_live_message(
 ) -> int | None:
     """Edit the live message described by a ``live_messages`` row, reposting it if it was deleted.
     Removes the row if the channel is gone. While only its time would change it's left alone for
-    ``UNCHANGED_SECONDS``, unless somebody asked for it (``again``). Returns the id of the message that
-    shows ``embeds`` now, None when there is none: Discord didn't take it, or it has no place any more."""
+    ``UNCHANGED_SECONDS``, and in an archived thread for good, unless somebody asked for it (``again``).
+    Returns the id of the message that shows ``embeds`` now, None when there is none: Discord didn't take
+    it, or it has no place any more."""
     channel_id, which = row["channel_id"], (row["guild_id"], row["kind"], row["scope"])
     key = ("channel", channel_id)
     what = f"live {row['kind']} of {row['scope'] or 'the server'} (server {row['guild_id']})"
@@ -547,8 +559,11 @@ async def update_live_message(
                 await bot.db.delete_live_message(*which, channel_id)
                 return None
         if message_id := stored["message_id"]:
+            if before == news and not again and is_archived(ch):
+                return message_id
             try:
-                await ch.get_partial_message(message_id).edit(embeds=embeds, view=view)  # type: ignore[union-attr]
+                ch = await reopened(ch)
+                await ch.get_partial_message(message_id).edit(embeds=embeds, view=view)
                 return message_id
             except discord.NotFound:  # somebody deleted it: /live list mustn't link it any more
                 await bot.db.forget_live_message(message_id)

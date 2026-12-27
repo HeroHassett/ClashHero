@@ -15,8 +15,10 @@ from discord import app_commands
 from discord.utils import escape_markdown
 
 from clashhero.cogs._base import (
+    HIDDEN,
     POST_PERMISSIONS,
     BaseCog,
+    ChannelOrThread,
     closed_among,
     closed_lines,
     missing_to_post,
@@ -69,6 +71,7 @@ MANAGERS_MAY = {  # what each of them allows
 CHANNEL_PERMS = (
     ("view_channel", "View Channel", None),
     ("send_messages", "Send Messages", None),
+    ("send_messages_in_threads", "Send Messages in Threads", "posts in threads"),
     ("embed_links", "Embed Links", None),
     ("attach_files", "Attach Files", "image cards"),
     ("read_message_history", "Read Message History", "base voting"),
@@ -111,7 +114,10 @@ def missing_here(perms: discord.Permissions, channel: Any) -> list[str]:
             "Give the ClashHero role this permission in the channel's settings. Then run `/debug` again: "
             "without it, Discord doesn't show what else is missing.",
         ]
-    rest = [p for p in CHANNEL_PERMS if p[0] not in ("view_channel", "send_messages")]
+    checked = {"view_channel", "send_messages"}
+    if isinstance(channel, discord.Thread):
+        checked.add("send_messages_in_threads")
+    rest = [p for p in CHANNEL_PERMS if p[0] not in checked]
     return missing_permissions(perms, rest, "the channel's settings")
 
 
@@ -132,7 +138,7 @@ def posting_lines(
         if channel_id not in rights:
             continue
         if rights[channel_id] is None:
-            stopped, why = there, "deleted, or hidden from me"
+            stopped, why = there, HIDDEN
         else:
             channel, perms = rights[channel_id]
             missing = [missing_to_post(perms, channel, embeds=p.embeds, files=p.files) for p in there]
@@ -375,13 +381,13 @@ class Setup(BaseCog):
     @setup_group.command(name="clan", description="Link a clan to this server")
     @app_commands.describe(
         clan_tag="Clan tag, e.g. #2PP0JCCL",
-        channel="Make it the default clan of a channel (optional)",
+        channel="Make it the default clan of a channel or thread (optional)",
     )
     async def setup_clan(
         self,
         interaction: discord.Interaction,
         clan_tag: str,
-        channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
     ) -> None:
         tag = parse_tag(clan_tag, "clan")
         await interaction.response.defer(ephemeral=True)
@@ -448,7 +454,7 @@ class Setup(BaseCog):
     @setup_group.command(name="channel", description="Set or clear a channel's default clan")
     @app_commands.describe(
         clan="The channel's default clan (leave empty to clear it)",
-        channel="Which channel (default: this one)",
+        channel="Which channel or thread (default: this one)",
     )
     @app_commands.autocomplete(clan=clan_autocomplete)
     @manager()
@@ -456,7 +462,7 @@ class Setup(BaseCog):
         self,
         interaction: discord.Interaction,
         clan: str | None = None,
-        channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
     ) -> None:
         target = channel or interaction.channel
         if clan is None:

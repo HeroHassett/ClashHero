@@ -20,7 +20,7 @@ PLAYERS_OPTION = "Player tag, name or @mention (default: all your linked account
 USERS_OPTION = "Whose accounts to show (default: yours), all of them together"
 ACCOUNT_OPTION = "One of your linked accounts"
 
-CHANNEL_OPTION = "Where to post it (default: this channel)"
+CHANNEL_OPTION = "Channel or thread to post in (default: this one)"
 SEASON_OPTION = "Which season (default: this season)"
 GAMES_OPTION = "Which Clan Games (default: the latest)"
 

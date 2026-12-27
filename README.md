@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="https://discord.com/oauth2/authorize?client_id=1568779035805356042&scope=bot+applications.commands&permissions=403164224"><b>Add to Discord</b></a>
+  <a href="https://discord.com/oauth2/authorize?client_id=1568779035805356042&scope=bot+applications.commands&permissions=275281071168"><b>Add to Discord</b></a>
   &nbsp;·&nbsp;
   <a href="https://herohassett.github.io/ClashHero/">Website</a>
   &nbsp;·&nbsp;
@@ -85,7 +85,7 @@ more.
 
 ## Getting started
 
-1. **[Add ClashHero](https://discord.com/oauth2/authorize?client_id=1568779035805356042&scope=bot+applications.commands&permissions=403164224)**
+1. **[Add ClashHero](https://discord.com/oauth2/authorize?client_id=1568779035805356042&scope=bot+applications.commands&permissions=275281071168)**
    to your server.
 2. **Connect your clan** with `/setup clan` and your clan tag. Tracking starts right away.
 3. **Turn on what you want**, for example `/logs panel` for log channels, `/live war` for a war
@@ -94,9 +94,10 @@ more.
    `/todo` and `/help`.
 
 Commands that change server settings need **Manage Server**, or a manager role you choose with
-`/config roles`. To let ClashHero post in a private channel, add it to that channel, or to its
-category, in the channel's permissions. Run `/debug` to see what's missing, in the channel you use it
-in and everywhere ClashHero posts.
+`/config roles`. Whatever ClashHero posts can go to a channel or a thread. To let it post in a private
+channel, add it to that channel, or to its category, in the channel's permissions. In a private
+thread, mention it once. Run `/debug` to see what's missing, in the channel you use it in and
+everywhere ClashHero posts.
 
 ## Good to know
 

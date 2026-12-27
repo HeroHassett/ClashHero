@@ -19,6 +19,7 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._base import (
     BaseCog,
+    ChannelOrThread,
     check_can_post,
     closed_channels,
     closed_lines,
@@ -66,6 +67,7 @@ from clashhero.services.outbox import (
     discord_down,
     edit_post,
     not_updated,
+    reopened,
     send_to_channel,
 )
 from clashhero.utils.checks import manager
@@ -683,7 +685,7 @@ async def mark_stopped(bot, guild_id: int, tag: str) -> None:
             message = await channel.fetch_message(row["message_id"])
             if message.embeds:
                 embed = message.embeds[0].set_footer(text="Stopped")
-                await edit_post(row["channel_id"], message, embed)
+                await edit_post(bot, row["channel_id"], message, embed)
         except FAILURES as e:  # the list says it too
             log.info("Autoboard %s: couldn't mark its message as stopped: %s", row["id"], e)
 
@@ -778,7 +780,8 @@ class Autoboards(BaseCog):
                 return "gone"
             if live and row["message_id"]:
                 try:
-                    await ch.get_partial_message(row["message_id"]).edit(embed=embed)  # type: ignore[attr-defined]
+                    ch = await reopened(ch)
+                    await ch.get_partial_message(row["message_id"]).edit(embed=embed)
                     return "ok"
                 except discord.NotFound:
                     pass  # deleted: repost below
@@ -841,7 +844,8 @@ class Autoboards(BaseCog):
         try:
             ch = await self._channel(row["channel_id"])
             if ch is not None and embed is not None:
-                await edit_post(row["channel_id"], ch.get_partial_message(row["message_id"]), embed)  # type: ignore[attr-defined]
+                message = ch.get_partial_message(row["message_id"])  # type: ignore[attr-defined]
+                await edit_post(self.bot, row["channel_id"], message, embed)
         except FAILURES as e:
             if discord_down(e):
                 return  # tried again a minute later
@@ -934,7 +938,7 @@ class Autoboards(BaseCog):
         interaction: discord.Interaction,
         board: app_commands.Choice[str],
         schedule: app_commands.Choice[str],
-        channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
         clans: str | None = None,
         at: str | None = None,
         weekday: app_commands.Choice[int] | None = None,
@@ -970,7 +974,7 @@ class Autoboards(BaseCog):
         tags = await resolve_clans(interaction, clans)  # validates input; errors if no clans linked
         target = channel or interaction.channel
         if target is None or not isinstance(target, discord.abc.Messageable):
-            raise ResolveError("Pick a text channel for the board.")
+            raise ResolveError("Pick a channel or thread for the board.")
         check_can_post(interaction, channel)
         await interaction.response.defer(ephemeral=True)
         now = _now()
