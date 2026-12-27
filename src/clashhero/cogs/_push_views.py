@@ -585,13 +585,18 @@ class PushForm(discord.ui.Modal):
         )
         self.players = None
         if event.id is None:
-            self.players = discord.ui.TextInput(style=long, max_length=PLAYERS_MAX, default=text.players)
+            self.players = discord.ui.TextInput(
+                style=long,
+                max_length=PLAYERS_MAX,
+                default=text.players,
+                placeholder="#2PP0JCCL\n#8QQ2LYGR",
+            )
         self.days = discord.ui.TextInput(max_length=2, default=text.days)
         self.note = discord.ui.TextInput(style=long, required=False, max_length=NOTE_MAX, default=text.note)
         for label, description, item in (
             ("Prizes by place in the clan", "One per line", self.clan_prizes),
             ("Prizes by global rank", "One per line. They add up with the ones above.", self.rank_prizes),
-            ("Players", "One per line: a tag, or a clan member's name", self.players),
+            ("Players", "One tag per line is enough. The names only show whose tag it is.", self.players),
             ("Days in the clan", "Daily resets (05:00 UTC) a player must be there for", self.days),
             ("Note", "Shown with the rules (optional). A preview comes next.", self.note),
         ):

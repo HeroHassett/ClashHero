@@ -344,7 +344,7 @@ async def world(db, monkeypatch):
 
 async def test_create_opens_a_form_filled_in_with_the_clans_members(world):
     form = await world.form()
-    assert form.players.default.split("\n") == ["Alice #PQ0", "Bob #PQ2", "Cara #PQ8", "Dan #PQ9"]
+    assert form.players.default.split("\n") == ["#PQ0 Alice", "#PQ2 Bob", "#PQ8 Cara", "#PQ9 Dan"]
     assert form.days.default == "14" and len(form.children) == 5
     assert form.title == "Push event · Nov 30 – Dec 28, 2026"
 
@@ -356,6 +356,9 @@ async def test_the_form_shows_how_to_write_prizes_and_that_a_preview_comes_next(
     assert places.brackets and ranks.brackets and not (places.problems or ranks.problems)
     assert any(b.last > b.first for b in places.brackets)  # one prize for several places
     assert any(part.text for b in places.brackets for part in b.prize)  # and one that isn't money
+    players = next(label for label in form.children if label.component is form.players)
+    assert players.description.startswith("One tag per line is enough.")
+    assert all(re.fullmatch(r"#[0289PYLQGRJCUV]+", line) for line in form.players.placeholder.split("\n"))
     assert form.children[-1].description.endswith("A preview comes next.")
     assert all(len(label.description) <= 100 for label in form.children)
 
@@ -578,6 +581,19 @@ async def test_cancel_posts_nothing(world):
     _, view = await world.preview()
     it = await world.press(view, "Cancel")
     assert it.response.last("edit")["view"] is None and await repo.list_events(world.db, 1) == []
+
+
+async def test_tags_are_enough_and_the_post_shows_what_people_are_called_now(world):
+    """People change their names, so what a list says beside a tag doesn't count."""
+    eid = await world.create(players="#PQ0\nAn Old Name #PQ2")
+    post = world.post.messages[(await world.event(eid)).message_id]
+    assert [(e.tag, e.name) for e in await repo.entrants(world.db, eid)] == [
+        ("#PQ0", "Alice"),
+        ("#PQ2", "Bob"),
+    ]
+    await world.db.execute("UPDATE players SET name = 'Alicia' WHERE player_tag = '#PQ0'")
+    await world.tick()
+    assert "Alicia" in shows(post) and "Alice" not in shows(post)
 
 
 async def test_only_managers_can_use_the_form_and_the_buttons(world):
@@ -2059,7 +2075,7 @@ async def test_an_edit_that_wasnt_saved_isnt_the_next_events_draft(world):
     eid = await world.create()
     await world.submit((await world.run("edit")).response.last("modal")["modal"], note="Hi")
     await repo.delete_event(world.db, eid)
-    assert "Alice #PQ0" in (await world.form()).players.default
+    assert "#PQ0 Alice" in (await world.form()).players.default
 
 
 async def test_leaders_cant_take_back_each_others_changes_unseen(world):
