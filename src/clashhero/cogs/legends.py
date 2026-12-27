@@ -34,6 +34,7 @@ from clashhero.cogs._base import (
     API_ERRORS,
     NOT_FOLLOWED,
     BaseCog,
+    ChannelOrThread,
     ExpiringView,
     add_maintenance_notice,
     answered_not_followed,
@@ -3468,8 +3469,8 @@ class Legends(BaseCog):
     @track.command(name="add", description="Get an alert after every ranked attack/defense of a player")
     @app_commands.describe(
         player=NEEDED_PLAYER_OPTION,
-        destination="DM (default) or a channel",
-        channel="Where to post channel alerts (default: this channel)",
+        destination="Your DMs (default), or a channel or thread",
+        channel="Where to post channel alerts (default: this one); a thread works too",
         attacks="Alerts for attacks (default: on for a new alert)",
         defenses="Alerts for defenses (default: on for a new alert)",
         ping_role=(
@@ -3484,7 +3485,7 @@ class Legends(BaseCog):
         interaction: discord.Interaction,
         player: str,
         destination: app_commands.Choice[str] | None = None,
-        channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
         attacks: bool | None = None,
         defenses: bool | None = None,
         ping_role: discord.Role | None = None,
@@ -3582,7 +3583,7 @@ class Legends(BaseCog):
         player=ALERT_OPTION,
         attacks="Alerts for attacks on or off (default: no change)",
         defenses="Alerts for defenses on or off (default: no change)",
-        channel="Post the alerts in this channel instead (default: no change)",
+        channel="Post the alerts in this channel or thread instead (default: no change)",
         ping_role="Role to ping on defenses, in a channel (Bot Managers only; default: no change)",
         clear_ping="Remove the ping role (default: no)",
         reminder=f"{REMINDER_HELP} (default: no change)",
@@ -3593,7 +3594,7 @@ class Legends(BaseCog):
         player: str,
         attacks: bool | None = None,
         defenses: bool | None = None,
-        channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
         ping_role: discord.Role | None = None,
         clear_ping: bool = False,
         reminder: bool | None = None,
@@ -3927,8 +3928,8 @@ class Legends(BaseCog):
 
     @legendboard.command(name="setchannel", description="Post the live legend leaderboard in a channel")
     @manager()
-    @app_commands.describe(channel="Channel for the leaderboard")
-    async def board_setchannel(self, interaction: discord.Interaction, channel: discord.TextChannel) -> None:
+    @app_commands.describe(channel="Channel or thread for the leaderboard")
+    async def board_setchannel(self, interaction: discord.Interaction, channel: ChannelOrThread) -> None:
         check_can_post(interaction, channel)  # before the old board goes
         await interaction.response.defer(ephemeral=True)
         which = (interaction.guild_id, BOARD_KIND, "")

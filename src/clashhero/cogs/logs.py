@@ -26,6 +26,7 @@ from clashhero import events as ev
 from clashhero.cogs import _log_embeds as E
 from clashhero.cogs._base import (
     BaseCog,
+    ChannelOrThread,
     check_can_ping,
     check_can_post,
     clans_text,
@@ -329,7 +330,9 @@ class Logs(BaseCog):
     @app_commands.describe(
         clan=NEEDED_CLAN_OPTION,
         log_type="Which log",
-        channel="Channel to post in (default: this one; a new ping role or color alone doesn't move the log)",
+        channel=(
+            "Channel or thread to post in (default: this one; a new ping role or color alone doesn't move it)"
+        ),
         ping_role="Role to ping with each post (default: no change, at first nobody)",
         clear_ping="Remove the ping role (default: no)",
         color="Hex color like #00FF88, or 'none' for the log's own colors (default: no change)",
@@ -343,7 +346,7 @@ class Logs(BaseCog):
         interaction: discord.Interaction,
         clan: str,
         log_type: app_commands.Choice[str],
-        channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
         ping_role: discord.Role | None = None,
         clear_ping: bool = False,
         color: str | None = None,
@@ -423,7 +426,7 @@ class Logs(BaseCog):
         self,
         interaction: discord.Interaction,
         log_type: app_commands.Choice[str],
-        channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
         disable: bool = False,
     ) -> None:
         if disable:
@@ -626,7 +629,7 @@ class Logs(BaseCog):
 
     async def _update(self, target: Any, message: discord.Message, embed: discord.Embed) -> None:
         try:
-            await edit_post(target["channel_id"], message, embed)
+            await edit_post(self.bot, target["channel_id"], message, embed)
         except FAILURES as error:
             if discord_down(error):
                 self._outdated.setdefault(message.id, (target, message, embed))  # again with the next batch

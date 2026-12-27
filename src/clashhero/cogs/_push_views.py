@@ -1013,8 +1013,6 @@ class WinnersPicker(ChannelPicker):
     """Where to post the winners of an event without a public channel. ``pressed``: the press of the
     button under ``results`` that asked."""
 
-    threads = True
-
     def __init__(self, results: ResultsView, pressed: discord.Interaction, color: discord.Color) -> None:
         super().__init__("the winners", color=color)
         self.results, self.pressed = results, pressed

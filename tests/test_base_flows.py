@@ -32,11 +32,13 @@ from test_cwl_bases_service import (
     world,
 )
 from test_roster_flows import FakeBot, FakeChannel, FakeGuild, FakeInteraction, text_of
+from test_threads import THREAD, quiet_thread
 
 from clashhero.cogs import _base_views as views
 from clashhero.cogs import _cwl_base_rounds as rounds
 from clashhero.cogs import bases as bases_cog
 from clashhero.cogs import cwl_bases as cwl_cog
+from clashhero.cogs._base import CHANNELS_AND_THREADS
 from clashhero.cogs._base_views import settings_embed
 from clashhero.cogs._war_embeds import cwl_season_label
 from clashhero.cogs.bases import MAX_IMAGE_BYTES, Bases, render_base_card
@@ -385,7 +387,7 @@ async def test_a_new_base_can_be_posted_from_its_answer(db, monkeypatch):
     asked = press.response.last("send")
     assert asked["ephemeral"] is True and "Where should I post **Ring**?" in asked["embed"].description
     menu = asked["view"].channel_select
-    assert menu.channel_types == [discord.ChannelType.text, discord.ChannelType.news]  # no threads (yet)
+    assert menu.channel_types == CHANNELS_AND_THREADS and menu.placeholder == "Channel or thread"
     menu._values = [NS(id=CHANNEL)]
     where = act(bot, guild=ServerGuild())
     await asked["view"].channel_select.callback(where)
@@ -2131,7 +2133,8 @@ async def test_settings_save_each_toggle(db, monkeypatch):
         "Reuse when out: off",
     ]
     # The page above them calls each setting the same.
-    assert view.channel_select.placeholder == "Channel for CWL bases"  # short enough for a phone
+    assert view.channel_select.placeholder == "Channel or thread for CWL bases"  # short enough for a phone
+    assert view.channel_select.channel_types == CHANNELS_AND_THREADS
     menus = (view.delivery_select, view.swap_select)
     for label in [i.label for i in view.toggles.values()] + [m.options[0].label for m in menus]:
         assert f"{label.partition(': ')[0]}: **" in kw["embed"].description
@@ -2187,6 +2190,16 @@ async def test_settings_save_each_toggle(db, monkeypatch):
     assert "I'm missing **View Channel** there" in it.response.last("edit")["embeds"][0].description
     assert (await cwl_bases.get_settings(db, 1, "#C")).channel_id == 61
     assert [v.id for v in view.channel_select.default_values] == [61]  # the menu shows the saved one
+    w.bot.channels[THREAD] = quiet_thread(THREAD, "CWL bases")
+    expected = replace(expected, channel_id=THREAD)
+    it = await change(view.channel_select, NS(id=THREAD))
+    await saved(it, "channel_id", f"Channel: **<#61>** → **<#{THREAD}>**")
+    assert (view.channel_select.placeholder, view.channel_select.default_values) == ("Thread: CWL bases", [])
+    it = await press_round(await panel_view(w, rid), "settings", act(w.bot))  # opened again
+    again = it.response.last("send")
+    assert again["view"].channel_select.placeholder == "Thread: CWL bases" and "⚠️" not in str(
+        again["embed"].to_dict()
+    )
 
     # The round panel shows the new delivery.
     assert "Delivery: DM and channel" in await panel_text(w, rid)

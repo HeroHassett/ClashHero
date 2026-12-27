@@ -13,7 +13,14 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import MAX_OPTIONS, shown_now
-from clashhero.cogs._base import check_can_post, closed_channels, closed_lines
+from clashhero.cogs._base import (
+    CHANNELS_AND_THREADS,
+    ChannelMenu,
+    check_can_post,
+    closed_channels,
+    closed_lines,
+    picked_channel,
+)
 from clashhero.cogs._log_embeds import clan_author
 from clashhero.cogs._roster_views import EphemeralView
 from clashhero.cogs._war_embeds import bold_count
@@ -24,7 +31,7 @@ from clashhero.repos.war import private_war_logs
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.checks import require
 from clashhero.utils.fmt import MISSING, clip, guild_color, name_and_tag
-from clashhero.utils.resolve import ResolveError, resolve_clan
+from clashhero.utils.resolve import ResolveError, channel_clan, resolve_clan
 from clashhero.utils.style import ICONS, chip, fail_embed, ok_embed
 
 # The logs as the page and the menu group them: (app emoji, the emoji used until it's uploaded, what
@@ -95,7 +102,6 @@ BUTTON_ICONS = {
 
 ALL_CLANS, MORE_CLANS = "all", "more"  # the clan menu's options that aren't a clan's tag
 CLANS_PER_PAGE = MAX_OPTIONS - 2  # of the clan menu, when they don't all fit beside "All clans"
-LOG_CHANNELS = [discord.ChannelType.text, discord.ChannelType.news]
 MOVED_SHOWN = 8  # logs that this panel moved, named one by one
 LogKey = tuple[str | None, str]  # a clan's tag (None: one of the server's own logs), and the log type
 NO_CLANS = "No clans are linked to this server yet. Use `/setup clan` first, then pick their logs here."
@@ -144,10 +150,9 @@ def moved_lines(moved: Mapping[LogKey, tuple[int, int]]) -> list[str]:
     return [*lines[:MOVED_SHOWN], f"… and {more} more"] if more > 0 else lines
 
 
-def start_channel(channel: Any) -> int | None:
-    """The channel a command was used in (a thread's own channel), if the menu can hold it."""
-    channel = getattr(channel, "parent", None) or channel
-    return channel.id if getattr(channel, "type", None) in LOG_CHANNELS else None
+def start_channel(channel: Any) -> Any:
+    """The channel or thread a command was used in, if the menu can hold it."""
+    return channel if getattr(channel, "type", None) in CHANNELS_AND_THREADS else None
 
 
 def _clan_name(row: Mapping[str, Any]) -> str:
@@ -220,17 +225,13 @@ class _LogSelect(discord.ui.Select):
         await panel.tick(interaction, self.values)
 
 
-class _ChannelSelect(discord.ui.ChannelSelect):
+class _ChannelSelect(ChannelMenu):
     def __init__(self) -> None:
-        super().__init__(placeholder="Channel to post in", channel_types=LOG_CHANNELS, row=2)
-
-    def refresh(self, channel_id: int | None) -> None:
-        kind = discord.SelectDefaultValueType.channel
-        self.default_values = [discord.SelectDefaultValue(id=channel_id, type=kind)] if channel_id else []
+        super().__init__("Channel or thread to post in", row=2)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         panel: LogPanel = self.view  # type: ignore[assignment]
-        await panel.pick_channel(interaction, self.values[0].id)
+        await panel.pick_channel(interaction, self.values[0])
 
 
 class LogPanel(EphemeralView):
@@ -245,14 +246,14 @@ class LogPanel(EphemeralView):
         bot,
         guild_id: int,
         clan_tag: str | None,
-        channel_id: int | None,
+        channel: Any,
         *,
         color: discord.Color | None,
     ) -> None:
         super().__init__(timeout=900)
         self.bot, self.guild_id, self.color = bot, guild_id, color
         self.clan_tag = clan_tag  # None: all clans
-        self.channel_id = channel_id  # where Switch on posts
+        self.channel = channel  # where Switch on posts, or None
         self.server = False  # the page of the server's own logs
         self.ticked: set[str] = set()  # on both pages: no log type is on both
         self.clans: list[Any] = []
@@ -276,9 +277,9 @@ class LogPanel(EphemeralView):
         default clan, else for all clans."""
         bot, guild_id = interaction.client, interaction.guild_id
         if clan_tag is None:
-            clan_tag = await bot.db.get_channel_clan(interaction.channel_id)
-        channel_id = start_channel(interaction.channel)
-        panel = cls(bot, guild_id, clan_tag, channel_id, color=await guild_color(bot, guild_id))
+            clan_tag = await channel_clan(interaction)
+        channel = start_channel(interaction.channel)
+        panel = cls(bot, guild_id, clan_tag, channel, color=await guild_color(bot, guild_id))
         await panel.reload()
         await interaction.response.send_message(embed=panel.embed(), view=panel, ephemeral=True)
         panel.origin = interaction
@@ -411,7 +412,7 @@ class LogPanel(EphemeralView):
         if self.moved[self.server]:
             items.append(self.put_back)
         self.log_select.refresh(self.kinds, self.ticked)
-        self.channel_select.refresh(self.channel_id)
+        self.channel_select.show(self.channel)
         self.clear_items()
         for item in items:
             self.add_item(item)
@@ -470,9 +471,9 @@ class LogPanel(EphemeralView):
         self.ticked = self.ticked.difference(self.kinds).union(kinds)
         await self.show(interaction)
 
-    async def pick_channel(self, interaction: discord.Interaction, channel_id: int) -> None:
+    async def pick_channel(self, interaction: discord.Interaction, channel: Any) -> None:
         await require(interaction)
-        self.channel_id = channel_id
+        self.channel = channel
         await self.show(interaction)
 
     # ------------------------------------------------------------------ buttons
@@ -539,7 +540,7 @@ class LogPanel(EphemeralView):
         clans = self.clans_shown  # looked up now: the next click may turn the page while this one waits
         if not kinds:
             raise ResolveError("Tick the logs in the menu first.")
-        channel = self._post_channel(interaction) if on else None
+        channel = await self._post_channel(interaction) if on else None
         channel_id = channel.id if channel else None
         if server:
             async with db.batch():
@@ -588,13 +589,11 @@ class LogPanel(EphemeralView):
                 moved[key] = first, channel_id
         return moved
 
-    def _post_channel(self, interaction: discord.Interaction) -> Any:
-        """The picked channel; refused when the bot couldn't post in it."""
-        if self.channel_id is None:
-            raise ResolveError("Pick a channel to post in first.")
-        channel = interaction.client.get_channel(self.channel_id)
-        if channel is None:
-            raise ResolveError("I can't see that channel.")
+    async def _post_channel(self, interaction: discord.Interaction) -> Any:
+        """The picked channel or thread; refused when the bot couldn't post in it."""
+        if self.channel is None:
+            raise ResolveError("Pick a channel or thread to post in first.")
+        channel = await picked_channel(interaction.client, self.channel)
         check_can_post(interaction, channel, check_user=False)
         return channel
 

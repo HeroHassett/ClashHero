@@ -15,6 +15,7 @@ from test_autoroles import LEADER, Server
 
 from clashhero.cogs import _roster_views as views
 from clashhero.cogs import rosters as cog_mod
+from clashhero.cogs._base import CHANNELS_AND_THREADS
 from clashhero.cogs._log_embeds import arrow
 from clashhero.repos import rosters as repo
 from clashhero.services.emojis import EMOJIS
@@ -99,6 +100,8 @@ class FakeMessage:
 
 
 class FakeChannel:
+    message_type = FakeMessage
+
     def __init__(self, cid, closed_to=()):
         self.id = cid
         self.mention = f"<#{cid}>"
@@ -112,13 +115,13 @@ class FakeChannel:
         return perms
 
     async def send(self, content=None, **kw):
-        msg = FakeMessage(self, 5000 + len(self.messages))
+        msg = self.message_type(self, 5000 + len(self.messages))
         self.messages[msg.id] = msg
         self.sent.append((content, kw))
         return msg
 
     def get_partial_message(self, mid):
-        return self.messages.get(mid) or FakeMessage(self, mid, missing=True)
+        return self.messages.get(mid) or self.message_type(self, mid, missing=True)
 
 
 class FakeBot:
@@ -1012,8 +1015,7 @@ async def test_a_new_roster_can_be_posted_from_its_answer(db, settings, roster_m
     assert asked["ephemeral"] is True
     assert asked["embed"].description == "📨 Where should I post **New**?" and here.sent == []
     menu = asked["view"].channel_select
-    assert menu.channel_types == [discord.ChannelType.text, discord.ChannelType.news]  # no threads (yet)
-    assert menu.placeholder == "Channel"
+    assert menu.channel_types == CHANNELS_AND_THREADS and menu.placeholder == "Channel or thread"
     done = (await pick_channel(asked["view"], 60, bot)).original_edits[-1]
     assert done["embed"].description == "✅ Posted **New** in <#60>." and done["view"] is None
     ((_, post),) = here.sent

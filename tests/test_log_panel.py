@@ -11,9 +11,11 @@ import discord
 import pytest
 from test_base_flows import MANAGER, PostChannel, ServerGuild, act, button, buttons, managers
 from test_roster_flows import FakeBot, FakeFollowup
+from test_threads import quiet_thread
 
 from clashhero.cogs import _base
 from clashhero.cogs import setup as setup_cog
+from clashhero.cogs._base import CHANNELS_AND_THREADS
 from clashhero.cogs._log_panel import BUTTON_ICONS, CLAN_GROUPS, LOGS, SERVER_LOGS, USUAL_LOGS
 from clashhero.cogs.logs import Logs, log_field_name
 from clashhero.constants import CLAN_LOG_TYPES, SERVER_LOG_TYPES
@@ -27,6 +29,8 @@ from clashhero.utils.resolve import ResolveError
 ALPHA, BRAVO, CHARLIE = "#2PP", "#2QQ", "#2LL"
 NAMES = {ALPHA: "Alpha", BRAVO: "Bravo", CHARLIE: "Charlie"}
 HERE, WAR_LOG, CLAN_LOG, GONE = 10, 11, 12, 13  # channels
+THREAD = 300
+ARCHIVED = {"archived": True, "auto_archive_duration": 60, "archive_timestamp": "2026-12-20T00:00:00+00:00"}
 PLAYER = 5  # someone without the Bot Manager role
 
 
@@ -118,8 +122,11 @@ async def pick_clan(panel, value):
     return await click(panel, panel.clan_select, values=[value])
 
 
-async def pick_channel(panel, channel_id, user_id=MANAGER):
-    picked = {"id": str(channel_id), "name": "picked", "type": 0, "permissions": "0"}
+async def pick_channel(panel, channel_id, user_id=MANAGER, *, kind=discord.ChannelType.text, name="picked"):
+    picked = {"id": str(channel_id), "name": name, "type": kind.value, "permissions": "0"}
+    if kind is not discord.ChannelType.text:
+        picked |= {"parent_id": str(HERE), "owner_id": "7", "member_count": 1, "message_count": 1}
+        picked["thread_metadata"] = ARCHIVED
     data = {"values": [str(channel_id)], "resolved": {"channels": {str(channel_id): picked}}}
     return await click(panel, panel.channel_select, user_id, **data)
 
@@ -341,14 +348,64 @@ async def test_one_clan_needs_no_clan_menu(db):
         (text_channel(HERE), [HERE]),
         (text_channel(HERE, kind=discord.ChannelType.news), [HERE]),
         (text_channel(HERE, kind=discord.ChannelType.voice), []),  # the menu can't hold it
-        (NS(id=77, type=discord.ChannelType.public_thread, parent=text_channel(CLAN_LOG)), [CLAN_LOG]),
     ],
 )
 async def test_the_channel_menu_starts_with_the_channel_it_was_used_in(db, channel, start):
     await link(db, ALPHA)
     panel, _ = await open_panel(server_bot(db), channel=channel)
     assert [v.id for v in panel.channel_select.default_values] == start
-    assert panel.channel_select.channel_types == [discord.ChannelType.text, discord.ChannelType.news]
+    assert panel.channel_select.placeholder == "Channel or thread to post in"
+    assert panel.channel_select.channel_types == CHANNELS_AND_THREADS
+
+
+async def test_used_in_a_thread_the_panel_posts_in_that_thread(db):
+    """Whether Discord's menu shows a thread that was set for it isn't documented, so its own text does."""
+    await link(db, ALPHA)
+    bot, thread = server_bot(db), quiet_thread(THREAD, "War logs")
+    bot.channels[THREAD] = thread
+    panel, _ = await open_panel(bot, channel=thread)
+    assert (panel.channel_select.placeholder, panel.channel_select.default_values) == ("Thread: War logs", [])
+    await tick(panel, "war_state")
+    assert "**1** log now posts in <#300>" in said(await press(panel, "Switch on"))
+    assert await stored(db) == {(ALPHA, "war_state"): THREAD}
+
+
+async def test_an_archived_thread_can_be_picked_for_a_log(db):
+    """The bot doesn't know it, but it takes posts, and the first one opens it."""
+    await link(db, ALPHA)
+    bot = server_bot(db)
+    thread = quiet_thread(THREAD, "War logs", archived=True)
+
+    async def fetch_channel(cid):
+        assert cid == THREAD
+        return thread
+
+    bot.fetch_channel = fetch_channel
+    panel, _ = await open_panel(bot)
+    await tick(panel, "war_state")
+    await pick_channel(panel, THREAD, kind=discord.ChannelType.public_thread, name="War logs")
+    assert panel.channel_select.placeholder == "Thread: War logs"
+    assert "**1** log now posts in <#300>" in said(await press(panel, "Switch on"))
+    await pick_channel(panel, WAR_LOG)
+    assert [v.id for v in panel.channel_select.default_values] == [WAR_LOG]
+    assert panel.channel_select.placeholder == "Channel or thread to post in"
+
+
+async def test_a_thread_the_bot_isnt_in_is_explained(db):
+    await link(db, ALPHA)
+    panel, _ = await open_panel(Bot(db, text_channel(HERE), closed=[THREAD]))
+    await tick(panel, "war_state")
+    await pick_channel(panel, THREAD, kind=discord.ChannelType.private_thread, name="Leaders")
+    answer = said(await press(panel, "Switch on"))
+    assert "somebody has to mention me in it first if it's private" in answer and await stored(db) == {}
+
+
+async def test_the_panel_in_a_thread_starts_with_the_clan_of_its_channel(db):
+    await link(db, ALPHA, BRAVO)
+    thread = quiet_thread(THREAD, "War logs", parent_id=HERE)
+    await db.set_channel_clan(HERE, 1, BRAVO)
+    _, it = await open_panel(server_bot(db), channel=thread)
+    assert it.response.last("send")["embed"].author.name == "Bravo (#2QQ)"
 
 
 # ------------------------------------------------------------------ picking logs

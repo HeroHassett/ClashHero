@@ -99,11 +99,31 @@ class Followup(FakeFollowup):
         return self.messages[-1]
 
 
+class ThreadMessage(FakeMessage):
+    """Can't be edited while its thread is archived, nor deleted while that's locked too."""
+
+    def _refuse(self):
+        e = discord.HTTPException(NS(status=400, reason="Bad Request"), "Thread is archived")
+        e.code = 50083
+        raise e
+
+    async def edit(self, **kw):
+        if self.channel.archived:
+            self._refuse()
+        await super().edit(**kw)
+
+    async def delete(self):
+        if self.channel.archived and self.channel.locked:
+            self._refuse()
+        await super().delete()
+
+
 class Thread(Channel, discord.Thread):
     """A thread as Discord treats it. After some quiet days it's archived: the bot no longer knows it,
     and nothing in it can be changed until it's opened again, which a new message does by itself."""
 
     mention = None  # set for each, as for the other channels
+    message_type = ThreadMessage
 
     def __init__(self, cid, *, private=False, parent_private=False):
         super().__init__(cid, private=private)
@@ -133,21 +153,6 @@ class Thread(Channel, discord.Thread):
             raise _forbidden()
         self.archived = False
         return await super().send(content, **kw)
-
-    def get_partial_message(self, mid):
-        message = super().get_partial_message(mid)
-        for change, refused in (("edit", self.archived), ("delete", self.archived and self.locked)):
-            if refused:
-                setattr(message, change, _archived)
-            elif getattr(message, change) is _archived:
-                delattr(message, change)
-        return message
-
-
-async def _archived(**kw):
-    e = discord.HTTPException(NS(status=400, reason="Bad Request"), "Thread is archived")
-    e.code = 50083
-    raise e
 
 
 class Bot(FakeBot):

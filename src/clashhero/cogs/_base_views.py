@@ -22,7 +22,15 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import MAX_OPTIONS, shown_now, th_emoji
-from clashhero.cogs._base import check_can_post, closed_channels, closed_lines, send_error
+from clashhero.cogs._base import (
+    ChannelMenu,
+    check_can_post,
+    closed_among,
+    closed_lines,
+    picked_channel,
+    rights_in,
+    send_error,
+)
 from clashhero.cogs._log_embeds import star_icon
 from clashhero.cogs._roster_views import ChannelPicker, EphemeralView, PostButton
 from clashhero.cogs._war_embeds import bold_count, cwl_season_label, plural
@@ -1235,18 +1243,16 @@ class SettingsView(PanelView):
         clan_name: str,
         color: discord.Color | None,
         panel: LibraryPanel | None = None,
+        channel: Any = None,
     ) -> None:
         super().__init__(timeout=900)
         self.bot, self.guild_id, self.clan_tag, self.settings = bot, guild_id, clan_tag, settings
         self.clan_name, self.color, self.panel = clan_name, color, panel
+        self.channel = channel  # the one that's set, as far as the bot can see it
         self.closed: dict[int, str] = {}  # the channel, when it takes no posts, and why
         self.toggles = {key: _Toggle(key) for key in TOGGLES}
         self.delivery_select = discord.ui.Select(placeholder="Delivery", row=1)
-        self.channel_select = discord.ui.ChannelSelect(
-            placeholder="Channel for CWL bases",
-            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
-            row=2,
-        )
+        self.channel_select = ChannelMenu("Channel or thread for CWL bases", row=2)
         self.swap_select = discord.ui.Select(placeholder="New bases", row=3)
         self.delay_select = discord.ui.Select(placeholder="Auto-send delay", row=4)
         self.delivery_select.callback = self.pick_delivery
@@ -1288,8 +1294,12 @@ class SettingsView(PanelView):
             clan_name = clan["name"] if clan and clan["name"] else clan_tag
         settings = await cwl_repo.get_settings(db, guild_id, clan_tag)
         color = color if color is not None else await guild_color(bot, guild_id)
-        view = cls(bot, guild_id, clan_tag, settings, clan_name=clan_name, color=color, panel=panel)
-        view.closed = await closed_channels(bot, filter(None, [settings.channel_id]))
+        rights = await rights_in(bot, filter(None, [settings.channel_id]))
+        channel, _ = rights.get(settings.channel_id) or (None, None)
+        view = cls(
+            bot, guild_id, clan_tag, settings, clan_name=clan_name, color=color, panel=panel, channel=channel
+        )
+        view.closed = closed_among(rights)
         await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
         view.origin = interaction
 
@@ -1311,11 +1321,8 @@ class SettingsView(PanelView):
             )
             for key, label in DELIVERY_LABELS.items()
         ]
-        self.channel_select.default_values = (
-            [discord.SelectDefaultValue(id=s.channel_id, type=discord.SelectDefaultValueType.channel)]
-            if s.channel_id
-            else []
-        )
+        there = self.channel if self.channel is not None and self.channel.id == s.channel_id else None
+        self.channel_select.show(there or self.bot.get_channel(s.channel_id))
         self.swap_select.options = [
             discord.SelectOption(
                 label=f"New bases: {swap_label(n)}",
@@ -1414,16 +1421,15 @@ class SettingsView(PanelView):
         await self._set(interaction, "auto_send_after_minutes", int(self.delay_select.values[0]))
 
     async def pick_channel(self, interaction: discord.Interaction) -> None:
-        """A channel the bot can post base messages in (with their screenshots)."""
+        """A channel or thread the bot can post base messages in (with their screenshots)."""
         await require(interaction)
-        channel = interaction.client.get_channel(self.channel_select.values[0].id)
         try:
-            if channel is None:
-                raise ResolveError("I can't see that channel.")
+            channel = await picked_channel(interaction.client, self.channel_select.values[0])
             check_can_post(interaction, channel, files=True)
         except ResolveError as e:
             await self._answer(interaction, fail_embed(str(e)))  # the menu shows the saved channel again
             return
+        self.channel = channel
         await self._set(interaction, "channel_id", channel.id)
 
 

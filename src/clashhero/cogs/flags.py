@@ -11,7 +11,7 @@ from discord import app_commands
 from discord.ext import commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, closed_channels, closed_lines, send_embeds
+from clashhero.cogs._base import HIDDEN, BaseCog, closed_channels, closed_lines, send_embeds
 from clashhero.cogs._log_embeds import clan_author, found_late, player_embed, player_ref, profile_view
 from clashhero.cogs._options import NEEDED_PLAYER_OPTION
 from clashhero.cogs.logs import log_field_name
@@ -313,7 +313,7 @@ class Flags(BaseCog):
         if not closed:
             return [f"🚩 {joins.capitalize()}, it's posted in <#{channel_id}>."]
         lines = [f"🚩 Nobody is warned {joins}.", *closed_lines(closed)]
-        if self.bot.get_channel(channel_id) is None:  # else the line names the permission to give
+        if closed[channel_id] == HIDDEN:  # else the line names the permission to give
             pick = "Pick" if await has_permission(interaction) else "A bot manager can pick"
             lines.append(f"{pick} another channel for {the_log}.")
         return lines

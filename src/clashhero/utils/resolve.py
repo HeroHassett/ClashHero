@@ -107,6 +107,16 @@ def tag_or_none(raw: str) -> str | None:
     return tag if is_valid_tag(tag) else None
 
 
+async def channel_clan(interaction: discord.Interaction) -> str | None:
+    """The default clan of the channel a command is used in. In a thread it's the thread's own, else that of
+    the channel it's in."""
+    here = getattr(interaction, "channel", None)
+    for place in (interaction.channel_id, here.parent_id if isinstance(here, discord.Thread) else None):
+        if place is not None and (tag := await interaction.client.db.get_channel_clan(place)):
+            return tag
+    return None
+
+
 async def resolve_clan(
     interaction: discord.Interaction, raw: str | None, *, must_be_tracked: bool = True
 ) -> str:
@@ -122,10 +132,8 @@ async def resolve_clan(
         if must_be_tracked and gid is not None and tag not in await db.get_guild_clans(gid):
             raise ResolveError(f"`{tag}` isn't linked to this server. Use `/setup clan`.")
         return tag
-    if interaction.channel_id is not None:
-        tag = await db.get_channel_clan(interaction.channel_id)
-        if tag:
-            return tag
+    if tag := await channel_clan(interaction):
+        return tag
     if gid is None:
         raise ResolveError("Pick a clan: type its tag in the `clan` option.")
     clans = await db.get_guild_clans(gid)

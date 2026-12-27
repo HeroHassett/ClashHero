@@ -15,7 +15,7 @@ import discord
 from discord import app_commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, check_can_post, send_answer, send_embeds
+from clashhero.cogs._base import BaseCog, ChannelOrThread, check_can_post, send_answer, send_embeds
 from clashhero.cogs._base_views import (
     CC_TROOPS_MAX,
     LINK_MAX,
@@ -38,7 +38,7 @@ from clashhero.constants import MAX_TOWN_HALL
 from clashhero.db.database import Database
 from clashhero.repos import bases as repo
 from clashhero.services.emojis import EMOJIS
-from clashhero.services.outbox import FAILURES
+from clashhero.services.outbox import FAILURES, open_channel
 from clashhero.utils.checks import manager
 from clashhero.utils.fmt import chunk_lines, guild_color, shown_name, ts, typed_text
 from clashhero.utils.resolve import ResolveError, clan_autocomplete, player_autocomplete, resolve_clan
@@ -352,20 +352,18 @@ async def refresh_post(bot, base_id: int) -> None:
     base = await repo.get_base(bot.db, base_id)
     if base is None or not base["channel_id"] or not base["message_id"]:
         return
-    channel = bot.get_channel(base["channel_id"])
-    if channel is None:
-        return
     picture = await load_image(bot.db, base_id)
     color = await guild_color(bot, base["guild_id"])
     card = render_base_card(base, color, image_name=picture and picture[0])
     files = [image_file(picture)] if picture else []
     try:
+        channel = await open_channel(bot, base["channel_id"])
         await channel.get_partial_message(base["message_id"]).edit(
             embed=card, view=base_view(base), attachments=files
         )
     except discord.NotFound:
         await repo.update_base(bot.db, base_id, channel_id=None, message_id=None)
-    except discord.HTTPException:
+    except FAILURES:
         pass
 
 
@@ -514,10 +512,10 @@ class Bases(BaseCog):
     @app_commands.autocomplete(name=base_autocomplete)
     @app_commands.describe(
         name=BASE_OPTION,
-        channel="Where to post it (default: this channel); you need to be able to post there",
+        channel="Channel or thread to post in (default: this one); you need to be able to post there",
     )
     async def post(
-        self, interaction: discord.Interaction, name: str, channel: discord.TextChannel | None = None
+        self, interaction: discord.Interaction, name: str, channel: ChannelOrThread | None = None
     ) -> None:
         base = await get_base_or_fail(interaction, name)
         target = channel or interaction.channel

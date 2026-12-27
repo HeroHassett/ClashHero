@@ -30,7 +30,7 @@ from discord.utils import escape_markdown
 
 from clashhero.cogs._accounts_ui import MAX_OPTIONS, account_options
 from clashhero.cogs._base import (
-    CHANNELS_AND_THREADS,
+    ChannelMenu,
     ExpiringView,
     UpdatedReply,
     picked_channel,
@@ -50,6 +50,7 @@ from clashhero.services.outbox import (
     FAILURES,
     not_on_server,
     not_updated,
+    open_channel,
     send_server_log,
     send_to_channel,
 )
@@ -999,12 +1000,11 @@ async def delete_roster(
     await _drop_roles(bot, guild, roster, {m["user_id"] for m in members if m["user_id"]})
     if roster["channel_id"] and roster["message_id"]:
         async with post_lock(roster_id):
-            channel = bot.get_channel(roster["channel_id"])
-            if channel is not None:
-                try:
-                    await channel.get_partial_message(roster["message_id"]).edit(embed=final, view=None)
-                except discord.HTTPException as e:
-                    log.info("Couldn't update the deleted roster's post: %s", e)
+            try:
+                channel = await open_channel(bot, roster["channel_id"])
+                await channel.get_partial_message(roster["message_id"]).edit(embed=final, view=None)
+            except FAILURES as e:
+                log.info("Couldn't update the deleted roster's post: %s", e)
             _state().signatures.pop(roster_id, None)
     return roster["name"]
 
@@ -1804,12 +1804,11 @@ async def post_roster(bot, roster, channel, *, now: datetime | None = None) -> d
         _state().signatures[roster["id"]] = sig
     old_channel, old_id = roster["channel_id"], roster["message_id"]
     if old_channel and old_id and old_id != msg.id:
-        old = bot.get_channel(old_channel)
-        if old is not None:
-            try:
-                await old.get_partial_message(old_id).delete()
-            except discord.HTTPException as e:
-                log.info("Couldn't delete the old roster post: %s", e)
+        try:
+            old = bot.get_channel(old_channel) or await bot.fetch_channel(old_channel)
+            await old.get_partial_message(old_id).delete()
+        except FAILURES as e:
+            log.info("Couldn't delete the old roster post: %s", e)
     return msg
 
 
@@ -1823,14 +1822,12 @@ async def refresh_post(
         roster = await repo.get_roster(bot.db, roster_id)
         if roster is None or not roster["channel_id"] or not roster["message_id"]:
             return False
-        channel = bot.get_channel(roster["channel_id"])
-        if channel is None:
-            return False
         embed, view, sig = await _render_post(bot, roster, now)
         signatures = _state().signatures
         if only_if_changed and signatures.get(roster_id) == sig:
             return False
         try:
+            channel = await open_channel(bot, roster["channel_id"])
             await channel.get_partial_message(roster["message_id"]).edit(embed=embed, view=view)
         except discord.NotFound:
             await repo.update_roster(bot.db, roster_id, channel_id=None, message_id=None)
@@ -2277,17 +2274,11 @@ class ChannelPicker(EphemeralView):
     there. A subclass posts it (``post``); ``name`` is escaped already."""
 
     scope: Scope = "bot"  # the managers who may
-    threads = False  # whether it can go to a thread as well
 
     def __init__(self, name: str, *, color: discord.Color | None) -> None:
         super().__init__(timeout=600)
         self.name, self.color = name, color
-        self.channel_select = discord.ui.ChannelSelect(
-            placeholder="Channel or thread" if self.threads else "Channel",
-            channel_types=CHANNELS_AND_THREADS
-            if self.threads
-            else [discord.ChannelType.text, discord.ChannelType.news],
-        )
+        self.channel_select = ChannelMenu()
         self.channel_select.callback = self.pick
         self.add_item(self.channel_select)
 

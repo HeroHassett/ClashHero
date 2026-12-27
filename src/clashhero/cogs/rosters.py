@@ -20,6 +20,7 @@ from discord.ext import tasks
 from clashhero.cogs import _roster_views as views
 from clashhero.cogs._base import (
     BaseCog,
+    ChannelOrThread,
     check_can_give,
     check_can_post,
     closed_channels,
@@ -715,7 +716,7 @@ class Rosters(BaseCog):
         channel=CHANNEL_OPTION,
     )
     async def post(
-        self, interaction: discord.Interaction, roster: str, channel: discord.TextChannel | None = None
+        self, interaction: discord.Interaction, roster: str, channel: ChannelOrThread | None = None
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
         check_can_post(interaction, channel, check_user=channel is not None)
@@ -929,7 +930,7 @@ class Rosters(BaseCog):
         ping_option="Who to ping (default: everyone signed up)",
         group="Ping everyone in this group instead of ping_option (optional)",
         message="What to tell them (default: why they're pinged); the link to the roster is added",
-        channel="Where to ping (default: this channel)",
+        channel="Channel or thread to ping in (default: this one)",
     )
     @manager("roster")
     async def ping(
@@ -939,7 +940,7 @@ class Rosters(BaseCog):
         ping_option: app_commands.Choice[str] | None = None,
         group: str | None = None,
         message: app_commands.Range[str, 1, 1500] | None = None,
-        channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
         g = await group_or_fail(interaction, row, group) if group else None
@@ -1060,7 +1061,10 @@ class Rosters(BaseCog):
         ),
         hours_before_start="Ping this many hours before the roster's start time (default: no change)",
         message="What to tell them (default: as before, at first that they haven't answered yet)",
-        channel="Where to ping (default: as before, else where the roster is posted, else this channel)",
+        channel=(
+            "Channel or thread to ping in (default: as before, else where the roster is posted, "
+            "else this one)"
+        ),
     )
     @manager("roster")
     async def autoping_set(
@@ -1070,7 +1074,7 @@ class Rosters(BaseCog):
         hours_before_end: app_commands.Range[float, 0.25, 336.0] | None = None,
         hours_before_start: app_commands.Range[float, 0.25, 336.0] | None = None,
         message: app_commands.Range[str, 1, 300] | None = None,
-        channel: discord.TextChannel | None = None,
+        channel: ChannelOrThread | None = None,
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
         if hours_before_end is None and hours_before_start is None:
