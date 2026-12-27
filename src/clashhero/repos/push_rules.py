@@ -61,7 +61,7 @@ class PushEvent:
     days_required: int  # daily resets a player must be in the clan for
     clan_prizes: tuple[Bracket, ...]
     rank_prizes: tuple[Bracket, ...]
-    channel_id: int  # the standings and the winners
+    channel_id: int  # the standings and the winners; the leaders' channel when nothing is public
     leaders_channel_id: int
     clan_text: str = ""  # the prizes as typed, to fill the form with
     rank_text: str = ""
@@ -84,6 +84,12 @@ class PushEvent:
     @property
     def open_until(self) -> datetime:
         return self.season.end + OPEN_AFTER
+
+    @property
+    def public(self) -> bool:
+        """Whether the standings have a channel of their own. If not, they're in the leaders' channel,
+        and a leader says where to post the winners."""
+        return self.channel_id != self.leaders_channel_id
 
 
 @dataclass(frozen=True)

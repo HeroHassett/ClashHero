@@ -61,6 +61,7 @@ from clashhero.utils.seasons import season_label
 from clashhero.utils.style import ICONS, MAX_MESSAGE_CHARS, SEP, embed_pages
 
 DESCRIPTION = 4096  # Discord's limit for an embed's description
+MESSAGE = 2000  # and for a message's own text
 # In the table, a prize takes up to 10 columns (they're listed in full below it) and leaves a name 9.
 PRIZE_WIDTH, NAME_LEAST = 10, 9
 COMMAS = re.compile(r"(?<=\d),(?=\d{3})")  # those within an amount
@@ -71,6 +72,8 @@ CHANGED = "Changed since the winners were posted"
 CORRECTED = "Changed since the first results"
 NAMED = 3  # who would win but isn't in the event: more are only counted at the top
 FULL_LISTS = "The full lists are in `/pushevent results`."
+HELLO = "Congratulations to the winners, and thank you to everyone who pushed!"
+NOBODY = "Nobody who qualifies finished on a prize."
 
 # A CWL month, what's known of it per tag, the winners' other accounts per tag, and each clan they
 # played for with how many of its wars the bot saw, and how many there were.
@@ -442,7 +445,6 @@ def winners_embeds(
     """The public list of who won what. Every winner is on it: a long list goes without the links to the
     profiles, then gets shorter lines and more embeds, always within one message."""
     embeds: list[discord.Embed] = []
-    hello = ["Congratulations to the winners, and thank you to everyone who pushed!", ""]
     after = _cwl_lines(event) if cwl_noted(event, standings) else []
     if event.winners_changed_at:
         after.append(f"-# Updated {ts(event.winners_changed_at, 'f')}")
@@ -450,7 +452,7 @@ def winners_embeds(
         after.insert(0, "")
     for shape in (_winner_linked, _winner_card, _winner_row, _winner_short, _winner_cut):
         lines = [shape(x) for x in standings.winners]
-        lines = [*hello, *lines] if lines else ["Nobody who qualifies finished on a prize."]
+        lines = [HELLO, "", *lines] if lines else [NOBODY]
         embeds = []
         for i, chunk in enumerate(chunk_lines([*lines, *after], DESCRIPTION - 96)):
             e = _post("Push event winners", event, clan, color) if i == 0 else discord.Embed(color=color)
@@ -459,6 +461,18 @@ def winners_embeds(
         if sum(len(e) for e in embeds) <= MAX_MESSAGE_CHARS:
             break
     return embeds
+
+
+def winners_text(event: PushEvent, standings: Standings, clan: Clan) -> list[str]:
+    """The same list as messages for a leader to copy into a post of their own: without the icons only
+    the bot can use, without links, and without a name that would ping everyone."""
+    title = SEP.join((md_name(clan.name or clan.tag), "Push event winners", season_label(event.season)))
+    lines = [_winner_card(x).replace(ICONS["trophy"], "🏆") for x in standings.winners]
+    lines = [HELLO, "", *lines] if lines else [NOBODY]
+    if cwl_noted(event, standings):
+        lines += ["", *_cwl_lines(event)]
+    safe = [discord.utils.escape_mentions(x) for x in (f"**{title}**", *lines)]
+    return [chunk.rstrip("\n") for chunk in chunk_lines(safe, MESSAGE)]
 
 
 def winners_json(standings: Standings) -> str:
@@ -502,11 +516,18 @@ def winners_changes(posted: str | None, standings: Standings) -> list[str]:
     return out
 
 
+def not_public(event: PushEvent) -> bool:
+    """Whether the winners were posted only where the leaders' results are."""
+    return event.posted is not None and event.winners_channel_id == event.leaders_channel_id
+
+
 def winners_due(event: PushEvent, standings: Standings) -> list[str]:
     """What **Update winners** would do to the winners' post; nothing when it's up to date."""
     due, note = [], cwl_noted(event, standings)
+    if event.public and not_public(event):
+        due.append(f"moves the post to <#{event.channel_id}>")
     if winners_key(event.posted) != winners_key(winners_json(standings)):
-        due.append("corrects the post")
+        due.append("corrects it" if due else "corrects the post")
     noted = event.cwl_noted
     if noted is None:  # posted by a version that didn't record it: until the CWL check it had one
         sent = discord.utils.snowflake_time(event.winners_message_id)
@@ -719,7 +740,9 @@ def _dropped_lines(facts: Facts) -> list[str]:
 
 def _next(event: PushEvent, facts: Facts, standings: Standings, now: datetime) -> list[str]:
     """What the leaders should do now, in order."""
-    url = _winners_url(event)
+    url, results = _winners_url(event), "`/pushevent results`"
+    if not event.public:
+        results += " or copy them for your own post"
     pay = [x for x in [pay_note(event, standings, now)] if x]
     decide = undecided_matter(event, facts)
     if event.posted and not decide and not winners_changes(event.posted, standings):
@@ -729,9 +752,9 @@ def _next(event: PushEvent, facts: Facts, standings: Standings, now: datetime) -
     elif not standings.winners:
         post = "`/pushevent results` can post that nobody won."
     elif decide:
-        post = "Post the winners from `/pushevent results`."
+        post = f"Post the winners from {results}."
     else:
-        post = "Check the winners, then post them from `/pushevent results`."
+        post = f"Check the winners, then post them from {results}."
     steps = ["Decide on the undecided players with `/pushevent decide`."] if decide else []
     steps += [post, *pay]
     return [f"{n}. {step}" for n, step in enumerate(steps, 1)] if len(steps) > 1 else steps
@@ -839,10 +862,16 @@ def _winners_post(event: PushEvent, facts: Facts, standings: Standings, now: dat
     if event.posted is None:
         if why == "season":
             return [
-                "**Post winners** works once the season is over and the game has published its final ranking."
+                "**Post winners** and **Copy as text** work once the season is over and the game has "
+                "published its final ranking."
             ]
         if why:
             return []  # the reason is in _basis()
+        if not event.public:
+            asks = "Nothing is public yet. **Post winners** asks you for the channel"
+            if not standings.winners:
+                return [f"{asks}, then posts that nobody won."]
+            return [f"{asks}, and **Copy as text** gives you the list for your own post."]
         if not standings.winners:
             return [f"**Post winners** posts in <#{event.channel_id}> that nobody won."]
         return [f"The winners aren't posted yet. **Post winners** puts them in <#{event.channel_id}>."]
@@ -855,9 +884,13 @@ def _winners_post(event: PushEvent, facts: Facts, standings: Standings, now: dat
         text += ", and nothing has changed since"
     if why:
         return [f"{text}."]
+    if not_public(event) and not event.public:
+        does = "then corrects the post or moves it there" if due else "so they can still go public"
+        return [f"{text}.", f"**Update winners** asks you for a channel, {does}."]
     if due:
         return [f"{text}.", f"**Update winners** {and_list(due)}."]
-    return [f"{text}.", "If the post was deleted, **Update winners** sends it again."]
+    again = "sends it again" if event.public else "asks you where to post it"
+    return [f"{text}.", f"If the post was deleted, **Update winners** {again}."]
 
 
 def results_embeds(
@@ -1031,7 +1064,14 @@ def _on_press(event: PushEvent, facts: Facts, old: PushEvent | None, now: dateti
             when = " after the season"
         else:
             when = " once the game has published the season's final ranking"
-        return f"**Post it** puts the standings in {here}; the leaders' results go to {leaders}{when}."
+        if event.public:
+            return f"**Post it** puts the standings in {here}; the leaders' results go to {leaders}{when}."
+        both = "" if when else " and the leaders' results"
+        later = f" The results go there too{when}." if when else ""
+        return (
+            f"**Post it** puts the standings{both} in {leaders}.{later}\n"
+            "Nothing is public until you post the winners, or pick a public channel with `/pushevent edit`."
+        )
     old = old or event  # deleted since the form was opened: saving will say so
     if old.message_id is None:
         does = f"posts the standings in {here} again"
