@@ -388,8 +388,8 @@ def _read_tags(line: str, called: Mapping[str, list[str]]) -> tuple[list[str], s
         members = _members_called(name, called)
         if members and not set(members) & set(tags):
             return tags, (
-                f"Only the tags in {_quote(line)} count, but {_quote(name)} is another member. Write each "
-                "player on a line of their own, by name or by tag."
+                f"Only the tags in {_quote(line)} count, but {_quote(name)} is another member. Write their "
+                "tag as well."
             )
     return tags, None
 
@@ -401,7 +401,7 @@ def _read_names(line: str, called: Mapping[str, list[str]]) -> tuple[list[str], 
     tags = [match[0] for _, match in found if len(match) == 1]
     if unknown := [name for name, match in found if not match]:
         return tags, (
-            f"Nobody in the clan is called {_quote(*unknown)}. Write only the name, or the tag, like "
+            f"Nobody in the clan is called {_quote(*unknown)}. Names can change, so write the tag, like "
             '"#2PP0JCCL".'
         )
     for name, match in found:
@@ -430,9 +430,9 @@ def _fold(name: str) -> str:
 
 
 def players_text(members: Mapping[str, str]) -> str:
-    """A "Name #TAG" line for each member, to start the form with. A "#" in a name is left out, or it
-    would be read as another tag."""
-    lines = (" ".join([*re.sub("[#＃]", " ", name).split(), tag]) for tag, name in members.items())
+    """A "#TAG Name" line for each member, to start the form with: the tag is what counts, the name shows
+    whose it is. A "#" or a comma in a name is left out, or it could be read as another player."""
+    lines = (" ".join([tag, *re.sub("[#＃,]", " ", name).split()]) for tag, name in members.items())
     return "\n".join(lines)
 
 

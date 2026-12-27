@@ -60,8 +60,7 @@ def test_a_member_s_name_beside_other_players_tags_isn_t_left_out_quietly():
     for text in ("#2PP0, Bob", "Bob, #2PP0", "#2PP0, 2. bob, #9LL8"):
         name = text.replace("#2PP0, ", "").replace(", #2PP0", "").replace(", #9LL8", "")
         assert problem(text) == (
-            f'Only the tags in "{text}" count, but "{name}" is another member. Write each player on a line '
-            "of their own, by name or by tag."
+            f'Only the tags in "{text}" count, but "{name}" is another member. Write their tag as well.'
         ), text
     # Their own tag is there, or it's nobody's name in the clan.
     assert tags("Alice, #2PP0") == tags("#2PP0, Alice") == tags("#2PP0, 5414, co-leader") == ["#2PP0"]
@@ -104,7 +103,7 @@ def test_names_can_be_separated_by_commas():
 
 
 def test_a_name_nobody_or_more_than_one_member_has_is_a_problem():
-    unknown = 'Nobody in the clan is called {}. Write only the name, or the tag, like "#2PP0JCCL".'
+    unknown = 'Nobody in the clan is called {}. Names can change, so write the tag, like "#2PP0JCCL".'
     for text in ("Zed", "1. Alice 5414", "Alice - 5414", "@Alice", "Alice & Bob"):  # it never guesses
         assert problem(text) == unknown.format(f'"{text}"')
     assert problem("Max") == (
@@ -137,9 +136,10 @@ def test_someone_listed_twice_counts_once():
 
 
 def test_the_form_starts_with_lines_that_read_back_as_the_members():
-    assert players_text({"#2PP0": "Alice", "#8QQ2": "Bob"}) == "Alice #2PP0\nBob #8QQ2"
+    assert players_text({"#2PP0": "Alice", "#8QQ2": "Bob"}) == "#2PP0 Alice\n#8QQ2 Bob"
     assert players_text({}) == "" and not read_players("", MEMBERS).players
     odd = MEMBERS | {"#2VV2": "#8QQ2", "#8VV8": "No. #1fan", "#9VV9": "a\nb", "#0VV0": "＃9LL8"}
+    odd |= {"#2UU2": "Zoe, Bob", "#8UU8": "Alice,"}  # with another member's name
     read = read_players(players_text(odd), odd)
     assert read.players == tuple(odd.items()) and not read.problems and not read.repeated
 
