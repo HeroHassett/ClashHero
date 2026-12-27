@@ -20,13 +20,13 @@ import hashlib
 import json
 import logging
 from collections import ChainMap, Counter, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from datetime import time as dtime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import quote
 
 import aiohttp
@@ -54,10 +54,11 @@ from clashhero.services.battlelog import (
     battles_since,
     fetch_battles,
     note_unknown_types,
+    rule_trophies,
     starts_over,
     take_new,
 )
-from clashhero.services.legend_days import Fight, Read, follow
+from clashhero.services.legend_days import NEXT_BATTLE, Fight, Read, follow
 from clashhero.services.pace import CycleStats, PaceMonitor
 from clashhero.services.scheduling import (
     CycleOutcome,
@@ -74,7 +75,7 @@ from clashhero.services.snapshots import (
     diff_units,
     has_activity,
 )
-from clashhero.utils.ranked import is_legend_one, is_tracked_ranked
+from clashhero.utils.ranked import LEGEND_RESET_TROPHIES, is_legend_one, is_tracked_ranked
 from clashhero.utils.seasons import (
     WEEK,
     Window,
@@ -91,6 +92,7 @@ if TYPE_CHECKING:
     from clashhero.bot import ClashHeroBot
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 RANK_POLL_SECONDS = 30 * 60  # global top-200 ranking (current and end-of-day ranks)
 COUNTRY_RANK_POLL_SECONDS = 3 * 60 * 60  # every country's top 200 (flags and local ranks)
@@ -115,6 +117,10 @@ LEGEND_RANK_TIMES = [dtime(4, minute, tzinfo=UTC) for minute in range(44, 51)]
 LEGEND_RANK_TAKES = timedelta(minutes=9)  # for ~12k players: it isn't begun with less time left
 LEGEND_RANK_CONCURRENCY = 10  # its own limit, so regular polling keeps going meanwhile
 LEGEND_RANK_STOP_BEFORE_RESET = timedelta(seconds=30)  # never read post-reset trophies
+# And once more after the reset, for what the last battles and the auto defenses still changed. The times
+# after the first are for whoever gave no answer.
+LEGEND_END_TIMES = [dtime(5, minute, tzinfo=UTC) for minute in (6, 21, 36, 51)]
+LEGEND_END_TAKES = timedelta(minutes=14)
 # Share of each player cycle spent on due and quiet reads; followed and Legend I players are always
 # read in full first.
 QUIET_BUDGET_SHARE = 0.75
@@ -446,6 +452,7 @@ class Collector:
         self.country_rank_loop = tasks.loop(seconds=COUNTRY_RANK_POLL_SECONDS)(self._poll_country_ranks)
         self.season_finish_loop = tasks.loop(seconds=SEASON_FINISH_POLL_SECONDS)(self._poll_season_finishes)
         self.legend_rank_loop = tasks.loop(time=LEGEND_RANK_TIMES)(self._rank_legend_one)
+        self.day_end_loop = tasks.loop(time=LEGEND_END_TIMES)(self._read_day_ends)
         self._loops = (
             self.clan_loop,
             self.player_loop,
@@ -455,6 +462,7 @@ class Collector:
             self.country_rank_loop,
             self.season_finish_loop,
             self.legend_rank_loop,
+            self.day_end_loop,
         )
         for loop in self._loops:
             loop.error(self._make_error_handler(loop))
@@ -2140,14 +2148,13 @@ class Collector:
             self.pace.hold(datetime.now(UTC))  # catching up after the pause isn't falling behind
         if ranked:
             stored = await ranks.store_full_ranking(self.db, day, ranked)
-            await self._end_unread_days(day, ranked, now)
+            await self._end_unread_days(day, {tag: count for tag, _, count in ranked}, now)
             log.info("Ranked %d Legend I players for legend day %s", stored, day)
             self._cycle_done("legend_ranking", datetime.now(UTC))
 
-    async def _end_unread_days(self, day: str, ranked: list[tuple[str, int, int]], since: datetime) -> None:
-        """End ``day`` at the ranking's count for the players not read ``since`` the ranking began:
-        who leaves the clans during the day fights on, but nobody reads them any more."""
-        counts = {tag: trophies for tag, _, trophies in ranked}
+    async def _end_unread_days(self, day: str, counts: Mapping[str, int], since: datetime) -> None:
+        """End ``day`` at the ranking's count for the players not read ``since`` then: who leaves the
+        clans during the day fights on, but nobody reads them any more."""
         for r in await self.db.fetchall("SELECT player_tag FROM legend_days WHERE legend_day = ?", (day,)):
             tag, seen = r["player_tag"], self._player_seen.get(r["player_tag"])
             if tag in counts and (seen is None or seen < since):
@@ -2162,48 +2169,13 @@ class Collector:
         stop_at = _utcnow() + (legend_day_bounds(now)[1] - LEGEND_RANK_STOP_BEFORE_RESET - now)
         since = legend_day_id(now - timedelta(days=14))
         candidates = await ranks.legend_one_candidates(self.db, since)
-        base = self.coc.http.base_url
-        sem = asyncio.Semaphore(LEGEND_RANK_CONCURRENCY)
-        found: dict[str, int] = {}
-        read: set[str] = set()
-        failed: set[str] = set()  # reads that got no answer: tried once more
-        aborted = False
-
-        first_stop = stop_at - timedelta(seconds=LEGEND_RANK_RETRY_SECONDS)  # time left to retry
-
-        async def one(tag: str, until: datetime = first_stop) -> None:
-            nonlocal aborted
-            if aborted or _utcnow() >= until:
-                return
-            async with sem:
-                if aborted or _utcnow() >= until:
-                    return
-                read.add(tag)
-                try:
-                    data = await self.coc.http.request(coc.http.Route("GET", base, f"/players/{quote(tag)}"))
-                except coc.Maintenance:
-                    aborted = True
-                    return
-                except coc.NotFound:
-                    return
-                except Exception as e:
-                    if isinstance(e, coc.HTTPException) or unreachable(e):
-                        failed.add(tag)
-                        return
-                    raise
-            failed.discard(tag)
-            if is_legend_one(((data or {}).get("leagueTier") or {}).get("name")):
-                found[tag] = int(data.get("trophies") or 0)
-
-        await asyncio.gather(*(one(t) for t in sorted(candidates)), return_exceptions=True)
-        if failed and not aborted:
-            await asyncio.gather(*(one(t, stop_at) for t in sorted(failed)), return_exceptions=True)
-        if aborted:
+        counts = await self._ask_each(sorted(candidates), self._legend_count, stop_at)
+        if counts is None:
             log.warning("Legend I ranking skipped: the API is in maintenance")
             return []
         # A player left out, without an answer or without time to ask, moves everyone below them up a
         # place: past a few, store nothing.
-        left_out = len(failed) + len(candidates) - len(read)
+        left_out = len(candidates) - len(counts)
         if left_out > max(2, len(candidates) // 100):
             log.warning(
                 "Legend I ranking skipped: %d of %d players couldn't be read before the reset",
@@ -2211,7 +2183,90 @@ class Collector:
                 len(candidates),
             )
             return []
-        return ranks.rank_by_trophies(found.items(), await ranks.games_top_200(self.db, legend_day_id(now)))
+        found = [(tag, count) for tag, count in counts.items() if count is not None]
+        return ranks.rank_by_trophies(found, await ranks.games_top_200(self.db, legend_day_id(now)))
+
+    async def _read_day_ends(self) -> None:
+        """Read whoever is in the ranking of the legend day that just ended once more, for the trophies
+        it really ended with, and rank everyone by those."""
+        now = _utcnow()
+        reset = legend_day_bounds(now)[0]
+        if game_season(now).start == reset:  # everyone is back at 5000: the game has its own ranking
+            return
+        day = legend_day_id(reset - timedelta(seconds=1))
+        before = await ranks.open_day_ends(self.db, day)
+        if not before or self.in_maintenance:
+            return
+
+        async def end(tag: str) -> int:
+            return await self._day_end(tag, before[tag], reset)
+
+        ends = await self._ask_each(before, end, now + LEGEND_END_TAKES)
+        if not ends:
+            return
+        await ranks.store_day_ends(self.db, day, ends)
+        await self._end_unread_days(day, ends, reset)
+        log.info(
+            "Read %d Legend I players again after legend day %s: it ended with other trophies for %d",
+            len(ends),
+            day,
+            sum(trophies != before[tag] for tag, trophies in ends.items()),
+        )
+        self._cycle_done("legend_day_ends", datetime.now(UTC))
+
+    async def _day_end(self, tag: str, before: int, reset: datetime) -> int:
+        """What the legend day that ended at ``reset`` ended with for a player who had ``before`` trophies
+        shortly before that: their count now, without the battles of the new day."""
+        count = await self._legend_count(tag)
+        if count is None or count == before:  # None: demoted since, or gone
+            return before
+        if _utcnow() - reset >= NEXT_BATTLE:
+            battles, _ = await fetch_battles(self.coc, tag)
+            today = legend_day_id(reset)
+            new = (b for b in battles if b.battle_type == "legend" and b.legend_day == today)
+            count -= sum(rule_trophies(b) or 0 for b in new)
+        if ranked_week(reset).start == reset and count <= LEGEND_RESET_TROPHIES:
+            return min(before, LEGEND_RESET_TROPHIES)  # Monday lifted them: they may have been below
+        return count
+
+    async def _legend_count(self, tag: str) -> int | None:
+        """The trophies a player has now, or None if they aren't in Legend League I."""
+        route = coc.http.Route("GET", self.coc.http.base_url, f"/players/{quote(tag)}")
+        try:
+            data = await self.coc.http.request(route) or {}
+        except coc.NotFound:
+            return None
+        legend = is_legend_one((data.get("leagueTier") or {}).get("name"))
+        return int(data.get("trophies") or 0) if legend else None
+
+    async def _ask_each(
+        self, tags: Iterable[str], ask: Callable[[str], Awaitable[T]], until: datetime
+    ) -> dict[str, T] | None:
+        """``ask`` for each player in turn, a few at a time, until then. Returns the answers by player: who
+        gave none is asked once more, and may be missing. None: the API is in maintenance."""
+        sem = asyncio.Semaphore(LEGEND_RANK_CONCURRENCY)
+        answers: dict[str, T] = {}
+        failed: list[str] = []
+        down = False
+
+        async def one(tag: str, stop_at: datetime) -> None:
+            nonlocal down
+            async with sem:
+                if down or _utcnow() >= stop_at:
+                    return
+                try:
+                    answers[tag] = await ask(tag)
+                except coc.Maintenance:
+                    down = True
+                except Exception as e:
+                    if not (isinstance(e, coc.HTTPException) or unreachable(e)):
+                        raise
+                    failed.append(tag)
+
+        first_stop = until - timedelta(seconds=LEGEND_RANK_RETRY_SECONDS)  # time left to retry
+        await asyncio.gather(*(one(t, first_stop) for t in tags), return_exceptions=True)
+        await asyncio.gather(*(one(t, until) for t in sorted(failed)), return_exceptions=True)
+        return None if down else answers
 
     # ------------------------------------------------------------------ capital raids
 

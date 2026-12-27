@@ -2218,11 +2218,12 @@ async def _live_past_day(
     settled: bool = True,
 ) -> LiveDay:
     """``day`` from a battle log and ClashHero's own ranking. That ranking reads trophies shortly before
-    the reset, so it misses the auto defenses the game fills then. ``after``: the trophies the day ended
-    with, worked out from what came after it (certain when the count was ``settled``); what they are
-    below the ranking's is the cost of the auto defenses. The end takes its place among the others."""
+    the reset, so it misses the auto defenses the game fills then, unless it has the count from after it
+    too. ``after``: the trophies the day ended with, worked out from what came after it (certain when the
+    count was ``settled``); what they are below the ranking's is the cost of the auto defenses. The end
+    takes its place among the others."""
     whole = _log_has(battles, items, day, cap)
-    read = _of_legend_one(await ranks.eod_trophies(bot.db, tag, day))
+    read = ranked = _of_legend_one(await ranks.eod_trophies(bot.db, tag, day))
     rank = await ranks.eod_rank(bot.db, tag, day) if read is not None else None
     # A battle that ended shortly before the ranking was read, or later, may be missing from it too. Where
     # the log has lost those, the reading stands if the count agrees (an attack without a star can bring a
@@ -2231,6 +2232,11 @@ async def _live_past_day(
     late = any(b.ranked and b.legend_day == day and b.occurred_at > reading for b in battles)
     if day in await ranks.final_trophies(bot.db, tag):  # the game's own count, with everything off
         after, settled, late = read, True, True
+    else:
+        before, end = await ranks.around_reset(bot.db, tag, day)
+        read = read if before is None else before
+        if end is not None and (after is None or not settled):
+            after, settled = end, True
     known = read is not None and not late
     known = known and (log_reaches(battles, reading, items) or after in (read, read + 1))
     lost = after - read if known and after is not None else None
@@ -2246,7 +2252,7 @@ async def _live_past_day(
     began = finish - stats.net if whole and finish is not None else None
     if whole and known and not sure:
         began, sure = read - (stats.net - cost), True
-    if finish is not None and finish != read:
+    if finish is not None and finish != ranked:
         rank = await ranks.place(bot.db, day, finish, tag)
     return LiveDay(stats, began, finish, rank, estimated=estimated, began_estimated=not sure)
 

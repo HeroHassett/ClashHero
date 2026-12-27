@@ -592,6 +592,23 @@ async def test_a_day_end_takes_the_games_place_in_a_tie(db):
     assert await ranks.eod_rank(db, "#ME", DAY) == 1
 
 
+async def test_the_count_from_before_the_reset_is_kept(db):
+    """The ranking has one count until it's known what the day ended with. Corrections only change that."""
+    await rank_day(db, DAY, TOP=5900, ME=5880)
+    assert await ranks.around_reset(db, "#ME", DAY) == (None, None)
+    await ranks.follow_day_end(db, "#ME", DAY, 5850)
+    await ranks.follow_day_end(db, "#ME", DAY, 5860)
+    assert await ranks.around_reset(db, "#ME", DAY) == (5880, 5860)
+    assert await ranks.around_reset(db, "#NOBODY", DAY) == (None, None)
+
+
+async def test_whose_day_end_is_still_open(db):
+    """Not a followed player's whose day ended with the count that was read, nor an idle account's."""
+    await rank_day(db, DAY, B=5890, TOP=5900, ME=5880, IDLE=5000)
+    await ranks.follow_day_end(db, "#ME", DAY, 5880)
+    assert list((await ranks.open_day_ends(db, DAY)).items()) == [("#TOP", 5900), ("#B", 5890)]
+
+
 async def test_a_day_without_a_ranking_has_no_places(db):
     await rank_day(db, DAY, A=5100)
     assert await ranks.place(db, "2026-12-04", 5000, "#ME") is None

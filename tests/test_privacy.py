@@ -238,7 +238,11 @@ async def test_retention_deletes_old_daily_rankings_when_no_new_one_comes(db):
     """Storing a ranking drops the days it makes too old; this is for when none is stored any more.
     62 days before NOW is 2026-09-06."""
     for day in ("2026-09-05", "2026-09-06", "2026-11-06"):
-        await db.execute("INSERT INTO legend_day_full_ranks VALUES ('#P', ?, 1, 5000)", (day,))
+        await db.execute(
+            "INSERT INTO legend_day_full_ranks (player_tag, legend_day, rank, trophies) "
+            "VALUES ('#P', ?, 1, 5000)",
+            (day,),
+        )
     assert (await privacy.purge_old_data(db, NOW)).rows == {"legend_day_full_ranks": 1}
     days = [r[0] for r in await db.fetchall("SELECT legend_day FROM legend_day_full_ranks ORDER BY 1")]
     assert days == ["2026-09-06", "2026-11-06"]

@@ -456,6 +456,17 @@ async def test_a_first_look_on_monday_takes_sundays_end_from_the_ranking(game):
     assert await ranked(game, "12-13") == 4872 - 52
 
 
+async def test_a_first_look_with_a_ranking_that_was_read_after_the_reset_too(game):
+    """Dec 10's two auto defenses are in its second count, not in its first. The count of now is behind."""
+    await rank(game, "12-10", 5044)
+    await ranks.store_day_ends(game.bot.db, "2026-12-10", {"#A": 5000})
+    game.log += [*defenses("12-09", 4, worth=16), *attacks("12-10", 8), *defenses("12-10", 6)]
+    await game.read("12-11 12:01", 5000, hit("12-11 12:00", 40))
+    assert await game.day("12-11") == (5000, 5040)
+    assert await game.day("12-10") == (5000 + 44 + 6 * 26 - 320, 5000)
+    assert await ranked(game, "12-10") == 5000
+
+
 async def test_a_first_look_on_monday_without_a_ranking_leaves_sunday_out(game):
     game.log += [*attacks("12-13", 4), *defenses("12-13", 6)]
     await game.read("12-14 12:00", 5040, hit("12-14 09:00", 40))

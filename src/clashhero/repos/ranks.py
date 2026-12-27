@@ -350,16 +350,74 @@ async def follow_day_end(db: Database, tag: str, legend_day: str, trophies: int)
     recorded end. The ranking reads trophies before the reset, so it misses what changes them after
     (the day's auto defenses, a battle in the last minutes); the entry takes its place among the
     others, whose ranks stay as read."""
-    entry = "player_tag = ? AND legend_day = ? AND trophies != ?"
+    entry = "player_tag = ? AND legend_day = ?"
     async with db.batch():
-        if await db.fetchone(
-            f"SELECT 1 FROM legend_day_full_ranks WHERE {entry}", (tag, legend_day, trophies)
-        ):
-            rank = await place(db, legend_day, trophies, tag)
-            await db.execute(
-                f"UPDATE legend_day_full_ranks SET rank = ?, trophies = ? WHERE {entry}",
-                (rank, trophies, tag, legend_day, trophies),
-            )
+        row = await db.fetchone(
+            f"SELECT rank, trophies, before_reset FROM legend_day_full_ranks WHERE {entry}", (tag, legend_day)
+        )
+        if row is None or (row["trophies"] == trophies and row["before_reset"] is not None):
+            return
+        same = row["trophies"] == trophies
+        rank = row["rank"] if same else await place(db, legend_day, trophies, tag)
+        await db.execute(
+            "UPDATE legend_day_full_ranks SET rank = ?, trophies = ?, "
+            f"before_reset = COALESCE(before_reset, trophies) WHERE {entry}",
+            (rank, trophies, tag, legend_day),
+        )
+
+
+async def open_day_ends(db: Database, legend_day: str) -> dict[str, int]:
+    """The players in ClashHero's ranking of ``legend_day`` of whom only the count before the reset is
+    known, best first, with that count. Not the accounts that don't play: theirs doesn't change."""
+    rows = await db.fetchall(
+        "SELECT player_tag, trophies FROM legend_day_full_ranks WHERE legend_day = ? AND rank > 0 "
+        "AND before_reset IS NULL ORDER BY rank, player_tag",
+        (legend_day,),
+    )
+    return {r["player_tag"]: r["trophies"] for r in rows}
+
+
+async def store_day_ends(db: Database, legend_day: str, ends: Mapping[str, int]) -> None:
+    """Rank ``legend_day`` anew by what it ended with (``ends``, by player) after the reset. A followed
+    player's recorded end (:func:`follow_day_end`) stays: it's worked out from every battle."""
+    async with db.batch():
+        await db.executemany(
+            "UPDATE legend_day_full_ranks SET before_reset = trophies, trophies = ? "
+            "WHERE player_tag = ? AND legend_day = ? AND before_reset IS NULL",
+            [(trophies, tag, legend_day) for tag, trophies in ends.items()],
+        )
+        await _rank_anew(db, legend_day)
+
+
+async def around_reset(db: Database, tag: str, legend_day: str) -> tuple[int | None, int | None]:
+    """The player's trophies shortly before the reset that ended ``legend_day``, and what the day ended
+    with after it, once ClashHero's ranking has both (else None twice). Monday's reset lifts everyone to
+    5000: of whoever has no more after it, nobody knows what Sunday ended with (None)."""
+    row = await db.fetchone(
+        "SELECT before_reset, trophies FROM legend_day_full_ranks WHERE player_tag = ? AND legend_day = ?",
+        (tag, legend_day),
+    )
+    if row is None or row["before_reset"] is None:
+        return None, None
+    sunday = date.fromisoformat(legend_day).weekday() == 6
+    hidden = sunday and row["trophies"] <= LEGEND_RESET_TROPHIES
+    return row["before_reset"], None if hidden else row["trophies"]
+
+
+async def _rank_anew(db: Database, legend_day: str) -> None:
+    """Everyone's place in ClashHero's ranking of ``legend_day`` by the trophies it has now."""
+    rows = await db.fetchall(
+        "SELECT player_tag, rank, trophies FROM legend_day_full_ranks WHERE legend_day = ? AND rank > 0",
+        (legend_day,),
+    )
+    old = {r["player_tag"]: r["rank"] for r in rows}
+    ranked = rank_by_trophies(
+        ((r["player_tag"], r["trophies"]) for r in rows), await games_top_200(db, legend_day)
+    )
+    await db.executemany(
+        "UPDATE legend_day_full_ranks SET rank = ? WHERE player_tag = ? AND legend_day = ?",
+        [(rank, tag, legend_day) for tag, rank, _ in ranked if rank != old[tag]],
+    )
 
 
 async def has_full_ranking(db: Database, legend_day: str) -> bool:
@@ -398,18 +456,5 @@ async def _leave_out_idle(db: Database, legend_day: str) -> None:
         "AND e.legend_day BETWEEN ?1 AND ?2 AND e.battle_type IS NOT 'ranked')",
         (season.id, legend_day, LEGEND_RESET_TROPHIES),
     )
-    if not idle:
-        return
-    await db.execute(
-        "UPDATE legend_day_full_ranks SET rank = rank - ? WHERE legend_day = ? AND trophies < ?",
-        (idle, legend_day, LEGEND_RESET_TROPHIES),
-    )
-    for r in await db.fetchall(  # whoever plays was tied with them
-        "SELECT player_tag FROM legend_day_full_ranks WHERE legend_day = ? AND trophies = ? AND rank > 0",
-        (legend_day, LEGEND_RESET_TROPHIES),
-    ):
-        rank = await place(db, legend_day, LEGEND_RESET_TROPHIES, r["player_tag"])
-        await db.execute(
-            "UPDATE legend_day_full_ranks SET rank = ? WHERE player_tag = ? AND legend_day = ?",
-            (rank, r["player_tag"], legend_day),
-        )
+    if idle:
+        await _rank_anew(db, legend_day)

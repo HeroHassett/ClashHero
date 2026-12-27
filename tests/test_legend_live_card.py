@@ -172,6 +172,55 @@ async def test_a_monday_reset_hides_the_cost(db, now, drawn):  # noqa: F811
     assert (drawn[-1]["eod"], drawn[-1]["eod_estimated"]) == (5100, False)
 
 
+async def test_a_ranking_with_the_count_from_after_the_reset_is_certain(db, now, drawn):  # noqa: F811
+    """It's read once more then: what Tuesday ended with, and what the auto defenses cost, needn't be worked
+    out from a count that can still be behind."""
+    now(f"{WED}T05:15")
+    await nightly_ranking(db, TUE, 5008, others=[("#X", 1, 5100), ("#Y", 3, 4970)])
+    await ranks.store_day_ends(db, TUE, {OPP: 4952, "#X": 5100, "#Y": 4970})
+    await live(db, short_tuesday(wednesday=0), trophies=5008)
+    card = drawn[-1]
+    assert auto(card) == [(-28, False)] * 2
+    assert (card["bod"], card["eod"], card["eod_rank"], card["eod_estimated"]) == (5000, 4952, 3, False)
+
+    # What came in between can be missing from the first count, but not from the second.
+    late = [api_battle(f"{WED}T04:50", attack=True)]
+    log = [b for b in short_tuesday(wednesday=0) if b != battles(TUE, 2, attack=True)[-1]] + late
+    await live(db, log, trophies=5008)
+    assert auto(drawn[-1]) == [(-28, True)] * 2  # the average of the 14 before
+    assert (drawn[-1]["eod"], drawn[-1]["eod_estimated"]) == (4952, False)
+
+
+async def test_what_came_after_beats_the_count_from_after_the_reset(db, now, drawn):  # noqa: F811
+    """Wednesday began with 5008, so nothing was charged. The rank is that of the trophies shown."""
+    await nightly_ranking(db, TUE, 5008, others=[("#X", 1, 5100), ("#Y", 3, 4970)])
+    await ranks.store_day_ends(db, TUE, {OPP: 4952, "#X": 5100, "#Y": 4970})
+    await live(db, short_tuesday(), trophies=5008 - 96)
+    assert auto(drawn[-1]) == []
+    assert (drawn[-1]["eod"], drawn[-1]["eod_rank"], drawn[-1]["eod_estimated"]) == (5008, 2, False)
+
+
+@pytest.mark.parametrize(
+    ("read", "after", "end", "estimated", "cost"),
+    [
+        (4990, 4990, 4990 - 38, True, -19),  # lifted to 5000: what it was is unknown
+        (5010, 5000, 5010 - 38, True, -19),  # the same: it was 5000 or less
+        (5100, 5044, 5044, False, -28),
+    ],
+)
+async def test_mondays_reset_hides_it_from_the_second_count_too(
+    db, now, drawn, read, after, end, estimated, cost  # noqa: F811
+):  # fmt: skip
+    now("2026-12-07T05:25")
+    sat, sun = "2026-12-05", "2026-12-06"
+    log = battles(sat, 8) + battles(sun, 6, stars=1, pct=71)
+    await nightly_ranking(db, sun, read)
+    await ranks.store_day_ends(db, sun, {OPP: after})
+    await live(db, FULL_LOG + battles(sun, 2, attack=True) + log[-8:], sun, trophies=max(5000, after))
+    assert auto(drawn[-1]) == [(cost, estimated)] * 2
+    assert (drawn[-1]["eod"], drawn[-1]["eod_estimated"]) == (end, estimated)
+
+
 async def test_a_defense_that_ended_after_the_reset(db, now, drawn):  # noqa: F811
     """It began on Tuesday and is the last of that day's 8, so the log has all of them."""
     log = battles(TUE, 7) + [api_battle(f"{WED}T05:02", attack=False)] + battles(WED, 8)
