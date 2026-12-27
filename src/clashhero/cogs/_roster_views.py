@@ -1793,9 +1793,12 @@ def roster_view(roster_id: int, *, closed: bool = False) -> discord.ui.View:
     return view
 
 
-async def post_roster(bot, roster, channel, *, now: datetime | None = None) -> discord.Message:
+async def post_roster(
+    bot, roster, channel, *, now: datetime | None = None
+) -> tuple[discord.Message, list[int]]:
     """Post the roster in ``channel`` and make it the live post; an earlier post is deleted so
-    only one set of buttons stays live."""
+    only one set of buttons stays live. Returns the post, and the channel of the earlier one if that
+    couldn't be deleted."""
     now = now or datetime.now(UTC)
     async with post_lock(roster["id"]):
         embed, view, sig = await _render_post(bot, roster, now)
@@ -1807,9 +1810,12 @@ async def post_roster(bot, roster, channel, *, now: datetime | None = None) -> d
         try:
             old = bot.get_channel(old_channel) or await bot.fetch_channel(old_channel)
             await old.get_partial_message(old_id).delete()
+        except discord.NotFound:
+            pass
         except FAILURES as e:
             log.info("Couldn't delete the old roster post: %s", e)
-    return msg
+            return msg, [old_channel]
+    return msg, []
 
 
 async def refresh_post(

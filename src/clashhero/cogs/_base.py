@@ -501,10 +501,21 @@ async def picked_channel(bot: Any, picked: Any) -> Any:
         return there[0]
     if picked.type in THREADS:
         raise ResolveError(
-            "I can't see that thread. I need **View Channel** in the channel it's in, and somebody has to "
-            "mention me in it first if it's private."
+            f"I can't see <#{picked.id}>. I need **View Channel** in the channel it's in, and somebody has "
+            "to mention me in it first if it's private."
         )
     raise ResolveError("I can't see that channel.")
+
+
+async def picked_or_here(interaction: discord.Interaction, picked: Any) -> Any:
+    """Where a command posts: the channel or thread that was picked, else the one it's used in. Commands
+    work in a private thread the bot isn't in, too, but nothing it posts would arrive there."""
+    if picked is not None:
+        return picked
+    here = interaction.channel
+    if getattr(here, "type", None) == discord.ChannelType.private_thread:
+        return await picked_channel(interaction.client, here)
+    return here
 
 
 class _ChannelOrThread(app_commands.Transformer):

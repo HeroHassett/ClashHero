@@ -45,8 +45,12 @@ COMMANDS = {
         lambda cog, it, to: cog.autoping_set.callback(cog, it, "CWL", hours_before_end=2, channel=to),
     ),
     "/legendboard setchannel": (Legends, lambda cog, it, to: cog.board_setchannel.callback(cog, it, to)),
-    "/track add": (Legends, lambda cog, it, to: cog.track_add.callback(cog, it, "#2QQ", channel=to)),
+    "/track add": (
+        Legends,
+        lambda cog, it, to: cog.track_add.callback(cog, it, "#2QQ", NS(name="", value="channel"), to),
+    ),
 }
+WITH_A_CHANNEL = ("/pushevent create", "/legendboard setchannel")  # these always want one named
 # Logs are for bot managers, who may send them anywhere.
 FOR_WHO_CAN_WRITE_THERE = [c for c in COMMANDS if not c.startswith("/logs")]
 
@@ -86,6 +90,32 @@ async def test_no_command_posts_where_its_caller_cant(db, command):
     assert await refusal(db, command, PERSON) == (
         "You can't send messages in <#80>, so I won't post there for you."
     )
+
+
+@pytest.mark.parametrize("command", [c for c in COMMANDS if c not in WITH_A_CHANNEL])
+async def test_no_command_posts_in_a_private_thread_the_bot_isnt_in(db, command):
+    """Without a channel it's the one a command is used in, and commands work in such a thread. No post
+    would ever arrive there, and what Discord sends along with a command doesn't tell."""
+    await db.add_guild_clan(1, CLAN)
+    await add_bases(db, "Ring")
+    await make(db, end_time=FUTURE)
+    here = FakeChannel(80)
+    here.type, here.permissions_for = (
+        discord.ChannelType.private_thread,
+        lambda who: discord.Permissions.all(),
+    )
+    bot = FakeBot(db)
+
+    async def hidden(channel_id):
+        assert channel_id == 80
+        raise discord.Forbidden(NS(status=403, reason="Forbidden"), "Missing Access")
+
+    bot.fetch_channel = hidden
+    it = FakeInteraction(bot, channel=here)
+    cog, run = COMMANDS[command]
+    with pytest.raises(ResolveError, match="somebody has to mention me in it first if it's private"):
+        await run(cog(bot), it, None)
+    assert it.response.calls == [] and here.sent == []
 
 
 async def test_roster_post_here_is_only_checked_for_the_bot(db):

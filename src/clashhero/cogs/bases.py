@@ -15,7 +15,14 @@ import discord
 from discord import app_commands
 from discord.utils import escape_markdown
 
-from clashhero.cogs._base import BaseCog, ChannelOrThread, check_can_post, send_answer, send_embeds
+from clashhero.cogs._base import (
+    BaseCog,
+    ChannelOrThread,
+    check_can_post,
+    picked_or_here,
+    send_answer,
+    send_embeds,
+)
 from clashhero.cogs._base_views import (
     CC_TROOPS_MAX,
     LINK_MAX,
@@ -518,7 +525,7 @@ class Bases(BaseCog):
         self, interaction: discord.Interaction, name: str, channel: ChannelOrThread | None = None
     ) -> None:
         base = await get_base_or_fail(interaction, name)
-        target = channel or interaction.channel
+        target = await picked_or_here(interaction, channel)
         has_picture = await load_image(self.db, base["id"]) is not None
         check_can_post(interaction, channel, files=has_picture)
         await interaction.response.defer(ephemeral=True)

@@ -662,7 +662,7 @@ async def test_loop_closes_past_deadlines_and_refreshes_changed_posts(db):
     bot = FakeBot(db, [channel])
     roster = await repo.get_roster(db, rid)
     await views.signup(bot, FakeGuild(), roster, ["#A"], actor=actor())
-    msg = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
+    msg, _ = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
     cog = cog_mod.Rosters(bot)
     assert await cog.refresh_posts(now) == 0  # nothing changed since it was posted
     await db.execute("UPDATE players SET town_hall = 17, name = 'A2' WHERE player_tag = '#A'")
@@ -684,7 +684,7 @@ async def test_the_post_notices_the_deadline_and_the_start(db):
     rid = await make(db, end_time=(now + timedelta(hours=1)).isoformat(), **starts)
     channel = FakeChannel(77)
     bot = FakeBot(db, [channel])
-    msg = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
+    msg, _ = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
     for minutes, edits, line in ((59, 0, None), (61, 1, "🔒 **Signups closed**"), (121, 1, "Started <t:")):
         assert await views.refresh_posts(bot, now + timedelta(minutes=minutes)) == edits
         assert line is None or line in msg.edits[-1]["embed"].description
@@ -695,7 +695,7 @@ async def test_stale_and_missing_posts(db):
     rid = await make(db, start_time=old)
     channel = FakeChannel(77)
     bot = FakeBot(db, [channel])
-    msg = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
+    msg, _ = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
     await db.execute("UPDATE rosters SET name = 'Renamed' WHERE id = ?", (rid,))
     assert await views.refresh_posts(bot, datetime.now(UTC)) == 0  # started over a week ago: left alone
     msg.deleted = True
@@ -723,7 +723,7 @@ async def test_refresh_button_edits_the_post(db):
     rid = await make(db)
     channel = FakeChannel(77)
     bot = FakeBot(db, [channel])
-    msg = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
+    msg, _ = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
     it = await press(views.RefreshButton(rid), FakeInteraction(bot, message=msg))
     assert [c[0] for c in it.response.calls] == ["defer"]  # answered first
     kw = it.original_edits[-1]
@@ -739,7 +739,7 @@ async def test_refresh_button_answers_while_the_post_is_busy(db):
     rid = await make(db)
     channel = FakeChannel(77)
     bot = FakeBot(db, [channel])
-    msg = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
+    msg, _ = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
     it = FakeInteraction(bot, message=msg)
     async with views.post_lock(rid):
         task = asyncio.create_task(views.RefreshButton(rid).callback(it))
@@ -1758,7 +1758,7 @@ async def test_delete_asks_first_takes_roles_back_and_retires_the_post(db, monke
     await views.signup(
         bot, guild, await repo.get_roster(db, keep), ["#B"], actor=FakeMember(1), as_manager=True
     )
-    msg = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
+    msg, _ = await views.post_roster(bot, await repo.get_roster(db, rid), channel)
     cog = cog_mod.Rosters(bot)
     it = FakeInteraction(bot, guild=guild)
     await cog.delete.callback(cog, it, str(rid))
@@ -1846,7 +1846,7 @@ async def test_not_participating_takes_no_slot_and_no_role(db, monkeypatch):
     channel = FakeChannel(77)
     bot, guild = FakeBot(db, [channel]), FakeGuild(roles=[500])
     roster = await repo.get_roster(db, rid)
-    msg = await views.post_roster(bot, roster, channel)
+    msg, _ = await views.post_roster(bot, roster, channel)
     # A sits out: no role and no slot
     res = await views.signup(bot, guild, roster, ["#A"], actor=actor(7), group_id=out)
     assert res.added == [("A", "Not participating")] and not guild.has_role(7, 500)

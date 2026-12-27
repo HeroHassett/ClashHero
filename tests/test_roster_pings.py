@@ -427,6 +427,14 @@ async def test_a_ping_goes_only_where_both_can_write(leader):
     assert "<#80>" in str(refused.value)
 
 
+async def test_no_ping_in_a_private_thread_the_bot_isnt_in(leader):
+    """Commands work there, but the ping would never arrive."""
+    leader.here.type = discord.ChannelType.private_thread
+    del leader.bot.channels[5]
+    with pytest.raises(ResolveError, match="I can't see <#5>.*somebody has to mention me in it first"):
+        await leader.ping()
+
+
 async def test_a_ping_for_a_roster_that_isnt_posted_has_no_link(leader):
     await repo.update_roster(leader.db, leader.roster_id, channel_id=None, message_id=None)
     assert (await leader.ping()).endswith(">>> You're on the roster **January CWL**.")

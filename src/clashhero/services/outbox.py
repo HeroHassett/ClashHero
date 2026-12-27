@@ -92,7 +92,7 @@ class _Lane:
 
 class _Lanes(dict[tuple[str, int], _Lane]):
     """Every destination so far, the tries that may be made at the same time, and what each live message
-    shows (``_apart_from_time``) since when."""
+    shows (``apart_from_time``) since when."""
 
     def __init__(self) -> None:
         self.tries = asyncio.Semaphore(AT_ONCE)
@@ -516,7 +516,7 @@ async def send_server_log(
         await send_to_channel(bot, channel_id, embed=embed, view=view, what=what, patience=patience)
 
 
-def _apart_from_time(embeds: Sequence[discord.Embed], view: discord.ui.View | None) -> Any:
+def apart_from_time(embeds: Sequence[discord.Embed], view: discord.ui.View | None) -> Any:
     """What a live message shows, without when it was updated: its timestamp, or a field "Updated"."""
     said = [e.to_dict() for e in embeds]
     for e in said:
@@ -541,7 +541,7 @@ async def update_live_message(
     channel_id, which = row["channel_id"], (row["guild_id"], row["kind"], row["scope"])
     key = ("channel", channel_id)
     what = f"live {row['kind']} of {row['scope'] or 'the server'} (server {row['guild_id']})"
-    shown, now, news = _lanes().shown, _now(), _apart_from_time(embeds, view)
+    shown, now, news = _lanes().shown, _now(), apart_from_time(embeds, view)
     before, since = shown.get(row["message_id"], (None, now))
     if before == news and not again and (now - since).total_seconds() < UNCHANGED_SECONDS:
         return row["message_id"]
@@ -554,8 +554,8 @@ async def update_live_message(
         if ch is None:
             try:
                 ch = await bot.fetch_channel(channel_id)
-            except (discord.NotFound, discord.Forbidden) as e:
-                log.warning("Live message channel %s can't be reached: %s", channel_id, e)
+            except discord.NotFound:
+                log.info("Channel %s of a live message is gone", channel_id)
                 await bot.db.delete_live_message(*which, channel_id)
                 return None
         if message_id := stored["message_id"]:
