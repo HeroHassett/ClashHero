@@ -16,6 +16,7 @@ from discord import app_commands
 from discord.ext import tasks
 from discord.utils import escape_markdown
 
+from clashhero.cogs import _push_embeds as posts
 from clashhero.cogs import _push_views as views
 from clashhero.cogs._base import BaseCog, ChannelOrThread, check_can_post, keep_running
 from clashhero.cogs._options import CLAN_OPTION, SEASON_OPTION
@@ -41,7 +42,7 @@ from clashhero.utils.tags import player_links_to_tags
 log = logging.getLogger(__name__)
 
 LOOP_MINUTES = 5
-ACT_WITHIN = timedelta(days=7)  # how long the leaders have to act on the CWL check
+ACT_WITHIN = timedelta(days=7)  # how long the leaders have to act on the results or the CWL check
 EVENT_OPTION = "Which push event (default: the one that's running)"
 RULES = "rules"
 DECISIONS = [
@@ -102,13 +103,16 @@ async def event_autocomplete(
 
 def settled(event: PushEvent, now: datetime) -> bool:
     """Nothing more is coming, and nothing's left to do: the winners are posted, and their CWL check or
-    the game's last corrections are behind them. Without a public channel, the leaders may have announced
-    the winners themselves."""
-    if event.posted is None and event.public:
+    the game's last corrections are behind them. Leaders without a public channel may announce the winners
+    themselves, which the bot can't see: they get a while after the last post that asks them to act."""
+    announced = event.posted is not None and not posts.not_public(event)
+    if event.public and not announced:
         return False
-    if event.cwl_check and event.posted != "[]":
+    if event.cwl_check and (event.posted or event.results_shown) != "[]":
         return event.cwl_sent and now >= repo.cwl_check_at(event.season) + ACT_WITHIN
-    return now >= event.season.end + FINISH_SETTLED
+    if announced:
+        return now >= event.season.end + FINISH_SETTLED
+    return event.results_shown is not None and now >= event.season.end + ACT_WITHIN
 
 
 async def _open_events(interaction: discord.Interaction) -> list[PushEvent]:

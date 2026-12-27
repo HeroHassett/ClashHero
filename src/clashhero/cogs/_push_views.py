@@ -746,14 +746,16 @@ def _saved(r: Reading, now: datetime, old: PushEvent | None = None) -> str:
         lines.append(
             "The winners' post stays as it is until you press **Update winners** in `/pushevent results`."
         )
+    elif old is not None and old.posted is not None:
+        lines.append("The winners aren't posted any more: `/pushevent results` posts them again.")
     return "\n".join(lines)
 
 
 def _cant_post(channel_id: int, command: str) -> ResolveError:
     return ResolveError(
         f"I couldn't post in <#{channel_id}>, so nothing was saved. Check that I have View Channel, Send "
-        "Messages and Embed Links there, then try again. To pick another channel, run "
-        f"`/pushevent {command}` again."
+        "Messages and Embed Links there (in a thread also Send Messages in Threads, and Manage Threads if "
+        f"it's locked), then try again. To pick another channel, run `/pushevent {command}` again."
     )
 
 
@@ -806,6 +808,8 @@ async def _save_changes(bot, setup: Setup, by: int, now: datetime) -> str:
                 "`/pushevent edit` again."
             )
         new = replace(old, **fields)
+        no_winners = dict.fromkeys(repo.WINNERS) if posts.takes_winners_down(old, new) else {}
+        new = replace(new, **no_winners)
         r = await read(bot, new, now)
         moved = new.channel_id != old.channel_id
         at = (None, None) if moved else (old.channel_id, old.message_id)
@@ -821,8 +825,10 @@ async def _save_changes(bot, setup: Setup, by: int, now: datetime) -> str:
             again = {"results_shown": None, "results_changed_at": None, "leaders_message_id": None}
             if news:
                 again["results_before"] = old.results_before or old.results_shown
-            await repo.set_state(bot.db, new.id, **again)
+            await repo.set_state(bot.db, new.id, **again, **no_winners)
             left.append(await _delete(bot, old.leaders_channel_id, old.leaders_message_id))
+        if no_winners:
+            left.append(await _delete(bot, old.winners_channel_id, old.winners_message_id))
         for post in ("results", "cwl"):  # they may have failed for what was just fixed: try them now
             _state().retry.pop((new.id, post), None)
     r = await keep_up(bot, new, now, leader=not news)
