@@ -825,7 +825,8 @@ async def _ranked_ends(db: Database, tag: str, since: str, battles: Sequence[Bat
     """What ClashHero's own ranking read just before the reset of each day since ``since``, before the auto
     defenses. Not for a day with battles it may have missed."""
     rows = await db.fetchall(
-        "SELECT legend_day, trophies FROM legend_day_full_ranks WHERE player_tag = ? AND legend_day >= ?",
+        "SELECT legend_day, COALESCE(before_reset, trophies) AS trophies FROM legend_day_full_ranks "
+        "WHERE player_tag = ? AND legend_day >= ?",
         (tag, since),
     )
     late = {

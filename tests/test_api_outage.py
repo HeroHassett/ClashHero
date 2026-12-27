@@ -755,6 +755,30 @@ async def test_the_legend_one_ranking_skips_reads_that_failed(setup):  # noqa: F
     assert await col.build_legend_ranking(datetime(2026, 11, 8, 4, 48, tzinfo=UTC)) == []
 
 
+async def test_a_ranking_that_a_break_cut_off_isnt_stored(setup):  # noqa: F811
+    """The API goes down for the last of six players: without them, others would move up."""
+    from test_ranks import items
+
+    from clashhero.repos import ranks
+
+    bot, coc_client, col = setup
+    await ranks.store_season_finishes(bot.db, "v2-new", items(*((f"#P{i}", i + 1) for i in range(6))))
+    asked: list[str] = []
+
+    class Http:
+        base_url = "https://api.example"
+
+        async def request(self, route):
+            asked.append(route.url)
+            if len(asked) == 6:
+                raise coc.Maintenance(type("R", (), {"status": 503, "reason": "x"})(), {})
+            return {"tag": "#P", "trophies": 5100, "leagueTier": {"name": "Legend I"}}
+
+    coc_client.http = Http()
+    assert await col.build_legend_ranking(datetime(2026, 11, 8, 4, 48, tzinfo=UTC)) == []
+    assert len(asked) == 6
+
+
 async def test_the_legend_one_ranking_waits_out_an_outage(setup, monkeypatch):  # noqa: F811
     _, _, col = setup
     called = []

@@ -634,9 +634,17 @@ async def test_an_account_that_hasnt_played_has_no_finish(clan):
     """Cara is in Legend I but still at the 5,000 trophies she started with. The game doesn't rank her,
     so she takes nobody's place, and the final ranking isn't missing her either."""
     everyone = [*ENTRANTS, Entrant("#Q", "Cara")]
-    await rank_day(clan, "2026-12-23", ("#A", 219, 5414), ("#Q", 7100, 5000), ("#B", 8400, 4990))
+    await rank_day(
+        clan,
+        "2026-12-23",
+        ("#A", 1, 5414),
+        ("#X", 2, 5100),
+        ("#Q", 3, 5000),
+        ("#Y", 4, 4995),
+        ("#B", 5, 4990),
+    )
     facts = await repo.load_facts(clan, EVENT, everyone, NOW)
-    assert finishes(facts) == {"#A": (219, 5414), "#B": (8399, 4990), "#Q": (None, None)}
+    assert finishes(facts) == {"#A": (1, 5414), "#B": (4, 4990), "#Q": (None, None)}
     await read_clan(clan, dec(28, 6), member("#A"), member("#B"), member("#Q"))
     await rank_day(clan, "2026-12-27", ("#A", 240, 5500), ("#Q", 7100, 5000), ("#B", 8400, 4990))
     await store_list(clan, ("#A", 231, 5530), ("#B", 8390, 4990))
