@@ -44,15 +44,12 @@ SETUP = (
     "channel_id",
     "leaders_channel_id",
 )
-# What the bot keeps track of itself.
+# What the bot keeps track of itself: first about the winners' post.
+WINNERS = ("winners_channel_id", "winners_message_id", "posted", "cwl_noted", "winners_changed_at")
 _STATE = (
+    *WINNERS,
     "message_id",
     "leaders_message_id",
-    "winners_channel_id",
-    "winners_message_id",
-    "posted",
-    "cwl_noted",
-    "winners_changed_at",
     "results_shown",
     "results_changed_at",
     "results_before",

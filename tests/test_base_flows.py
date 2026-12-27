@@ -384,7 +384,9 @@ async def test_a_new_base_can_be_posted_from_its_answer(db, monkeypatch):
     await button(answer["view"], "Post").callback(press)
     asked = press.response.last("send")
     assert asked["ephemeral"] is True and "Where should I post **Ring**?" in asked["embed"].description
-    asked["view"].channel_select._values = [NS(id=CHANNEL)]
+    menu = asked["view"].channel_select
+    assert menu.channel_types == [discord.ChannelType.text, discord.ChannelType.news]  # no threads (yet)
+    menu._values = [NS(id=CHANNEL)]
     where = act(bot, guild=ServerGuild())
     await asked["view"].channel_select.callback(where)
     assert [post["embed"].title for _, post in here.sent] == ["Ring"]

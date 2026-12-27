@@ -214,7 +214,7 @@ def _state_lines(event: PushEvent, facts: Facts, now: datetime) -> list[str]:
     """What the standings are as of, and what happens next."""
     end = event.season.end
     if facts.official:
-        url = _winners_url(event)
+        url = None if event.public and not_public(event) else _winners_url(event)
         after = f"[See the winners]({url})" if url else "The leaders still have to confirm the winners."
         return [f"{ICONS['trophy']} **Final standings**, from the game's official ranking. {after}"]
     if now >= end:
@@ -463,16 +463,25 @@ def winners_embeds(
     return embeds
 
 
+def _winner_copied(x: Line) -> str:
+    """A winner in a leader's own post: in fewer words when the prizes are too long for one message."""
+    for shape in (_winner_card, _winner_row, _winner_cut):
+        line = discord.utils.escape_mentions(shape(x).replace(ICONS["trophy"], "🏆"))
+        if len(line) <= MESSAGE:
+            break
+    return line
+
+
 def winners_text(event: PushEvent, standings: Standings, clan: Clan) -> list[str]:
     """The same list as messages for a leader to copy into a post of their own: without the icons only
     the bot can use, without links, and without a name that would ping everyone."""
     title = SEP.join((md_name(clan.name or clan.tag), "Push event winners", season_label(event.season)))
-    lines = [_winner_card(x).replace(ICONS["trophy"], "🏆") for x in standings.winners]
+    lines = [_winner_copied(x) for x in standings.winners]
     lines = [HELLO, "", *lines] if lines else [NOBODY]
     if cwl_noted(event, standings):
         lines += ["", *_cwl_lines(event)]
-    safe = [discord.utils.escape_mentions(x) for x in (f"**{title}**", *lines)]
-    return [chunk.rstrip("\n") for chunk in chunk_lines(safe, MESSAGE)]
+    title = discord.utils.escape_mentions(f"**{title}**")
+    return [chunk.rstrip("\n") for chunk in chunk_lines([title, *lines], MESSAGE)]
 
 
 def winners_json(standings: Standings) -> str:
@@ -519,6 +528,12 @@ def winners_changes(posted: str | None, standings: Standings) -> list[str]:
 def not_public(event: PushEvent) -> bool:
     """Whether the winners were posted only where the leaders' results are."""
     return event.posted is not None and event.winners_channel_id == event.leaders_channel_id
+
+
+def takes_winners_down(old: PushEvent, new: PushEvent) -> bool:
+    """Whether an edit takes a winners' post away that only the leaders saw. In a channel that's no longer
+    theirs it would count as public, and the winners could never be posted anywhere else."""
+    return not_public(old) and old.leaders_channel_id != new.leaders_channel_id
 
 
 def winners_due(event: PushEvent, standings: Standings) -> list[str]:
@@ -868,10 +883,12 @@ def _winners_post(event: PushEvent, facts: Facts, standings: Standings, now: dat
         if why:
             return []  # the reason is in _basis()
         if not event.public:
-            asks = "Nothing is public yet. **Post winners** asks you for the channel"
             if not standings.winners:
-                return [f"{asks}, then posts that nobody won."]
-            return [f"{asks}, and **Copy as text** gives you the list for your own post."]
+                return ["**Post winners** asks you where to post that nobody won."]
+            return [
+                "The winners aren't posted yet. **Post winners** asks you where they go, and **Copy as "
+                "text** gives you the list for your own post."
+            ]
         if not standings.winners:
             return [f"**Post winners** posts in <#{event.channel_id}> that nobody won."]
         return [f"The winners aren't posted yet. **Post winners** puts them in <#{event.channel_id}>."]
@@ -1037,8 +1054,10 @@ def cwl_embed(
         head = "The bot saw no missed attack, but it didn't see everything."
     else:
         head = f"As far as the bot saw it, none of the winners missed an attack in {cwls}."
-    button = "Update winners" if event.posted else "Post winners"
-    after = f"Skip someone with `/pushevent decide`, then press **{button}** in `/pushevent results`."
+    button = "**Update winners**" if event.posted else "**Post winners**"
+    if not event.posted and not event.public:
+        button += " or **Copy as text**"
+    after = f"Skip someone with `/pushevent decide`, then press {button} in `/pushevent results`."
     if event.posted:
         after += " Press it even if you skip nobody: that takes the CWL note off the winners' post."
     lists = {name: _cwl_sections(standings, cwl, name) for name in (_linked, _name)}
@@ -1057,6 +1076,7 @@ def cwl_embed(
 def _on_press(event: PushEvent, facts: Facts, old: PushEvent | None, now: datetime) -> str:
     """Where the button under the preview posts. ``old``: the event as it's saved, for an edit."""
     here, leaders = f"<#{event.channel_id}>", f"<#{event.leaders_channel_id}>"
+    who = f"Whoever can read {leaders} sees everything, with the reasons and Discord names."
     if event.id is None:
         if finished(event, facts, now):
             when = ""
@@ -1069,8 +1089,8 @@ def _on_press(event: PushEvent, facts: Facts, old: PushEvent | None, now: dateti
         both = "" if when else " and the leaders' results"
         later = f" The results go there too{when}." if when else ""
         return (
-            f"**Post it** puts the standings{both} in {leaders}.{later}\n"
-            "Nothing is public until you post the winners, or pick a public channel with `/pushevent edit`."
+            f"**Post it** puts the standings{both} in {leaders}.{later} {who}\nThe winners only go public "
+            "when you post them. For public standings, pick a channel with `/pushevent edit`."
         )
     old = old or event  # deleted since the form was opened: saving will say so
     if old.message_id is None:
@@ -1079,9 +1099,19 @@ def _on_press(event: PushEvent, facts: Facts, old: PushEvent | None, now: dateti
         does = f"moves the standings from <#{old.channel_id}> to {here}"
     else:
         does = f"updates the standings in {here}"
-    if old.leaders_channel_id != event.leaders_channel_id:
+    if not event.public and old.channel_id != event.channel_id:
+        does += ", and the leaders' results go there too"
+    elif old.leaders_channel_id != event.leaders_channel_id:
         does += f"; the leaders' results go to {leaders} instead of <#{old.leaders_channel_id}>"
-    return f"**Save** {does}."
+    says = [f"**Save** {does}."]
+    if not event.public and (old.public or old.leaders_channel_id != event.leaders_channel_id):
+        says.append(who)
+    if takes_winners_down(old, event):
+        says.append(
+            f"It also deletes the winners' post in <#{old.winners_channel_id}>, so that you can post them "
+            "again."
+        )
+    return " ".join(says)
 
 
 def checks_embed(

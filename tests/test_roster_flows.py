@@ -1011,6 +1011,9 @@ async def test_a_new_roster_can_be_posted_from_its_answer(db, settings, roster_m
     asked = (await click(answer["view"], "Post", bot)).response.last("send")
     assert asked["ephemeral"] is True
     assert asked["embed"].description == "📨 Where should I post **New**?" and here.sent == []
+    menu = asked["view"].channel_select
+    assert menu.channel_types == [discord.ChannelType.text, discord.ChannelType.news]  # no threads (yet)
+    assert menu.placeholder == "Channel"
     done = (await pick_channel(asked["view"], 60, bot)).original_edits[-1]
     assert done["embed"].description == "✅ Posted **New** in <#60>." and done["view"] is None
     ((_, post),) = here.sent
