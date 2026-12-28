@@ -22,7 +22,7 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs import _push_embeds as posts
-from clashhero.cogs._base import check_can_post, rights_in, send_error
+from clashhero.cogs._base import check_can_post, picked_or_here, rights_in, send_error
 from clashhero.cogs._roster_views import ChannelPicker, EphemeralView, md_name, names_text
 from clashhero.repos import push_events as repo
 from clashhero.repos.push_rules import (
@@ -67,6 +67,11 @@ DRAFTS = 100  # filled-in forms kept in memory
 GONE = "That push event no longer exists."
 CHANGED = "The results have changed since you opened them."
 CHECK_AGAIN = f"{CHANGED} Check them, then press the button again."
+SHARED = (
+    "Posted the full results in this channel.\nThat message stays as it is: if something changes, delete it "
+    "and run `/pushevent results` again to post a new one."
+)
+UNCONFIRMED = "The standings still say that the winners aren't confirmed: **Post winners** changes that."
 
 
 def _now() -> datetime:
@@ -875,14 +880,20 @@ async def send_results(
     await view.remember(interaction, sent)
 
 
+def _full_results(r: Reading) -> discord.Embed:
+    return posts.shared_results_embed(r.event, r.facts, r.standings, r.clan, color=r.color)
+
+
 class ResultsView(EphemeralView):
-    """**Post winners**: the list goes public exactly as the leader saw it, or not at all. **Copy as
-    text**: the same list for a post of their own."""
+    """**Post winners**: the list goes public exactly as the leader saw it, or not at all. **Post full
+    results here**: everyone's place, for everyone in the channel the command was run in. **Copy as
+    text**: the winners for a post of the leader's own."""
 
     def __init__(self, r: Reading, now: datetime) -> None:
         super().__init__(timeout=840)
         self.event = r.event
         self.above: list[discord.Message] = []  # the results' other messages, from the top down
+        self.shared = False  # the full results were posted for everyone
         self._show(r, now)
 
     def _show(self, r: Reading, now: datetime) -> None:
@@ -890,6 +901,8 @@ class ResultsView(EphemeralView):
         self.seen = posts.winners_json(r.standings)
         self.post.label = "Update winners" if r.event.posted else "Post winners"
         self.post.disabled = self.copy.disabled = blocked(r.event, r.facts, now) is not None
+        self.share.disabled = self.post.disabled or self.shared
+        self.public = None if self.post.disabled else _content([_full_results(r)])
         due = r.event.posted is None or posts.winners_due(r.event, r.standings)
         green = due and not self.post.disabled
         self.post.style = discord.ButtonStyle.success if green else discord.ButtonStyle.secondary
@@ -986,6 +999,57 @@ class ResultsView(EphemeralView):
         else:
             text = f"The winners' post in <#{channel_id}> is up to date."
         return "\n".join(filter(None, [text, left, posts.pay_note(event, r.standings, now)]))
+
+    @discord.ui.button(label="Post full results here", style=discord.ButtonStyle.secondary)
+    async def share(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await require(interaction)
+        await interaction.response.defer()
+        try:
+            text = await self._share(interaction, _now())
+        except ResolveError as e:
+            await interaction.followup.send(embed=fail_embed(str(e)), ephemeral=True)
+            return
+        if self.shared:
+            try:
+                await interaction.edit_original_response(view=self)
+            except discord.HTTPException as e:  # closed meanwhile
+                log.info("Couldn't change the button of push event %s's results: %s", self.event.id, e)
+        if text is not None:
+            await interaction.followup.send(embed=done(self.event, text), ephemeral=True)
+
+    async def _share(self, interaction: discord.Interaction, now: datetime) -> str | None:
+        """Post the full results for everyone; returns the answer. None when there's nothing to say: they
+        were posted already, or the leader got the results as they are now to look at first."""
+        async with event_lock(self.event.id):
+            if self.shared:  # pressed twice
+                return None
+            r, same = await self._read(interaction, now)
+            if same and _content([_full_results(r)]) == self.public:
+                await self._post_here(interaction, r)
+                unconfirmed = r.event.posted is None and r.event.message_id is not None
+                return f"{SHARED}\n{UNCONFIRMED}" if unconfirmed else SHARED
+        await send_results(interaction, r, now, notice=CHECK_AGAIN)
+        return None
+
+    async def _post_here(self, interaction: discord.Interaction, r: Reading) -> None:
+        """Send them as a message of the bot's own: an answer to this private one would show everyone else
+        a reply to something they can't see."""
+        await picked_or_here(interaction, None)
+        check_can_post(interaction, None)
+        message = await send_to_channel(
+            interaction.client,
+            interaction.channel_id,
+            embeds=[_full_results(r)],
+            what=f"full results of push event {r.event.id}",
+            patience=SHORT_PATIENCE,
+            # Discord can take a message and still answer with an error: then a second try finds it there.
+            known_as=f"full results {interaction.message.id}",
+        )
+        if message is None:
+            raise ResolveError(
+                "I couldn't post here. Check my permissions in this channel, then try again in a moment."
+            )
+        self.shared = self.share.disabled = True
 
     @discord.ui.button(label="Copy as text", style=discord.ButtonStyle.secondary)
     async def copy(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:

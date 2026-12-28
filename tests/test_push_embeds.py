@@ -9,6 +9,7 @@ import discord
 import pytest
 
 from clashhero.cogs import _push_embeds as posts
+from clashhero.cogs._roster_views import md_name
 from clashhero.cogs._war_embeds import SMALL_PHONE_WIDTH
 from clashhero.repos.push_events import CwlRecord, OtherAccount, cwl_check_at
 from clashhero.repos.push_rules import (
@@ -1202,20 +1203,17 @@ def test_results_that_arent_in_the_leaders_channel_yet_say_so():
 
 def test_the_results_say_why_the_winners_cant_be_posted_yet():
     """The button is only greyed out: every reason of ``blocked`` has to be on the page."""
-    wait = (
-        "**Post winners** and **Copy as text** work once the season is over and the game has published "
-        "its final ranking."
-    )
+    wait = "The buttons below work once the season is over and the game has published its final ranking."
     undecided = final(ALICE, UNSURE, CARA, known_from=LATE_START)[1]
     for fx, now, why, said in (
         (facts(ALICE), MID + timedelta(hours=1), "season", wait),
         (facts(ALICE, as_of=None), SEASON.start - timedelta(days=1), "season", wait),
-        (facts(ALICE, as_of=SEASON.end), OVER, "ranking", "The winners can't be posted from them."),
+        (facts(ALICE, as_of=SEASON.end), OVER, "ranking", "so the buttons below don't work yet."),
         (undecided, OVER, "undecided", "Decide on them first with `/pushevent decide`."),
     ):
         assert blocked(event(), fx, now) == why
         head = results(event(), fx, evaluate(event(), fx), now)[0].description
-        assert said in head and head.count("**Post winners**") == (said == wait), why
+        assert said in head and "**Post" not in head, why  # nothing about what the buttons would do
 
 
 def test_the_results_say_where_the_winners_would_go():
@@ -1572,3 +1570,132 @@ def test_the_preview_and_the_post_fit_one_message_together():
     post = posts.standings_embed(ev, fx, evaluate(ev, fx), CLAN, color=COLOR, now=MID, room=5800 - len(below))
     assert len(post) + len(below) <= 5800
     assert all(len(f.value) <= 1024 for e in (post, below) for f in e.fields)
+
+
+# ------------------------------------------------------------------ the full results for everyone
+
+
+def shared(ev, fx, done):
+    return posts.shared_results_embed(ev, fx, done, CLAN, color=COLOR)
+
+
+def test_everyone_sees_where_each_player_finished_and_who_isnt_counted():
+    dave, eve = player("#D", "Dave", 1500, 5230), player("#E", "Eve", 2400, 5190)
+    ev = event(clan_prizes=PLACES[:2], rank_prizes=(), cwl_check=True)
+    ev, fx, done = final(ALICE, BOB, dave, eve, LATE, GONE, LOW, ev=ev)
+    e = shared(ev, fx, done)
+    assert e.title == "Push event results · Nov 30 – Dec 28, 2026" and e.author.name == CLAN.name
+    head, cwl = e.description.split("\n\n")
+    assert head == "**Final**, from the game's official ranking.\n🏆 **$90** to 2 players."
+    assert cwl.endswith("Prizes are paid after January's CWL.")
+    assert field(e, "Winners (2)").split("\n") == [
+        f"🥇 {linked('Alice', '#A')} · **$50**",
+        "-# 🏆 5,414 · global #219 · #A",
+        f"🥈 {linked('Bob', '#B')} · **$40**",
+        "-# 🏆 5,333 · global #551 · #B",
+    ]
+    assert field(e, "No prize (2)").split("\n") == [
+        "**3rd** **Dave**",
+        "-# 🏆 5,230 · global #1,500 · #D",
+        "**4th** **Eve**",
+        "-# 🏆 5,190 · global #2,400 · #E",
+    ]
+    out = field(e, "Not counted (2)")
+    assert "**Late** · 8 of 14 days\n-# 🏆 5,400 · global #300 · #L" in out
+    assert "**Gone** · not in the clan at the" in out
+    assert "Low League" in field(e, "No rank (1)")
+
+
+def test_what_only_leaders_should_read_isnt_in_the_results_for_everyone():
+    at = datetime(2026, 12, 27, tzinfo=UTC)
+    said = dict(decided_by=77, decided_at=at)
+    skipped = player("#B", "Bob", 551, 5333, decision=SKIP, reason="missed CWL hits on an alt", **said)
+    counted = player(
+        "#L", "Late", 300, 5400, joined=LATE.moves[0].at, decision=COUNT, reason="on holiday", **said
+    )
+    owner = player("#A", "Alice", 219, 5414, linked_to=88)
+    fx = facts(
+        owner,
+        skipped,
+        counted,
+        as_of=SEASON.end,
+        official=True,
+        others=(player("#X", "Outsider", 100, 5500),),
+    )
+    ev = event(posted="[]", winners_message_id=1, winners_channel_id=2)
+    done = evaluate(ev, fx)
+    seen = text_of(shared(ev, fx, done))
+    assert "**Bob** · skipped by the leaders\n" in seen and "Counted by the leaders\n**Late**" in seen
+    for private in ("missed CWL", "on holiday", "<@", "77", "88", "Outsider", "/pushevent", "since"):
+        assert private not in seen, private
+    # The leaders see all of it.
+    theirs = text_of(results(ev, fx, done))
+    assert all(x in theirs for x in ("missed CWL", "on holiday", "<@77>", "<@88>", "Outsider"))
+
+
+def test_an_undecided_player_without_a_prize_is_in_the_results_for_everyone_by_place():
+    ev = event(clan_prizes=PLACES[:1], rank_prizes=())
+    ev, fx, done = final(ALICE, UNSURE, CARA, ev=ev, known_from=LATE_START)
+    assert [x.entrant for x in done.undecided] == [UNSURE] and blocked(ev, fx, OVER) is None
+    e = shared(ev, fx, done)
+    assert f"**2nd** **{UNSURE.name}**" in field(e, "No prize (2)") and "ndecided" not in text_of(e)
+
+
+@pytest.mark.parametrize("many", [30, 75])
+@pytest.mark.parametrize("name", ["Hero", "*_WWWWWWWWWW_*", "👑👑👑👑👑👑👑"])
+def test_the_results_for_everyone_are_one_message_with_every_player(many, name):
+    who = [player(f"#Q{n:08d}", f"{name}{n}", 9000 + n, 5400 - n) for n in range(many)]
+    ev, fx, done = final(*who)
+    e = shared(ev, fx, done)
+    assert len(e) <= 6000 and len(e.fields) <= 25 and all(len(f.value) <= 1024 for f in e.fields)
+    text = text_of(e)
+    if len(name) < 14:
+        assert all(f"#Q{n:08d}" in text for n in range(many))
+    assert "Winners (10)" in text and "#Q00000009" in text and "**11th**" in text
+
+
+def test_a_long_list_gives_up_links_then_lines_before_players():
+    """Only an event where nearly everyone wins something gets that long."""
+
+    def of(many):
+        who = [player(f"#Q{n:08d}", f"Player number {n}", 9000 + n, 5400 - n) for n in range(many)]
+        ev, fx, done = final(*who, ev=event(clan_prizes=(Bracket(1, 75, money(10)),)))
+        return text_of(shared(ev, fx, done))
+
+    assert "OpenPlayerProfile" in of(20) and "-# 🏆 5,381" in of(20)
+    assert "OpenPlayerProfile" not in of(40) and "-# 🏆 5,361" in of(40)
+    long = of(72)
+    assert "-# 🏆" not in long and "**72nd** **Player number 71** · **$10** · 5,329 · global #9,071" in long
+    assert " more" not in long
+
+
+@pytest.mark.parametrize(
+    ("many", "places", "letters"), [(50, 20, 120), (50, 50, 120), (50, 10, 300), (75, 75, 40)]
+)
+def test_long_prizes_never_cost_a_winner_their_line(many, places, letters):
+    """They give way first, as in the winners' post, and then the lists of those who won nothing."""
+    prize = (Part(text="Gold Pass and a custom role in our server " * 8, cents=0),)
+    prize = (replace(prize[0], text=prize[0].text[:letters].strip()),)
+    who = [player(f"#Q{n:08d}", f"WWWWWWWWWWWWW{n:02d}", 9000 + n, 5400 - n) for n in range(many)]
+    ev, fx, done = final(*who, ev=event(clan_prizes=(Bracket(1, places, prize),), rank_prizes=()))
+    e = shared(ev, fx, done)
+    assert len(e) <= 6000 and len(done.winners) == places
+    assert all(x.entrant.name in text_of(e) for x in done.winners)
+
+
+@pytest.mark.parametrize(("places", "letters"), [(10, 40), (75, 300)])
+def test_when_nothing_else_helps_players_without_a_prize_are_cut_before_winners(places, letters):
+    """It takes the most players an event can have, with names twice as long once they're escaped."""
+    prize = (Part(text=("Gold Pass and a custom role in our server " * 8)[:letters].strip()),)
+    who = [player(f"#Q{n:08d}", f"{'_' * 13}{n:02d}", 9000 + n, 5400 - n) for n in range(75)]
+    ev, fx, done = final(
+        *who, ev=event(clan_prizes=(Bracket(1, places, prize),), rank_prizes=(), cwl_check=True)
+    )
+    e = shared(ev, fx, done)
+    winners, _, others = text_of(e).partition(f"No prize ({75 - places})")
+    assert len(e) <= 6000 and " more" in (others or winners)
+    if others:
+        assert " more" not in winners and all(md_name(x.entrant.name) in winners for x in done.winners)
+        assert others.count("global #") > 50
+    else:
+        assert winners.count("Gold Pass") > 65
