@@ -1453,6 +1453,8 @@ async def _armies_card(
         estimated = trophies != record.end
         if stats.partial:
             note = _partial_note(name, "this day")
+        if day == _eve() and (open_ := await _not_final_yet(bot, tag)):
+            note = "\n".join(filter(None, (open_, note)))
     card = None
     try:
         battles = army_battles(hits)
@@ -1827,6 +1829,8 @@ async def render_legend_view(
         player = dataclasses.replace(player, row={**player.row, "trophies": today.end})
     if view != "day":
         embed = await _logs_season_view(bot, tag, name, season.id, summary, guild_id, player)
+    if season.contains(_noon(_eve())) and (note := await _not_final_yet(bot, tag)):
+        embed.description = f"{note}\n{embed.description}"
     _say_stored(bot, embed, stored)
     file = await _season_image(
         bot, tag, name, season.id, summary, details=details or levels, levels=levels, player=player
@@ -2296,10 +2300,40 @@ def _lost_note(week: RankedWeek, player: PlayerNow) -> str:
     return MAY_BE_MISSING
 
 
+def _eve() -> str:
+    """The legend day before today."""
+    return legend_day_id(_now() - timedelta(days=1))
+
+
+async def _not_final_yet(bot, tag: str) -> str | None:
+    """The line above a page with what the player's legend day before today (:func:`_eve`) ended with, while
+    that isn't final: until the last look after the reset, and after a season until the game's own ranking
+    is stored. Nothing when it was a day of a weekly tournament, which has no rank."""
+    if _season_begins(legend_day_id(_now())):
+        official = await ranks.final_ranking_id(bot.db, game_season(_noon(_eve())))
+        line = None if official else E.last_season_open()
+    else:
+        until = await ranks.counting_until(bot.db, _now())
+        line = E.still_counting(until) if until else None
+    if line is None or (await repo.day_kind(bot.db, tag, _eve()))[0]:
+        return None
+    return line
+
+
 async def player_day_card(bot, tag: str, day: str, guild_id: int | None) -> DayCard:
-    """Anybody's day, for the command and every button: from ClashHero's records when they have all of it,
-    else read live. While the API is down, from the records with a line saying how old they are, or a
-    line of text when they don't have the day; raises its error for somebody they don't know at all."""
+    """Anybody's day, for the command and every button (:func:`_anybodys_card`), with a line above it while
+    its trophies and rank aren't final, or on today's card those of the day before."""
+    card = await _anybodys_card(bot, tag, day, guild_id)
+    if card.weekly or card.file is None or day not in (_eve(), legend_day_id(_now())):
+        return card
+    notes = await _not_final_yet(bot, tag), card.note
+    return dataclasses.replace(card, note="\n".join(filter(None, notes)) or None)
+
+
+async def _anybodys_card(bot, tag: str, day: str, guild_id: int | None) -> DayCard:
+    """Anybody's day: from ClashHero's records when they have all of it, else read live. While the API is
+    down, from the records with a line saying how old they are, or a line of text when they don't have the
+    day; raises its error for somebody they don't know at all."""
     row = await bot.db.get_player_row(tag)
     weekly, _ = await repo.day_kind(bot.db, tag, day)
     some, whole = await _in_records(bot.db, row, day, weekly)
@@ -2592,6 +2626,8 @@ async def week_page(bot, tag: str, week: Window, guild_id: int | None) -> dict[s
         note=_lost_note(played, who) if played and played.trophies is None else None,
         cut_short=await (_cut_short(bot, tag, days) if weekly else _days_cut_short(bot, tag, days, who)),
     )
+    if week.contains(_noon(_eve())) and (note := await _not_final_yet(bot, tag)):
+        embed.description = f"{note}\n{embed.description or ''}"
     with_notice(embed, stored_notice(bot, who.stored))
     if played:  # Legend I is shown day by day (/legends day), as in the game
         rank = await ranks.current_rank(bot.db, tag, now=_now())

@@ -143,7 +143,7 @@ def season_rows(embed):
 
 
 def trophies_line(embed):
-    return next(line for line in embed.description.splitlines() if "trophies" in line)
+    return next(line for line in embed.description.splitlines() if "** trophies" in line)
 
 
 # ------------------------------------------------------------------ /legends logs: what's called current
