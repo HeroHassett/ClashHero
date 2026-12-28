@@ -898,7 +898,7 @@ async def test_a_legend_reminder_discord_couldnt_take_arrives_while_theres_time(
 
 async def test_the_daily_summary_goes_again_only_where_discord_couldnt_take_it(db, clock, legends):
     await follow(db, HERE, THERE, 7, log_type="legend_daily", ping_role_id=9, color=0x123456)
-    clock.set(RESET + timedelta(minutes=14))
+    clock.set(RESET + timedelta(minutes=24))
     app, start = legends.bot, legends.bot.clock()
     app.away, app.only = start + 1800, {HERE}
     await every_minute(clock, 45, lambda: legends.daily_loop.coro(legends))
@@ -911,14 +911,14 @@ async def test_the_daily_summary_goes_again_only_where_discord_couldnt_take_it(d
 async def test_every_clan_gets_its_daily_summary_in_a_channel_they_share(db, clock, legends):
     for clan in ("#C", "#D", "#E"):
         await db.set_clan_log(1, clan, "legend_daily", HERE)
-    clock.set(RESET + timedelta(minutes=20))
+    clock.set(RESET + timedelta(minutes=25))
     await every_minute(clock, 3, lambda: legends.daily_loop.coro(legends))
     assert len(legends.bot.place(HERE).posts) == 3
 
 
 async def test_a_daily_summary_nobody_got_is_still_due_after_a_restart(db, clock, legends):
     await follow(db, HERE, THERE, log_type="legend_daily")
-    clock.set(RESET + timedelta(minutes=20))
+    clock.set(RESET + timedelta(minutes=25))
     app = legends.bot
     app.away = app.clock() + 600
     await every_minute(clock, 5, lambda: legends.daily_loop.coro(legends))
@@ -930,7 +930,7 @@ async def test_a_daily_summary_nobody_got_is_still_due_after_a_restart(db, clock
 async def test_one_clans_trouble_doesnt_cost_the_others_their_daily_summary(db, clock, legends, monkeypatch):
     for clan, channel in (("#C", HERE), ("#D", THERE)):
         await db.set_clan_log(1, clan, "legend_daily", channel)
-    clock.set(RESET + timedelta(minutes=20))
+    clock.set(RESET + timedelta(minutes=25))
     real = legends_repo.clan_day_rows
 
     async def broken_for_one(db_, clan, day):

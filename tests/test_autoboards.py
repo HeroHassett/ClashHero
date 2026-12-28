@@ -114,8 +114,8 @@ def test_a_clan_games_board_ends_with_the_clan_games():
 
 
 def _play(s: Schedule, created: datetime, until: datetime, away=()) -> tuple[list[str], list[str]]:
-    """When a board is posted if the bot looks every quarter of an hour, but on the days ``away``. And the
-    times it named beforehand as those of its next post."""
+    """When a board is posted if the bot looks every five minutes, but on the days ``away``. And the times
+    it named beforehand as those of its next post."""
     now, last = created, repo.initial_last_run(s, created)
     posts, named = [], set()
     while now < until:
@@ -124,7 +124,7 @@ def _play(s: Schedule, created: datetime, until: datetime, away=()) -> tuple[lis
                 posts.append(now)
                 last = slot
             named.add(repo.next_post_time(s, now, last))
-        now += timedelta(minutes=15)
+        now += timedelta(minutes=5)
     named = sorted(time for time in named if time < until)
     return [f"{t:%b %d %H:%M}" for t in posts], [f"{t:%b %d %H:%M}" for t in named]
 
@@ -140,7 +140,7 @@ def _play(s: Schedule, created: datetime, until: datetime, away=()) -> tuple[lis
         # They start and end at 08:00.
         (("daily", 8, 0), 24, ["Dec 27 08:00", "Dec 28 08:00", "Dec 29 08:00", "Jan 23 08:00"]),
         (("weekly", 18, 0, 1), 27, ["Dec 29 18:00", "Jan 26 18:00"]),  # Tuesdays
-        (("legend_reset",), 24, ["Dec 27 05:15", "Dec 28 05:15", "Dec 29 05:15", "Jan 23 05:15"]),
+        (("legend_reset",), 24, ["Dec 27 05:25", "Dec 28 05:25", "Dec 29 05:25", "Jan 23 05:25"]),
     ],
 )
 def test_a_clan_games_board_rests_from_the_final_result_to_the_next_games(schedule, until, posts):
@@ -223,9 +223,9 @@ def test_legend_reset_created_just_after_reset_still_posts():
     s = Schedule("legend_reset")
     last = repo.initial_last_run(s, at(7, 5, 2))  # within the settle window
     assert last == at(6, 5)
-    assert repo.due_slot(s, at(7, 5, 14), last) is None
-    assert repo.due_slot(s, at(7, 5, 15), last) == at(7, 5)
-    ref = repo.reference_time(s, at(7, 5), at(7, 5, 15))
+    assert repo.due_slot(s, at(7, 5, 24), last) is None  # the game still takes off auto defenses
+    assert repo.due_slot(s, at(7, 5, 25), last) == at(7, 5)
+    ref = repo.reference_time(s, at(7, 5), at(7, 5, 25))
     assert legend_day_bounds(ref)[0] == at(6, 5)
 
 
@@ -994,13 +994,14 @@ async def _publish(db, **finishes: int) -> None:
 
 
 async def _posted_after_the_season(db, board: str, schedule: str, clans=None) -> str:
-    """What a board posts a quarter of an hour after that reset (see :func:`_season_ended`)."""
+    """What a board posts after that reset (see :func:`_season_ended`), at the minute it's due."""
     await _season_ended(db)
     ch = _Channel()
     boards = cog.Autoboards(_Bot(db, {100: ch}))
     sched = Schedule(*{"daily": ("daily", 5, 15), "weekly": ("weekly", 5, 15, 0)}.get(schedule, (schedule,)))
     bid = await repo.create_board(db, 1, board, clans, 100, sched, 9, at(29, 12))
-    assert await boards.run_board(await repo.get_board(db, 1, bid), at(30, 5, 15)) == "ok"
+    due = at(30, 5, 25 if schedule == "legend_reset" else 15)
+    assert await boards.run_board(await repo.get_board(db, 1, bid), due) == "ok"
     return ch.sent[0]["embed"].description
 
 

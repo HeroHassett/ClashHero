@@ -21,6 +21,7 @@ from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 from clashhero.db.database import Database, Row
+from clashhero.utils.ranked import AUTO_DEFENSES_SHOWN
 from clashhero.utils.seasons import (
     CLAN_GAMES_LENGTH,
     SEASON_LENGTH,
@@ -210,8 +211,11 @@ def next_slot(s: Schedule, now: datetime, anchor: datetime | None = None) -> dat
 
 
 def post_time(s: Schedule, slot: datetime) -> datetime:
-    """When a slot is actually posted (SETTLE)."""
-    if s.kind in ("season_end", "legend_reset"):
+    """When a slot is actually posted (SETTLE); at the legend reset once the game is done with everybody's
+    auto defenses."""
+    if s.kind == "legend_reset":
+        return slot + AUTO_DEFENSES_SHOWN
+    if s.kind == "season_end":
         return slot + SETTLE
     return max(slot, game_season(slot).start + SETTLE) if s.looks_back else slot
 

@@ -651,7 +651,7 @@ def daily_post(db, monkeypatch):
 
         _, reset = legend_day_bounds(cog._noon(day))
         for clock in ((cog, "_now"), (seasons, "utcnow")):
-            monkeypatch.setattr(*clock, lambda: reset + timedelta(minutes=15))
+            monkeypatch.setattr(*clock, lambda: reset + timedelta(minutes=25))
         monkeypatch.setattr(cog, "send_clan_log", send)
         await db.execute("UPDATE players SET clan_tag = '#C'")
         await db.execute("INSERT INTO clan_logs VALUES (1, '#C', 'legend_daily', 2, NULL, NULL)")
