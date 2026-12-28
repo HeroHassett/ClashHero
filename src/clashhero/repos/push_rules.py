@@ -219,6 +219,26 @@ def present(
     return bool(after) and after[0].joined and after[0].at <= reset + GRACE
 
 
+def maybe_there(
+    reset: datetime,
+    moves: Sequence[Move],
+    in_clan: bool,
+    *,
+    known_from: datetime,
+    known_until: datetime,
+    gaps: Sequence[tuple[datetime, datetime]],
+) -> bool:
+    """Whether a list of who was in the clan at ``reset`` should name a player: if they were, or if the bot
+    can't tell. But not if they were first seen coming after the gap that hides the reset: they weren't
+    there on either side of it, and in a few weeks that's everyone who ever visited."""
+    first = next((m for m in moves if m.at > reset), None)
+    if known_from <= reset and first is not None and first.joined and first.at > reset + GRACE:
+        if any(start < reset <= end < first.at for start, end in gaps):
+            return False
+    known = {"known_from": known_from, "known_until": known_until, "gaps": gaps}
+    return present(reset, moves, in_clan, **known) is not False
+
+
 # ------------------------------------------------------------------ standings
 
 
@@ -289,17 +309,21 @@ def evaluate(event: PushEvent, facts: Facts, undecided: Literal["keep", "skip"] 
 
 def outside(event: PushEvent, facts: Facts) -> Standings:
     """The clan's players who aren't in the event, judged as if all of them were: leaders may have
-    forgotten them. While the season runs that's everyone in the clan (without a rank: in Legend I),
-    after it everyone who was, or may have been, there at its last reset."""
-    everyone = evaluate(event, replace(facts, entrants=(*facts.entrants, *facts.others)))
-    tags = {e.tag for e in facts.others}
+    forgotten them. While the season runs that's everyone in the clan and in Legend I (the last ranking
+    still has those who dropped out of it on a Monday), after it everyone who was, or may have been, there
+    at its last reset."""
     running = facts.known_until < event.season.end  # the member list is from before the season's end
-    lines = tuple(
-        x
-        for x in everyone.lines
-        if x.entrant.tag in tags
-        and (running or attendance(event, facts, x.entrant)[facts.as_of] is not False)
-    )
+    known = {"known_from": facts.known_from, "known_until": facts.known_until, "gaps": facts.gaps}
+
+    def counts(e: Entrant) -> bool:
+        if running:
+            return e.legend_one is not False
+        return facts.as_of is not None and maybe_there(facts.as_of, e.moves, e.in_clan, **known)
+
+    others = tuple(filter(counts, facts.others))
+    everyone = evaluate(event, replace(facts, entrants=(*facts.entrants, *others)))
+    tags = {e.tag for e in others}
+    lines = tuple(x for x in everyone.lines if x.entrant.tag in tags)
     unranked = (e for e in everyone.unranked if e.tag in tags and e.legend_one and running)
     return Standings(lines, tuple(unranked))
 

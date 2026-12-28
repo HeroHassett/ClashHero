@@ -1212,12 +1212,17 @@ def checks_embed(
     lines = [f"Only you can see this. {_on_press(event, facts, old, now)}"]
     if not over:
         last, days = last_join(event.season, event.days_required), plural(event.days_required, "day")
-        if last and now >= last:
+        too_late = last is not None and now >= last
+        if too_late:
             lines.append(f"Someone new to the clan can't reach {days} any more.")
         else:
             if last:
                 lines.append(f"To reach {days}, someone new has to join the clan before {ts(last, 'f')}.")
             lines.append("New members aren't in the event until you add them with `/pushevent add`.")
+        # The leagues change every Monday, for the last time a week before the season ends.
+        if now < event.season.end - timedelta(days=7) and any(x.legend_one is False for x in facts.others):
+            how = "with `/pushevent add`" if too_late else "the same way"
+            lines.append(f"If a member who isn't in the event moves up into Legend I later, add them {how}.")
     e.description = "\n".join(lines)
     if problems:
         e.add_field(name=f"Fix first ({len(problems)})", value=clip_lines(problems, 900), inline=False)

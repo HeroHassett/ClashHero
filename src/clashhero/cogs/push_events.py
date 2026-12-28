@@ -24,7 +24,7 @@ from clashhero.cogs._roster_views import clip_lines, md_name, names_text
 from clashhero.cogs.rosters import _ask
 from clashhero.repos import push_events as repo
 from clashhero.repos.push_rules import COUNT, SKIP, Entrant, PushEvent
-from clashhero.repos.push_text import players_text, read_players
+from clashhero.repos.push_text import read_players
 from clashhero.services.collector import FINISH_SETTLED
 from clashhero.utils.checks import manager, require
 from clashhero.utils.fmt import clip
@@ -49,6 +49,10 @@ DECISIONS = [
     app_commands.Choice(name="Count them", value=COUNT),
     app_commands.Choice(name="Skip them", value=SKIP),
     app_commands.Choice(name="Let the rules decide", value=RULES),
+]
+STARTS = [
+    app_commands.Choice(name="Everyone in the clan", value=views.EVERYONE),
+    app_commands.Choice(name="Legend I only", value=views.LEGEND_ONE),
 ]
 
 
@@ -216,8 +220,10 @@ class PushEvents(BaseCog):
         channel="Channel or thread for the public standings and winners (default: only the leaders see them)",
         clan=CLAN_OPTION,
         season=SEASON_OPTION,
+        players="Who the form's list starts with (default: everyone in the clan, or what you last typed)",
         cwl_check="Check the winners for missed CWL attacks before you pay (default: yes)",
     )
+    @app_commands.choices(players=STARTS)
     @app_commands.autocomplete(clan=clan_autocomplete, season=season_autocomplete)
     @manager("bot")
     async def create(
@@ -227,13 +233,14 @@ class PushEvents(BaseCog):
         channel: ChannelOrThread | None = None,
         clan: str | None = None,
         season: str | None = None,
+        players: str | None = None,
         cwl_check: bool = True,
     ) -> None:
         channel = channel or leaders_channel
         for picked in (channel, leaders_channel):
             check_can_post(interaction, picked)
-        tag = await resolve_clan(interaction, clan)
-        window = pick_season(season, views._now())
+        tag, now = await resolve_clan(interaction, clan), views._now()
+        window = pick_season(season, now)
         if any(
             e.clan_tag == tag and e.season == window
             for e in await repo.list_events(self.db, interaction.guild_id)
@@ -253,8 +260,9 @@ class PushEvents(BaseCog):
             cwl_check=cwl_check,
         )
         text = views.draft(interaction.user.id, event)
-        if text is None:
-            text = views.FormText(players=players_text(await views.clan_members(self.db, tag)))
+        if text is None or players not in (None, text.start):  # a new pick changes the list, nothing else
+            listed = await views.starting_players(self.db, event, now, players)
+            text = replace(text or views.FormText(), players=listed, start=players)
         await interaction.response.send_modal(views.PushForm(event, text))
 
     @pushevent.command(name="edit", description="Change a push event's prizes, days, note or channels")

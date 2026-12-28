@@ -39,7 +39,7 @@ from clashhero.repos.push_rules import (
     resets,
     status_of,
 )
-from clashhero.repos.push_text import read_days, read_players, read_prizes
+from clashhero.repos.push_text import players_text, read_days, read_players, read_prizes
 from clashhero.services.collector import api_down
 from clashhero.services.outbox import (
     FAILURES,
@@ -64,6 +64,7 @@ DEFAULT_DAYS = 14
 RETRY_AFTER = timedelta(hours=1)  # after a post that was refused
 NO_PINGS = discord.AllowedMentions.none()
 DRAFTS = 100  # filled-in forms kept in memory
+EVERYONE, LEGEND_ONE = "everyone", "legend"  # whom the list of a new event can start with
 GONE = "That push event no longer exists."
 CHANGED = "The results have changed since you opened them."
 CHECK_AGAIN = f"{CHANGED} Check them, then press the button again."
@@ -145,6 +146,26 @@ async def clan_members(db, clan_tag: str) -> dict[str, str]:
     """Tag → name of everyone on the clan's last member list, in the game's order."""
     snap = await db.load_snapshot(f"clan:{clan_tag}")
     return {tag: m["name"] for tag, m in snap["members"].items()} if snap else {}
+
+
+async def starting_players(db, event: PushEvent, now: datetime, start: str | None = None) -> str:
+    """What the form's list of players starts with: no more than an event can have, members first.
+    ``start``: what the leader picked. A pick that finds nobody gets an answer; without one the form opens
+    empty, and tags can still be pasted."""
+    legend_one = start == LEGEND_ONE
+    found = await repo.starting_list(db, event.clan_tag, event.season, now, legend_one=legend_one)
+    if start and not found:
+        row = await db.get_clan_row(event.clan_tag)
+        clan = f"**{md_name(row['name'] if row else event.clan_tag)}**"
+        if not await clan_members(db, event.clan_tag):
+            raise ResolveError(f"I haven't read the members of {clan} yet. Try again in a few minutes.")
+        if legend_one:
+            when = " when that season ended" if now >= event.season.end else ""
+            raise ResolveError(
+                f"I found no Legend I players in {clan}{when}. Pick **Everyone in the clan** in `players` "
+                "instead."
+            )
+    return players_text(dict(list(found.items())[:MAX_PLAYERS]))
 
 
 async def cwl_flags(db, r: Reading, now: datetime) -> list[posts.CwlMonth]:
@@ -427,6 +448,7 @@ class FormText:
     players: str = ""
     days: str = str(DEFAULT_DAYS)
     note: str = ""
+    start: str | None = None  # what the leader picked for the list of players to start with
 
     @classmethod
     def of(cls, event: PushEvent) -> FormText:
@@ -555,11 +577,13 @@ def _warnings(r: Reading, repeated: Sequence[str], now: datetime, *, new: bool) 
             out.append("None of these players is in Legend I, so nobody has a place or a prize yet.")
         if repeated:
             out.append(f"Listed twice, counted once: {names_text(repeated, 200)}.")
+        over = facts.known_until >= event.season.end  # then it's who was there at its end that counts
         if away := [e.name for e in facts.entrants if not e.in_clan]:
-            out.append(f"Not in the clan now: {names_text(away, 200)}.")
+            still = " They still count if they were there when the season ended." if over else ""
+            out.append(f"Not in the clan now: {names_text(away, 200)}.{still}")
         if missing := posts.missing_names(event, facts):
-            names = names_text(missing, 200, bold=False)
-            out.append(f"In the clan and in Legend I, but not on the list: {names}.")
+            who = "Ranked, and in the clan when the season ended" if over else "In the clan and in Legend I"
+            out.append(f"{who}, but not on the list: {names_text(missing, 200, bold=False)}.")
     every = resets(event.season)
     known = sum(reset >= facts.known_from for reset in every)  # the last ones, if any
     if known < len(every) and (event.days_required or not known):
@@ -580,7 +604,7 @@ class PushForm(discord.ui.Modal):
     def __init__(self, event: PushEvent, text: FormText, preview: PreviewView | None = None) -> None:
         title = "Push event" if event.id is None else "Edit push event"
         super().__init__(title=f"{title}{SEP}{season_label(event.season)}", timeout=3600)
-        self.event, self.preview = event, preview
+        self.event, self.preview, self.start = event, preview, text.start
         long = discord.TextStyle.paragraph
         self.clan_prizes = discord.ui.TextInput(
             style=long,
@@ -624,6 +648,7 @@ class PushForm(discord.ui.Modal):
             self.players.value if self.players else "",
             self.days.value,
             self.note.value,
+            self.start,
         )
         _keep_draft(interaction.user.id, self.event, text)
         if self.preview is not None:  # opened from that one, which this updates

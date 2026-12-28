@@ -23,12 +23,13 @@ from clashhero.repos.push_rules import (
     Move,
     Part,
     PushEvent,
+    maybe_there,
     resets,
 )
 from clashhero.repos.ranks import final_ranking_id
 from clashhero.repos.war import ALL_ATTACKS_SEEN, ATTACKS_PER_SQL
 from clashhero.utils.ranked import is_legend_one
-from clashhero.utils.seasons import Window, cwl_season_id, legend_day_id, season_by_id
+from clashhero.utils.seasons import Window, cwl_season_id, legend_day_bounds, legend_day_id, season_by_id
 
 SETTLE = timedelta(minutes=5)  # after a reset, before it counts: the reads around it land first
 
@@ -438,6 +439,52 @@ async def load_facts(db: Database, event: PushEvent, players: Sequence[Entrant],
         dropped=dropped,
         others=tuple(filled_in(p) for p in others),
     )
+
+
+async def starting_list(
+    db: Database, clan_tag: str, season: Window, now: datetime, *, legend_one: bool = False
+) -> dict[str, str]:
+    """Whom a new event's list starts with, tag → name: everyone in the clan, in the game's order, then
+    whoever has left since the last daily reset. People switch clans for a few hours all the time, and
+    who's missing is easier to overlook than who's too many. For a season that's over it's whoever was
+    there at its end: nobody else can win. ``legend_one``: only the Legend I players among them.
+
+    Not one batch, unlike :func:`load_facts`: a form has to open within seconds, whatever else is being
+    stored. A leave without its new member list does no harm here."""
+    over = now >= season.end
+    reset = season.end if over else legend_day_bounds(now)[0]
+    members, _ = await _last_read(db, clan_tag)
+    known_from = await history_start(db, clan_tag) or now
+    moves, gaps = await _moves(db, clan_tag, reset)
+
+    def there(tag: str) -> bool:
+        known = {"known_from": known_from, "known_until": now, "gaps": gaps}
+        return maybe_there(reset, moves.get(tag, ()), tag in members, **known)
+
+    tags = [tag for tag in dict.fromkeys((*members, *moves)) if (tag in members and not over) or there(tag)]
+    gone = [tag for tag in tags if tag not in members]
+    accounts = {
+        r["player_tag"]: r
+        for r in await db.fetchall(
+            f"SELECT player_tag, name, league FROM players WHERE player_tag IN ({_marks(gone)})", gone
+        )
+    }
+    found = {tag: members.get(tag) or accounts.get(tag) or {"name": tag, "league": None} for tag in tags}
+    if legend_one:
+        ranked, final = await _ranked_at_the_end(db, season, tags) if over else (set(), False)
+        tags = [t for t in tags if t in ranked or (not final and is_legend_one(found[t]["league"]))]
+    return {tag: found[tag]["name"] for tag in tags}
+
+
+async def _ranked_at_the_end(db: Database, season: Window, tags: Collection[str]) -> tuple[set[str], bool]:
+    """Who had a rank when the season ended, and whether that's everyone: only once the game has published
+    its final ranking. The bot's own of the last day may lack someone who couldn't be read, but it has those
+    the game's leaves out by mistake. (Leagues don't tell: they change on the Monday a season ends.)"""
+    ranked = await _ranking(db, "legend_day_full_ranks", "legend_day", _day_ending(season.end), tags)
+    official = await final_ranking_id(db, season)
+    if official:
+        ranked |= await _ranking(db, "season_finishes", "season_id", official, tags)
+    return set(ranked), official is not None
 
 
 # ------------------------------------------------------------------ missed CWL attacks

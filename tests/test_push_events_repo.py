@@ -337,6 +337,148 @@ async def clan(db):
     return db
 
 
+# ------------------------------------------------------------------ whom a new event's list starts with
+
+
+async def known(db, tag, name, league="Legend League I"):
+    """What the bot keeps of a player, wherever they are now."""
+    await db.execute(
+        "INSERT INTO players (player_tag, name, league, updated_at) VALUES (?, ?, ?, 'x')",
+        (tag, name, league),
+    )
+
+
+async def test_a_list_starts_with_the_clan_and_who_was_there_at_the_last_reset(clan):
+    """People switch clans for a few hours all the time."""
+    for tag, name in (("#C1", "Cara"), ("#D1", "Dan"), ("#E1", "Eve")):
+        await known(clan, tag, name)
+    await move(clan, "#D1", "leave", dec(24, 4))  # before the reset
+    await move(clan, "#E1", "join", dec(24, 5, 20))  # came and went since
+    await move(clan, "#B", "leave", dec(24, 5, 30))  # back already
+    await move(clan, "#C1", "leave", dec(24, 5, 40))
+    await move(clan, "#E1", "leave", dec(24, 5, 50))
+    await move(clan, "#B", "join", dec(24, 6, 30))
+    await move(clan, "#F1", "join", dec(24, 6, 40))  # new, and still there
+    await read_clan(clan, dec(24, 6, 59), member("#F1", "Finn"), member("#A", "Alice"), member("#B", "Bob"))
+    found = await repo.starting_list(clan, "#C", SEASON, NOW)
+    assert list(found.items()) == [("#F1", "Finn"), ("#A", "Alice"), ("#B", "Bob"), ("#C1", "Cara")]
+
+
+async def test_a_list_can_start_with_the_legend_one_players_only(clan):
+    below = member("#B", "Bob", league="Legend League II")
+    await read_clan(clan, dec(24, 6, 59), member("#A", "Alice"), below, member("#N", "Nia", league=None))
+    await known(clan, "#C1", "Cara")
+    await known(clan, "#D1", "Dan", "Legend League II")
+    for tag in ("#C1", "#D1", "#X1"):  # nothing else is known of the last one
+        await move(clan, tag, "leave", dec(24, 6))
+    found = await repo.starting_list(clan, "#C", SEASON, NOW, legend_one=True)
+    assert found == {"#A": "Alice", "#C1": "Cara"}
+    everyone = await repo.starting_list(clan, "#C", SEASON, NOW)
+    assert list(everyone) == ["#A", "#B", "#N", "#C1", "#D1", "#X1"] and everyone["#X1"] == "#X1"
+
+
+async def test_whoever_may_have_been_there_is_on_the_list(db):
+    """Leaders can take them out, but nobody would notice who's missing."""
+    await link(db, dec(24, 5, 30))  # after the last reset
+    await read_clan(db, dec(24, 6, 59), member("#A", "Alice"))
+    await known(db, "#C1", "Cara")
+    await move(db, "#C1", "join", dec(24, 5, 50))  # she may only have been away for a while
+    await move(db, "#C1", "leave", dec(24, 6))
+    assert list(await repo.starting_list(db, "#C", SEASON, NOW)) == ["#A", "#C1"]
+    await db.execute("UPDATE guild_clans SET added_at = '2026-11-01 00:00:00'")
+    assert list(await repo.starting_list(db, "#C", SEASON, NOW)) == ["#A"]
+    await db.execute("DELETE FROM clan_membership_events")
+    await move(db, "#C1", "join", dec(24, 5, 50), last_read=dec(24, 4))  # not read around the reset
+    await move(db, "#C1", "leave", dec(24, 6))
+    assert list(await repo.starting_list(db, "#C", SEASON, NOW)) == ["#A", "#C1"]
+
+
+async def test_whoever_was_seen_again_after_a_hole_may_have_been_there(clan):
+    """The game often takes a break when a season ends, and nobody saw who came back during it."""
+    end, later = SEASON.end, SEASON.end + timedelta(hours=3)
+    await read_clan(clan, later, member("#A", "Alice"), member("#B", "Bob"))
+    await move(clan, "#B", "join", end + timedelta(minutes=20), last_read=end + timedelta(minutes=19))
+    assert await repo.starting_list(clan, "#C", SEASON, later) == {"#A": "Alice"}
+    await move(clan, "#A", "leave", end + timedelta(minutes=20), last_read=end - timedelta(minutes=5))
+    await move(clan, "#A", "join", end + timedelta(minutes=40))
+    assert await repo.starting_list(clan, "#C", SEASON, later) == {"#A": "Alice", "#B": "Bob"}
+
+
+async def test_guests_who_came_after_a_hole_arent_on_the_list(clan):
+    """They'd be the ones to crowd out who was there and has left since: an event can only have so many."""
+    end, later = SEASON.end, SEASON.end + timedelta(days=3)
+    await read_clan(clan, later, member("#A", "Alice"), member("#N", "Nia"))
+    await known(clan, "#C1", "Cara")
+    await move(clan, "#D1", "join", end + timedelta(minutes=6), last_read=end - timedelta(minutes=2))
+    for tag, kind, hours in (
+        ("#D1", "leave", 1),  # may have come just before the end
+        ("#E1", "join", 2),
+        ("#E1", "leave", 3),
+        ("#C1", "leave", 30),
+        ("#N", "join", 40),
+    ):
+        await move(clan, tag, kind, end + timedelta(hours=hours))
+    assert list(await repo.starting_list(clan, "#C", SEASON, later)) == ["#A", "#D1", "#C1"]
+
+
+async def test_the_list_for_a_season_thats_over_is_who_was_there_at_its_end(clan):
+    later = SEASON.end + timedelta(days=2, hours=3)
+    await read_clan(clan, later, member("#A", "Alice"), member("#B", "Bob"))
+    await known(clan, "#C1", "Cara")
+    await known(clan, "#D1", "Dan")
+    await move(clan, "#D1", "leave", SEASON.end - timedelta(hours=1))
+    await move(clan, "#B", "join", SEASON.end + timedelta(hours=7))
+    await move(clan, "#C1", "leave", SEASON.end + timedelta(hours=30))
+    assert await repo.starting_list(clan, "#C", SEASON, later) == {"#A": "Alice", "#C1": "Cara"}
+    new = season_by_id("2026-12-28")
+    assert await repo.starting_list(clan, "#C", new, later) == {"#A": "Alice", "#B": "Bob"}
+    # Not read since the season ended: whoever was there last may still have been there then.
+    await clan.execute("DELETE FROM clan_membership_events")
+    await read_clan(clan, SEASON.end - timedelta(minutes=9), member("#A", "Alice"), member("#B", "Bob"))
+    assert await repo.starting_list(clan, "#C", SEASON, later) == {"#A": "Alice", "#B": "Bob"}
+
+
+async def test_a_clan_linked_after_the_season_starts_its_list_with_whoever_is_known(db):
+    """Nobody can tell who was there at its end. Someone who came later may have been away for a while."""
+    later = SEASON.end + timedelta(days=2, hours=3)
+    await link(db, SEASON.end + timedelta(days=1))
+    await read_clan(db, later, member("#A", "Alice"), member("#B", "Bob"))
+    await move(db, "#B", "join", SEASON.end + timedelta(days=1, hours=5))
+    assert await repo.starting_list(db, "#C", SEASON, later) == {"#A": "Alice", "#B": "Bob"}
+
+
+async def test_legend_one_in_a_season_thats_over_is_who_had_a_rank(clan):
+    """The leagues change on the Monday it ends."""
+    later = SEASON.end + timedelta(hours=3)
+    down, up = member("#A", "Alice", league="Legend League II"), member("#C1", "Cara")
+    await read_clan(clan, later, down, member("#B", "Bob"), up)
+
+    async def listed():
+        return list(await repo.starting_list(clan, "#C", SEASON, later, legend_one=True))
+
+    assert await listed() == ["#B", "#C1"]  # no ranking at all: the leagues are all there is
+    await rank_day(clan, "2026-12-27", ("#A", 230, 5380))  # Bob couldn't be read that night
+    assert await listed() == ["#A", "#B", "#C1"]
+    await store_list(clan, ("#B", 551, 5333))  # without Alice, by the game's mistake
+    assert await listed() == ["#A", "#B"]
+
+
+async def test_nobody_with_a_rank_in_the_final_ranking_is_nobody(clan):
+    """Someone who only moved up when the season ended had no rank in it."""
+    later = SEASON.end + timedelta(hours=3)
+    await read_clan(clan, later, member("#A", "Alice"), member("#B", "Bob", league="Legend League II"))
+    await rank_day(clan, "2026-12-27", ("#Z", 1, 6100))  # the bot's own may not know this clan's players
+    assert list(await repo.starting_list(clan, "#C", SEASON, later, legend_one=True)) == ["#A"]
+    await store_list(clan, ("#Z", 1, 6100))
+    assert await repo.starting_list(clan, "#C", SEASON, later, legend_one=True) == {}
+
+
+async def test_a_clan_that_was_never_read_has_no_list(db):
+    await link(db, dec(24, 6, 58))
+    assert await repo.starting_list(db, "#C", SEASON, NOW) == {}
+    assert await repo.starting_list(db, "#C", SEASON, NOW, legend_one=True) == {}
+
+
 # ------------------------------------------------------------------ since when the clan is read
 
 
