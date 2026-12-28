@@ -72,6 +72,7 @@ CHANGED = "Changed since the winners were posted"
 CORRECTED = "Changed since the first results"
 NAMED = 3  # who would win but isn't in the event: more are only counted at the top
 FULL_LISTS = "The full lists are in `/pushevent results`."
+SHARING = "**Post full results here** shows them to everyone in this channel, without the leaders' reasons."
 HELLO = "Congratulations to the winners, and thank you to everyone who pushed!"
 NOBODY = "Nobody who qualifies finished on a prize."
 
@@ -404,6 +405,11 @@ def _finish(e: Entrant) -> str:
     return SEP.join((f"{e.trophies:,}", f"global #{e.rank:,}", e.tag))
 
 
+def _with_finish(line: str, e: Entrant) -> str:
+    """What came of a player in a public post, with their numbers in small print below."""
+    return f"{line}\n-# {ICONS['trophy']} {_finish(e)}"
+
+
 def _won(x: Line) -> str:
     """``$70 ($50 + $20)``: the parts say why it isn't the prize of the place alone. "Gold Pass + $20"
     says it itself."""
@@ -414,7 +420,7 @@ def _won(x: Line) -> str:
 
 def _winner_card(x: Line, name: Naming = _name) -> str:
     place = MEDALS.get(x.place or 0) or f"**{ordinal(x.place or 0)}**"
-    return f"{place} {name(x.entrant)}{SEP}{_won(x)}\n-# {ICONS['trophy']} {_finish(x.entrant)}"
+    return _with_finish(f"{place} {name(x.entrant)}{SEP}{_won(x)}", x.entrant)
 
 
 def _winner_linked(x: Line) -> str:
@@ -657,6 +663,10 @@ def _placed_line(x: Line) -> str:
     return _entry(f"**{ordinal(x.place or 0)}** {_name(x.entrant)}", x.entrant)
 
 
+def _placed_row(x: Line) -> str:
+    return f"**{ordinal(x.place or 0)}** {md_name(x.entrant.name)}{SEP}{_finish(x.entrant)}"
+
+
 def _payout(standings: Standings) -> tuple[list[Line], str]:
     """The winners who aren't waiting for a decision, and what they get in all."""
     sure = [x for x in standings.winners if x.status == COUNTS]
@@ -845,7 +855,7 @@ def _basis(event: PushEvent, facts: Facts, now: datetime) -> list[str]:
     elif now >= event.season.end:
         lines.append(
             "**Not final.** The season is over, but the game hasn't published its final ranking yet. These "
-            f"are {_own_numbers(event, facts)}. The winners can't be posted from them."
+            f"are {_own_numbers(event, facts)}, so the buttons below don't work yet."
         )
     elif facts.as_of is None:
         lines.append(_first_standings(event, now))
@@ -879,8 +889,7 @@ def _winners_post(event: PushEvent, facts: Facts, standings: Standings, now: dat
     if event.posted is None:
         if why == "season":
             return [
-                "**Post winners** and **Copy as text** work once the season is over and the game has "
-                "published its final ranking."
+                "The buttons below work once the season is over and the game has published its final ranking."
             ]
         if why:
             return []  # the reason is in _basis()
@@ -929,6 +938,8 @@ def results_embeds(
     total = f"{ICONS['trophy']} {_payout(standings)[1]}." if facts.as_of else ""
     head = [*_basis(event, facts, now), total, *_forgotten_lines(others)]
     head += _winners_post(event, facts, standings, now)
+    if blocked(event, facts, now) is None:
+        head.append(SHARING)
     head.append(pay_note(event, standings, now) if facts.official else "")
     for name in (_linked, _name):  # without the links to the profiles if they'd take another message
         sections = [
@@ -950,6 +961,70 @@ def results_embeds(
     for e in embeds:
         clan_author(e, clan.name, clan.tag, clan.badge_url)
     return embeds
+
+
+# ------------------------------------------------------------------ the full results for everyone
+
+
+def _shared_why(event: PushEvent, facts: Facts, x: Line) -> str:
+    """Why someone isn't counted, but never who decided it, when or why: everyone reads this."""
+    return "skipped by the leaders" if x.why == "decision" else _why_out(event, facts, x)
+
+
+def shared_results_embed(
+    event: PushEvent, facts: Facts, standings: Standings, clan: Clan, *, color: discord.Color
+) -> discord.Embed:
+    """The final results for everyone in a channel: where each player finished, what they won, and who
+    isn't counted. What only leaders should read isn't in it: their decisions' reasons, whose accounts
+    these are, and who isn't in the event. It's one embed, so a long list gets shorter lines; if that's
+    not enough, the other lists are cut before the winners."""
+    winners = standings.winners
+    placed = [x for x in standings.running if not x.wins]
+    out = [(x.entrant, f"{_name(x.entrant)}{SEP}{_shared_why(event, facts, x)}") for x in standings.out]
+    counted = [x.entrant for x in standings.running if x.entrant.decision == COUNT]
+    unranked = [line for label, who in _unranked(facts, standings) for line in _all_names(label, who)]
+    head = ["**Final**, from the game's official ranking.", f"{ICONS['trophy']} {_payout(standings)[1]}."]
+    if cwl_noted(event, standings):
+        head += ["", *_cwl_lines(event)]
+
+    def lists(
+        winner: Callable[[Line], str], cards: bool, most: int, rest: int
+    ) -> list[tuple[str, list[str]]]:
+        """``winner``: how to write one. ``cards``: the others have their numbers on a second line, too.
+        ``most``: the characters for the winners; ``rest``: for each of the other lists."""
+        if cards:
+            others = [
+                _with_finish(f"**{ordinal(x.place or 0)}** {_name(x.entrant)}", x.entrant) for x in placed
+            ]
+            why = [_with_finish(line, e) for e, line in out]
+        else:
+            others, why = [_placed_row(x) for x in placed], [line for _, line in out]
+        return [
+            (f"Winners ({len(winners)})", clip_items([winner(x) for x in winners], most)),
+            (f"No prize ({len(placed)})", clip_items(others, rest)),
+            (f"Not counted ({len(out)})", clip_items(why, rest)),
+            ("Counted by the leaders", [_names(counted, 1000)] if counted else []),
+            (f"No rank ({len(standings.unranked)})", clip_items(unranked, rest)),
+        ]
+
+    full, steps = MAX_MESSAGE_CHARS, range(MAX_MESSAGE_CHARS, 0, -100)
+    for shape in (
+        (_winner_linked, True, full, full),
+        (_winner_card, True, full, full),
+        (_winner_row, False, full, full),
+        *((_winner_cut, False, full, n) for n in steps),
+        *((_winner_cut, False, n, 100) for n in steps),
+    ):
+        e, *more = section_embeds(
+            f"Push event results{SEP}{season_label(event.season)}",
+            [(title, lines) for title, lines in lists(*shape) if lines],
+            color=color,
+            description="\n".join(head),
+            continued=CONTINUED,
+        )
+        if not more:
+            break
+    return clan_author(e, clan.name, clan.tag, clan.badge_url)
 
 
 # ------------------------------------------------------------------ the CWL check

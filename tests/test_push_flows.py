@@ -2394,7 +2394,8 @@ async def test_the_winners_go_where_a_leader_says(private):
     # The standings link to it, and the results it was asked from say where it is.
     assert str(event.winners_message_id) in shows(private.leaders.messages[event.message_id])
     assert "are posted in <#100>, and nothing has changed since" in said(asked)
-    assert [b.label for b in asked.original_edits[-1]["view"].children] == ["Update winners", "Copy as text"]
+    labels = [b.label for b in asked.original_edits[-1]["view"].children]
+    assert labels == ["Update winners", "Post full results here", "Copy as text"]
 
 
 async def test_public_winners_are_updated_without_asking_again(private):
@@ -3000,3 +3001,189 @@ async def test_the_winners_can_go_to_an_archived_thread(private):
     done = await _pick(private, asked, thread)
     assert "Posted the winners in <#500>." in said(done)
     assert (await private.event(eid)).winners_channel_id == 500 and len(thread.sent) == 1
+
+
+# ------------------------------------------------------------------ the full results for everyone
+
+SHARE = "Post full results here"
+
+
+async def share(world, view, *, user=LEADER, channel=None, rights=None, message=1):
+    """Press the button that posts the full results in the channel the command was run in. ``message``:
+    the id of the private message it's under."""
+    it = world.act(user)
+    it.message = NS(id=message)
+    it.channel = channel or world.post
+    it.channel_id = it.channel.id
+    it.app_permissions = rights or it.app_permissions
+    await button(view, SHARE).callback(it)
+    return it
+
+
+async def test_the_full_results_can_be_posted_for_everyone(world):
+    await world.create()
+    await world.end_season()
+    await world.run("decide", "#PQ0", "skip", "missed CWL hits")
+    opened = await world.run("results")
+    assert SHARE in said(opened) and "missed CWL hits" in said(opened)
+    before = len(world.post.sent)
+    it = await share(world, last_view(opened))
+    ((_, kw),) = world.post.sent[before:]  # a message of the bot's own, not an answer only one person sees
+    seen = "\n".join(text(e) for e in embeds(kw))
+    assert "Push event results" in seen and "skipped by the leaders" in seen and "missed CWL" not in seen
+    assert all(x["ephemeral"] for _, x in it.followup.sent)
+    assert "stays as it is" in said(it) and "run `/pushevent results` again" in said(it)
+
+
+async def test_the_full_results_go_where_the_command_was_run(world):
+    await world.create()
+    await world.end_season()
+    other = Channel(300)
+    world.bot.channels[300] = other
+    await share(world, last_view(await world.run("results")), channel=other)
+    assert len(other.sent) == 1 and len(world.post.sent) == 1
+
+
+async def test_the_full_results_are_posted_once(world):
+    await world.create()
+    await world.end_season()
+    view = last_view(await world.run("results"))
+    first, second = await asyncio.gather(share(world, view), share(world, view))
+    assert len(world.post.sent) == 2  # the standings and the results
+    assert button(view, SHARE).disabled and first.original_edits[-1]["view"] is view
+    assert second.followup.sent == []
+    await world.press(view, "Post winners")  # it stays off when the results are shown anew
+    assert button(view, SHARE).disabled
+    # Opening the results again offers it again.
+    assert not button(last_view(await world.run("results")), SHARE).disabled
+
+
+async def test_only_managers_can_post_the_full_results(world):
+    await world.create()
+    await world.end_season()
+    view = last_view(await world.run("results"))
+    with pytest.raises(MissingManagerRole):
+        await share(world, view, user=PLAYER)
+    assert len(world.post.sent) == 1
+
+
+async def test_no_full_results_for_everyone_before_the_final_ranking(world):
+    await world.create()
+    world.at(OVER)
+    await world.read_clan()
+    await world.nightly(SEASON.end)
+    opened = await world.run("results")
+    view = last_view(opened)
+    assert button(view, SHARE).disabled and "so the buttons below don't work yet" in said(opened)
+    await share(world, view)  # the press checks it too
+    assert len(world.post.sent) == 1
+
+
+async def test_winners_that_changed_since_are_shown_to_the_leader_first(world):
+    await world.create()
+    await world.end_season()
+    view = last_view(await world.run("results"))
+    await world.run("decide", "#PQ0", "skip")
+    it = await share(world, view)
+    assert views.CHECK_AGAIN in said(it) and len(world.post.sent) == 1
+    await share(world, last_view(it))
+    assert len(world.post.sent) == 2
+
+
+async def test_where_the_bot_cant_post_it_says_why_and_the_button_stays(world):
+    await world.create()
+    await world.end_season()
+    view = last_view(await world.run("results"))
+    rights = discord.Permissions.all()
+    rights.update(embed_links=False)
+    assert "**Embed Links**" in said(await share(world, view, rights=rights))
+    world.post.down = True  # Discord refuses it all the same
+    assert "I couldn't post here" in said(await share(world, view))
+    world.post.down = False
+    assert len(world.post.sent) == 1 and not button(view, SHARE).disabled
+    await share(world, view)
+    assert len(world.post.sent) == 2
+
+
+async def test_the_full_results_of_a_deleted_event_arent_posted(world):
+    await world.create()
+    await world.end_season()
+    view = last_view(await world.run("results"))
+    (event,) = await repo.list_events(world.db, 1)
+    await repo.delete_event(world.db, event.id)
+    assert views.GONE in said(await share(world, view)) and len(world.post.sent) == 1
+
+
+async def test_after_the_full_results_the_leader_hears_that_the_winners_arent_posted(world):
+    await world.create()
+    await world.end_season()
+    note = "The standings still say that the winners aren't confirmed: **Post winners** changes that."
+    assert note in said(await share(world, last_view(await world.run("results"))))
+    await world.press(last_view(await world.run("results")), "Post winners")
+    assert "**Post winners**" not in said(await share(world, last_view(await world.run("results"))))
+
+
+async def test_a_change_below_the_prizes_is_shown_to_the_leader_first(world):
+    await world.create(clan_prizes="1st $50", rank_prizes="")
+    await world.end_season()
+    opened = await world.run("results")
+    assert "**3rd** **Cara**" in said(opened)
+    await world.run("decide", "#PQ8", "skip")  # the same winner, but Cara isn't 3rd any more
+    it = await share(world, last_view(opened))
+    assert views.CHECK_AGAIN in said(it) and "**3rd** **Cara**" not in said(it) and len(world.post.sent) == 1
+    await share(world, last_view(it))
+    assert len(world.post.sent) == 2
+
+
+async def test_in_a_private_thread_the_bot_isnt_in_it_says_what_helps(world):
+    await world.create()
+    await world.end_season()
+    thread = Channel(500)
+    thread.type, thread.hidden, thread.parent = discord.ChannelType.private_thread, True, world.post
+    world.bot.channels[500] = thread
+    view = last_view(await world.run("results"))
+    it = await share(world, view, channel=thread)
+    assert "mention me in it first" in said(it) and thread.sent == [] and not button(view, SHARE).disabled
+
+
+async def test_the_leader_hears_of_the_post_when_the_button_cant_be_changed(world):
+    await world.create()
+    await world.end_season()
+    view = last_view(await world.run("results"))
+    act = world.act
+
+    def closed(user=LEADER, **kw):
+        it = act(user, **kw)
+
+        async def gone(**kw):
+            raise discord.NotFound(NS(status=404, reason="Not Found"), "unknown message")
+
+        it.edit_original_response = gone
+        return it
+
+    world.act = closed
+    assert "Posted the full results" in said(await share(world, view))
+    world.act = act
+    again = await share(world, view)  # it still looked as if it worked: now it's gray
+    assert again.original_edits[-1]["view"] is view and button(view, SHARE).disabled
+    assert len(world.post.sent) == 2 and again.followup.sent == []
+
+
+async def test_a_second_try_is_known_to_discord_as_the_same_post(world):
+    """Discord can take a message and still answer with an error."""
+    await world.create()
+    await world.end_season()
+    nonces, send = [], world.post.send
+
+    async def fails(content=None, **kw):
+        nonces.append(kw["nonce"])
+        if len(nonces) == 1:
+            raise _forbidden()
+        return await send(content, **kw)
+
+    world.post.send = fails
+    view = last_view(await world.run("results"))
+    assert "try again in a moment" in said(await share(world, view, message=7))
+    await share(world, view, message=7)
+    await share(world, last_view(await world.run("results")), message=8)  # a new post on purpose
+    assert nonces[0] == nonces[1] != nonces[2]
