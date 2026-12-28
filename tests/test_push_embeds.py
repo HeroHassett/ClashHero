@@ -1493,6 +1493,25 @@ def test_the_preview_says_that_new_members_have_to_be_added():
         assert (told in e.description) is there
 
 
+def test_the_preview_says_that_someone_who_moves_up_has_to_be_added():
+    """The leagues change every Monday, and a list can be of Legend I players only."""
+    told = "If a member who isn't in the event moves up into Legend I later, add them {}."
+    same, late = told.format("the same way"), told.format("with `/pushevent add`")
+    closed, last_monday = resets(SEASON)[-14], SEASON.end - timedelta(days=7)
+    soon, unread = timedelta(minutes=1), Entrant("#N", "Never Read", in_clan=True)
+    for now, others, line in (
+        (SEASON.start - timedelta(days=2), (LOW,), same),  # for the next season
+        (SEASON.start, (LOW, BOB), same),
+        (SEASON.start, (BOB, unread), None),  # they're in it already, or nobody knows
+        (closed, (LOW,), late),
+        (last_monday - soon, (LOW,), late),
+        (last_monday, (LOW,), None),  # nobody can move up before the season ends
+        (OVER, (LOW,), None),
+    ):
+        said = checks(event(id=None), facts(ALICE, others=others), now).description
+        assert [x for x in said.split("\n") if "moves up" in x] == ([line] if line else []), (now, others)
+
+
 def test_the_preview_says_where_its_button_will_post():
     """The last moment to notice that the channels were mixed up."""
     here = dict(channel_id=100, leaders_channel_id=200)

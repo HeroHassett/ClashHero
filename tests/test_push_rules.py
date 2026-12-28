@@ -177,6 +177,29 @@ def test_a_join_right_after_the_reset_that_ends_a_gap_cant_be_told():
     assert present(joined(dec(10, 5, 1)), gaps=[(dec(10, 4), dec(10, 5, 1))]) is None
 
 
+def maybe_there(*moves, in_clan=False, known_from=SEASON.start, gaps=(GAP,)):
+    """Whether a list of who was in the clan at RESET should name a player with these moves."""
+    return rules.maybe_there(RESET, moves, in_clan, known_from=known_from, known_until=END, gaps=gaps)
+
+
+def test_a_list_names_everyone_who_was_there_or_may_have_been():
+    assert maybe_there(in_clan=True, gaps=()) and maybe_there(left(dec(12)), gaps=())
+    assert not maybe_there(joined(dec(12)), gaps=()) and not maybe_there(left(dec(5)), gaps=())
+    assert maybe_there(joined(GAP[1]))  # came during the gap: before the reset or after it
+    assert maybe_there(left(GAP[1]), joined(dec(12)))
+    assert maybe_there(joined(dec(12)), known_from=dec(11))  # linked since
+
+
+def test_a_list_leaves_out_who_was_first_seen_coming_after_a_gap():
+    """They weren't there on either side of it. In a few weeks that's everyone who ever visited."""
+    for moves in ([joined(dec(12))], [joined(dec(12)), left(dec(13))], [left(dec(5)), joined(dec(12))]):
+        assert present(*moves, gaps=[GAP]) is None and not maybe_there(*moves)
+    # The first minutes after a reset still count as the reset, with a gap or without.
+    short = [(RESET - HOUR, RESET + SECOND)]
+    assert maybe_there(joined(RESET + GRACE), gaps=short)
+    assert not maybe_there(joined(RESET + GRACE + SECOND), gaps=short)
+
+
 def test_only_gaps_the_grace_doesnt_cover_have_to_be_noted():
     # Reads are a minute or two apart. After a longer wait, a join before the reset is still seen
     # within the grace, or the wait was a gap.
@@ -560,6 +583,25 @@ def test_a_forgotten_player_whose_days_arent_certain_stays_undecided():
     season = facts(player("Alice", 90), others=[player("Bob", 219, UNSURE)], gaps=[LAST_GAP])
     (bob,) = rules.outside(EVENT, season).lines
     assert (bob.status, bob.why, bob.place) == (ASK, "unseen", 2)
+
+
+def test_who_dropped_out_of_legend_one_isnt_a_forgotten_player_while_the_season_runs():
+    """The leagues change on Mondays, and until the next reset the ranking is from before."""
+    others = [player("Bob", 219, legend_one=False), player("Carol", 551, legend_one=True)]
+    monday = facts(player("Alice", 90), others=others, as_of=dec(14), known_until=dec(14, 6), official=False)
+    assert [(x.entrant.name, x.place) for x in rules.outside(EVENT, monday).lines] == [("Carol", 2)]
+    # Once it's over, the rank they finished with is what counts.
+    over = facts(player("Alice", 90), others=others)
+    assert [x.entrant.name for x in rules.outside(EVENT, over).lines] == ["Bob", "Carol"]
+
+
+def test_guests_who_came_after_a_gap_arent_forgotten_players():
+    """Nor do they take the place of someone who may have been there."""
+    guest = player("Guest", 100, joined(END + 3 * HOUR), left(END + 4 * HOUR))
+    others = [guest, player("Bob", 219, UNSURE)]
+    season = facts(player("Alice", 90), others=others, gaps=[LAST_GAP], known_until=END + 5 * HOUR)
+    (bob,) = rules.outside(EVENT, season).lines
+    assert (bob.entrant.name, bob.status, bob.place) == ("Bob", ASK, 2)
 
 
 def test_a_forgotten_player_who_doesnt_qualify_has_no_place():

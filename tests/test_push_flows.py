@@ -363,6 +363,136 @@ async def test_create_opens_a_form_filled_in_with_the_clans_members(world):
     assert form.title == "Push event · Nov 30 – Dec 28, 2026"
 
 
+async def _moved(world, tag, kind, at):
+    await world.db.execute(
+        "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) VALUES (?, ?, ?, ?)",
+        (CLAN, tag, kind, at.isoformat()),
+    )
+
+
+async def _left(world, tag, name, league="Legend League I"):
+    """Someone who left the clan half an hour ago, after the last daily reset."""
+    await world.db.execute(
+        "INSERT INTO players (player_tag, name, league, updated_at) VALUES (?, ?, ?, 'x')",
+        (tag, name, league),
+    )
+    await _moved(world, tag, "leave", world.now - timedelta(minutes=30))
+
+
+async def test_the_form_starts_with_who_just_left_too_and_the_preview_says_so(world):
+    await _left(world, "#PYL", "Eve")
+    form = await world.form()
+    assert form.players.default.split("\n")[3:] == ["#PQ9 Dan", "#PYL Eve"]
+    shown = said(await world.submit(form, clan_prizes=PRIZES, players=form.players.default))
+    assert "Not in the clan now: **Eve**." in shown
+    assert "still count" not in shown and "not on the list" not in shown
+
+
+async def test_the_form_can_start_with_legend_one_players_only(world):
+    await _left(world, "#PYL", "Eve")
+    await _left(world, "#PYQ", "Finn", "Legend League II")
+    names = {c.name: c.value for c in world.cog.create._params["players"].choices}
+    assert list(names) == ["Everyone in the clan", "Legend I only"]
+    form = await world.form(players=names["Legend I only"])
+    assert form.players.default.split("\n") == ["#PQ0 Alice", "#PQ2 Bob", "#PQ8 Cara", "#PYL Eve"]
+    everyone = await world.form(players=names["Everyone in the clan"])
+    assert everyone.players.default == (await world.form()).players.default
+    assert "Dan" in everyone.players.default and "Finn" in everyone.players.default
+
+
+async def test_who_dropped_out_of_legend_one_isnt_missing_from_the_list(world):
+    """The leagues change on Mondays. Until the next reset, the last ranking still has them."""
+    await world.read_clan({**MEMBERS, "#PQ8": ("Cara", None, 5000)})
+    await world.db.execute("UPDATE players SET league = 'Titan League I' WHERE player_tag = '#PQ8'")
+    form = await world.form(players="legend")
+    assert form.players.default.split("\n") == ["#PQ0 Alice", "#PQ2 Bob"]
+    it = await world.submit(form, clan_prizes=PRIZES, players=form.players.default)
+    assert "not on the list" not in said(it)
+    it = await world.submit(await world.form(), clan_prizes=PRIZES, players="Alice")
+    assert "In the clan and in Legend I, but not on the list: **Bob** (would be 2nd)." in said(it)
+
+
+async def test_picking_who_the_list_starts_with_keeps_the_rest_of_a_draft(world):
+    await world.preview(clan_prizes="1st $88", players="Dan")
+    assert (await world.form()).players.default == "Dan"
+    form = await world.form(players="legend")
+    assert form.clan_prizes.default == "1st $88"
+    assert form.players.default.split("\n") == ["#PQ0 Alice", "#PQ2 Bob", "#PQ8 Cara"]
+    assert (await world.form(players="everyone")).players.default.endswith("\n#PQ9 Dan")
+
+
+async def test_the_same_pick_again_brings_back_the_list_as_it_was_corrected(world):
+    """A leader whose preview is gone runs the same command again."""
+    it = await world.submit(await world.form(players="legend"), clan_prizes="1st $88", players="Alice")
+    again = await world.form(players="legend")
+    assert (again.clan_prizes.default, again.players.default) == ("1st $88", "Alice")
+    opened = await world.press(last_view(it), "Edit")
+    form = opened.response.last("modal")["modal"]
+    await world.submit(form, clan_prizes=PRIZES, players="Alice\nBob", message=True)
+    for pick, lines in (("legend", 2), (None, 2), ("everyone", 4)):  # the last one is another list
+        assert len((await world.form(players=pick)).players.default.split("\n")) == lines
+
+
+async def test_the_form_for_another_season_starts_with_who_matters_for_it(world):
+    await _left(world, "#PYL", "Eve")
+    assert "Eve" in (await world.form(season="next")).players.default
+    await world.end_season()
+    # Bob and Cara left since, Dan moved up on the Monday, and Finn came after the end.
+    now_there = {"#PQ0": MEMBERS["#PQ0"], "#PQ9": ("Dan", 900, 5000), "#PQV": ("Finn", 901, 5000)}
+    await world.read_clan(now_there)
+    for tag, kind in (("#PQ2", "leave"), ("#PQ8", "leave"), ("#PQV", "join")):
+        await _moved(world, tag, kind, SEASON.end + timedelta(hours=1))
+    for pick, there in ((None, ["Alice", "Dan", "Bob", "Cara"]), ("legend", ["Alice", "Bob", "Cara"])):
+        lines = (await world.form(season="last", players=pick)).players.default.split("\n")
+        assert [line.split()[1] for line in lines] == there
+
+
+async def test_a_pick_that_finds_nobody_is_an_answer_and_not_an_empty_form(world):
+    await world.preview(clan_prizes="1st $88", players="Dan")
+    await world.read_clan({"#PQ9": MEMBERS["#PQ9"]})
+    none = r"no Legend I players in \*\*Test Clan\*\*{}\. Pick \*\*Everyone in the clan\*\* in `players`"
+    with pytest.raises(ResolveError, match=none.format("")):
+        await world.form(players="legend")
+    assert (await world.form(players="everyone")).players.default == "#PQ9 Dan"
+    await world.db.execute("DELETE FROM snapshot_cache")
+    for pick in ("legend", "everyone"):
+        with pytest.raises(ResolveError, match=r"haven't read the members of \*\*Test Clan\*\* yet"):
+            await world.form(players=pick)
+    assert (await world.form()).players.default == "Dan"  # still as it was typed
+    assert not (await world.form(season="next")).players.default  # tags can still be pasted
+    await world.end_season(members={"#PQ9": MEMBERS["#PQ9"]})
+    with pytest.raises(ResolveError, match=none.format(" when that season ended")):
+        await world.form(season="last", players="legend")
+
+
+async def test_the_form_never_starts_with_more_players_than_an_event_can_have(world):
+    alphabet = "0289PYLQGRJCUV"
+    tags = [f"#P{a}{b}0" for a in alphabet for b in alphabet[:6]]  # 84
+    await world.read_clan({tag: (f"Member {n}", 500 + n, 5000) for n, tag in enumerate(tags[:50])})
+    for n, tag in enumerate(tags[50:]):
+        await _left(world, tag, f"Gone {n}")
+    lines = (await world.form()).players.default.split("\n")
+    assert len(lines) == 75 and [line.split()[0] for line in lines[:50]] == tags[:50]
+
+
+async def test_the_form_opens_while_the_bot_is_storing_a_ranking(world):
+    """Discord only waits three seconds for a form."""
+    storing, stored = asyncio.Event(), asyncio.Event()
+
+    async def store():
+        async with world.db.batch():
+            storing.set()
+            await stored.wait()
+
+    task = asyncio.create_task(store())
+    await storing.wait()
+    try:
+        assert await asyncio.wait_for(world.form(players="legend"), 5)
+    finally:
+        stored.set()
+        await task
+
+
 async def test_the_form_shows_how_to_write_prizes_and_that_a_preview_comes_next(world):
     form = await world.form()
     places = read_prizes(form.clan_prizes.placeholder, ranks=False)
@@ -517,6 +647,22 @@ async def test_the_preview_says_who_would_win_but_isnt_on_the_list(world):
     await world.db.execute("UPDATE guild_clans SET added_at = '2026-12-15 12:00:00'")
     it, _ = await world.preview(players="Alice\nDan", days="24")
     assert "not on the list: **Bob** (may be 2nd), **Cara**." in said(it)
+
+
+async def test_the_preview_of_a_season_thats_over_goes_by_who_was_there_at_its_end(world):
+    """Someone who left since then still wins, so nothing should sound like taking them out."""
+    await world.end_season()
+    await world.read_clan({tag: m for tag, m in MEMBERS.items() if tag != "#PQ8"})
+    await _moved(world, "#PQ8", "leave", SEASON.end + timedelta(hours=1))
+
+    async def shown(players):
+        form = await world.form(season="last")
+        return said(await world.submit(form, clan_prizes=PRIZES, players=players))
+
+    still = "Not in the clan now: **Cara**. They still count if they were there when the season ended."
+    assert still in await shown("#PQ0\n#PQ2\n#PQ8")
+    missing = "Ranked, and in the clan when the season ended, but not on the list: **Cara** (would be 3rd)."
+    assert missing in await shown("#PQ0\n#PQ2")
 
 
 async def test_the_preview_warns_when_a_worse_place_pays_more(world):
