@@ -366,9 +366,9 @@ async def test_a_day_without_own_attacks_gets_its_auto_defenses(game):
     assert (await game.battles("12-08"))[-2:] == [("auto", -26), ("auto", -26)]
 
 
-@pytest.mark.parametrize(("time", "posted"), [("05:14", False), ("05:15", True)])
+@pytest.mark.parametrize(("time", "posted"), [("05:24", False), ("05:25", True)])
 async def test_the_daily_clan_summary_waits_for_the_auto_defenses(game, monkeypatch, time, posted):
-    """The game's count shows them within 12 minutes after the reset."""
+    """The game takes them off one player after another, for about 20 minutes after the reset."""
     db, sent = game.bot.db, []
 
     async def send(_bot, clan_tag, _key, embed, **_):

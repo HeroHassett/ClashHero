@@ -683,7 +683,7 @@ async def test_the_daily_legend_summary_waits_for_fresh_data(db, monkeypatch):
     from clashhero.utils.seasons import legend_day_bounds
 
     start, _ = legend_day_bounds(datetime(2026, 12, 8, 12, tzinfo=UTC))
-    monkeypatch.setattr(cog, "_now", lambda: start + timedelta(minutes=20))
+    monkeypatch.setattr(cog, "_now", lambda: start + timedelta(minutes=25))
     asked = []
 
     async def clans(db_):

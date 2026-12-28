@@ -158,6 +158,8 @@ def daily_attack_cap(name: str | None, first_day: bool = False) -> int | None:
 
 # After the reset the game takes auto defenses off one player after another; it has taken 20 minutes.
 AUTO_DEFENSES_TAKE = timedelta(minutes=20)
+# By then ClashHero has read everybody's as well.
+AUTO_DEFENSES_SHOWN = AUTO_DEFENSES_TAKE + timedelta(minutes=5)
 
 
 def auto_defense_trophies(defenses: Sequence[int]) -> int | None:
