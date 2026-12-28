@@ -10,8 +10,8 @@ from itertools import groupby
 from typing import Any
 
 from clashhero.db.database import Database
-from clashhero.utils.ranked import LEGEND_RESET_TROPHIES
-from clashhero.utils.seasons import Window, legend_day_id, season_for_date
+from clashhero.utils.ranked import AUTO_DEFENSES_TAKE, LEGEND_RESET_TROPHIES
+from clashhero.utils.seasons import Window, game_season, legend_day_bounds, legend_day_id, season_for_date
 
 # A rank older than this is treated as unknown (the bot was down, or the API stopped answering).
 MAX_RANK_AGE = timedelta(hours=2)
@@ -349,44 +349,74 @@ async def follow_day_end(db: Database, tag: str, legend_day: str, trophies: int)
     """Move the player's entry in ClashHero's ranking of ``legend_day`` to ``trophies``, the day's
     recorded end. The ranking reads trophies before the reset, so it misses what changes them after
     (the day's auto defenses, a battle in the last minutes); the entry takes its place among the
-    others, whose ranks stay as read."""
+    others, whose ranks stay as read. No look after the reset changes it any more."""
     entry = "player_tag = ? AND legend_day = ?"
     async with db.batch():
         row = await db.fetchone(
-            f"SELECT rank, trophies, before_reset FROM legend_day_full_ranks WHERE {entry}", (tag, legend_day)
+            f"SELECT rank, trophies, settled_by FROM legend_day_full_ranks WHERE {entry}", (tag, legend_day)
         )
-        if row is None or (row["trophies"] == trophies and row["before_reset"] is not None):
+        if row is None or (row["trophies"] == trophies and row["settled_by"] == "record"):
             return
         same = row["trophies"] == trophies
         rank = row["rank"] if same else await place(db, legend_day, trophies, tag)
         await db.execute(
-            "UPDATE legend_day_full_ranks SET rank = ?, trophies = ?, "
+            "UPDATE legend_day_full_ranks SET rank = ?, trophies = ?, settled_by = 'record', "
             f"before_reset = COALESCE(before_reset, trophies) WHERE {entry}",
             (rank, trophies, tag, legend_day),
         )
 
 
-async def open_day_ends(db: Database, legend_day: str) -> dict[str, int]:
-    """The players in ClashHero's ranking of ``legend_day`` of whom only the count before the reset is
-    known, best first, with that count. Not the accounts that don't play: theirs doesn't change."""
+async def open_day_ends(db: Database, legend_day: str, *, last: bool = False) -> dict[str, tuple[int, int]]:
+    """The players in ClashHero's ranking of ``legend_day`` to look at after the reset, best first: whoever
+    it only read before the reset, and for the ``last`` look everyone whose end isn't settled. With the
+    trophies it has the day end with, and those from before the reset. Not the accounts that don't play:
+    theirs don't change."""
     rows = await db.fetchall(
-        "SELECT player_tag, trophies FROM legend_day_full_ranks WHERE legend_day = ? AND rank > 0 "
-        "AND before_reset IS NULL ORDER BY rank, player_tag",
+        "SELECT player_tag, trophies, COALESCE(before_reset, trophies) AS earlier FROM legend_day_full_ranks "
+        f"WHERE legend_day = ? AND rank > 0 AND {'settled_by' if last else 'before_reset'} IS NULL "
+        "ORDER BY rank, player_tag",
         (legend_day,),
     )
-    return {r["player_tag"]: r["trophies"] for r in rows}
+    return {r["player_tag"]: (r["trophies"], r["earlier"]) for r in rows}
 
 
-async def store_day_ends(db: Database, legend_day: str, ends: Mapping[str, int]) -> None:
-    """Rank ``legend_day`` anew by what it ended with (``ends``, by player) after the reset. A followed
-    player's recorded end (:func:`follow_day_end`) stays: it's worked out from every battle."""
+async def store_day_ends(
+    db: Database, legend_day: str, ends: Mapping[str, int], *, last: bool = False
+) -> None:
+    """Rank ``legend_day`` anew by what it ended with (``ends``, by player) after the reset; by the ``last``
+    look for good. A followed player's recorded end (:func:`follow_day_end`) stays: it's worked out from
+    every battle."""
     async with db.batch():
         await db.executemany(
-            "UPDATE legend_day_full_ranks SET before_reset = trophies, trophies = ? "
-            "WHERE player_tag = ? AND legend_day = ? AND before_reset IS NULL",
-            [(trophies, tag, legend_day) for tag, trophies in ends.items()],
+            "UPDATE legend_day_full_ranks SET before_reset = COALESCE(before_reset, trophies), trophies = ?, "
+            f"settled_by = ? WHERE player_tag = ? AND legend_day = ? AND "
+            f"{'settled_by' if last else 'before_reset'} IS NULL",
+            [(trophies, "look" if last else None, tag, legend_day) for tag, trophies in ends.items()],
         )
         await _rank_anew(db, legend_day)
+
+
+# How long after the reset the looks at a day's end are through: the last one, or one of the times after it
+# (services.collector.LEGEND_END_TIMES).
+COUNTED_BY = [timedelta(minutes=minutes) for minutes in (45, 60, 75)]
+
+
+async def counting_until(db: Database, now: datetime) -> datetime | None:
+    """When the ranks and trophies that the legend day before today ended with should be final, or None when
+    they are. A season's last day isn't looked at: the game has its own ranking (:func:`final_ranking_id`)."""
+    reset = legend_day_bounds(now)[0]
+    by = next((reset + wait for wait in COUNTED_BY if now < reset + wait), None)
+    if by is None or game_season(now).start == reset:
+        return None
+    row = await db.fetchone(
+        "SELECT COUNT(*) AS players, SUM(settled_by IS NULL) AS open FROM legend_day_full_ranks "
+        "WHERE legend_day = ? AND rank > 0",
+        (legend_day_id(reset - timedelta(seconds=1)),),
+    )
+    if row is None or not row["players"]:  # no ranking of that night: nobody looks, only the game counts
+        return by if by == reset + COUNTED_BY[0] else None
+    settled = now - reset >= AUTO_DEFENSES_TAKE and row["open"] <= row["players"] // 100
+    return None if settled else by
 
 
 async def around_reset(db: Database, tag: str, legend_day: str) -> tuple[int | None, int | None]:

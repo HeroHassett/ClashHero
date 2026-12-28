@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from datetime import timedelta
 from typing import Any
 
 # Built-in copy of GET /leaguetiers (index == tier number). The bot replaces it with the live list at
@@ -153,6 +154,10 @@ def daily_attack_cap(name: str | None, first_day: bool = False) -> int | None:
     """Attacks (and defenses) allowed per legend day, or None when the tier has no daily cap."""
     cap = DAILY_ATTACK_CAP.get(_key(name)) if name else None
     return FIRST_DAY_CAP if cap is not None and first_day else cap
+
+
+# After the reset the game takes auto defenses off one player after another; it has taken 20 minutes.
+AUTO_DEFENSES_TAKE = timedelta(minutes=20)
 
 
 def auto_defense_trophies(defenses: Sequence[int]) -> int | None:

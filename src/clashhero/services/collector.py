@@ -75,7 +75,12 @@ from clashhero.services.snapshots import (
     diff_units,
     has_activity,
 )
-from clashhero.utils.ranked import LEGEND_RESET_TROPHIES, is_legend_one, is_tracked_ranked
+from clashhero.utils.ranked import (
+    AUTO_DEFENSES_TAKE,
+    LEGEND_RESET_TROPHIES,
+    is_legend_one,
+    is_tracked_ranked,
+)
 from clashhero.utils.seasons import (
     WEEK,
     Window,
@@ -117,10 +122,12 @@ LEGEND_RANK_TIMES = [dtime(4, minute, tzinfo=UTC) for minute in range(44, 51)]
 LEGEND_RANK_TAKES = timedelta(minutes=9)  # for ~12k players: it isn't begun with less time left
 LEGEND_RANK_CONCURRENCY = 10  # its own limit, so regular polling keeps going meanwhile
 LEGEND_RANK_STOP_BEFORE_RESET = timedelta(seconds=30)  # never read post-reset trophies
-# And once more after the reset, for what the last battles and the auto defenses still changed. The times
-# after the first are for whoever gave no answer.
-LEGEND_END_TIMES = [dtime(5, minute, tzinfo=UTC) for minute in (6, 21, 36, 51)]
+# And twice after the reset, for what the last battles and the auto defenses still changed. The game takes
+# those off one player after another: it has taken 20 minutes. So there's an early look, for ranks that are
+# about right soon, and a last one well after that; its later times are for whoever it couldn't settle.
+LEGEND_END_TIMES = [dtime(hour, minute, tzinfo=UTC) for hour, minute in ((5, 6), (5, 30), (5, 45), (6, 0))]
 LEGEND_END_TAKES = timedelta(minutes=14)
+LEGEND_END_CHECK = timedelta(minutes=3)  # the last of these: the last look's second one at changed ends
 # Share of each player cycle spent on due and quiet reads; followed and Legend I players are always
 # read in full first.
 QUIET_BUDGET_SHARE = 0.75
@@ -2193,54 +2200,100 @@ class Collector:
         return ranks.rank_by_trophies(found, await ranks.games_top_200(self.db, legend_day_id(now)))
 
     async def _read_day_ends(self) -> None:
-        """Read whoever is in the ranking of the legend day that just ended once more, for the trophies
-        it really ended with, and rank everyone by those."""
+        """Read whoever is in the ranking of the legend day that just ended again, for the trophies it
+        really ended with, and rank everyone by those. The first look after the reset is early, the next
+        one the last (LEGEND_END_TIMES)."""
         now = _utcnow()
         reset = legend_day_bounds(now)[0]
         if game_season(now).start == reset:  # everyone is back at 5000: the game has its own ranking
             return
         day = legend_day_id(reset - timedelta(seconds=1))
-        before = await ranks.open_day_ends(self.db, day)
-        if not before or self.in_maintenance:
+        last = now - reset >= AUTO_DEFENSES_TAKE
+        looks = await ranks.open_day_ends(self.db, day, last=last)
+        if not looks or self.in_maintenance:
             return
+        known = {tag: trophies for tag, (trophies, _) in looks.items()}
 
         async def end(tag: str) -> int:
-            return await self._day_end(tag, before[tag], reset)
+            return await self._day_end(tag, *looks[tag], reset)
 
+        async def keep(ends: Mapping[str, int]) -> None:
+            await ranks.store_day_ends(self.db, day, ends, last=last)
+            await self._end_unread_days(day, ends, reset)
+
+        until = now + LEGEND_END_TAKES
         with self._reading_ranking():
-            ends = await self._ask_each(before, end, now + LEGEND_END_TAKES)
+            ends = await self._ask_each(looks, end, until - LEGEND_END_CHECK if last else until)
         if not ends:
             return
-        await ranks.store_day_ends(self.db, day, ends)
-        await self._end_unread_days(day, ends, reset)
+        changed = {tag: trophies for tag, trophies in ends.items() if trophies != known[tag]}
+        if last and changed:
+            ends = {tag: trophies for tag, trophies in ends.items() if tag not in changed}
+            await keep(ends)  # certain, so they don't wait for the others
+            agreed = await self._agreed_ends(changed, known, end, until)
+            await keep(agreed)
+            ends |= agreed
+        else:
+            await keep(ends)
         log.info(
-            "Read %d Legend I players again after legend day %s: it ended with other trophies for %d",
+            "Read %d of %d Legend I players %s after legend day %s: it ended with other trophies for %d",
             len(ends),
+            len(looks),
+            "for the last time" if last else "again",
             day,
-            sum(trophies != before[tag] for tag, trophies in ends.items()),
+            sum(trophies != known[tag] for tag, trophies in ends.items()),
         )
         self._cycle_done("legend_day_ends", datetime.now(UTC))
 
-    async def _day_end(self, tag: str, before: int, reset: datetime) -> int:
+    async def _agreed_ends(
+        self,
+        changed: Mapping[str, int],
+        known: Mapping[str, int],
+        ask: Callable[[str], Awaitable[int]],
+        until: datetime,
+    ) -> dict[str, int]:
+        """Those of the last look's ends with other trophies than ``known`` before it (``changed``) that a
+        second look agrees with, or that it has back at those. A new battle can be in the count some minutes
+        before it's in the battle log, or the other way round, and then passes for an auto defense: the
+        second look waits for that to pass. Nobody's when the API is down."""
+        await self._wait_until(until - LEGEND_END_CHECK)
+        with self._reading_ranking():
+            again = await self._ask_each(changed, ask, until) or {}
+        return {tag: end for tag, end in again.items() if end in (changed[tag], known[tag])}
+
+    async def _wait_until(self, when: datetime) -> None:
+        await asyncio.sleep((when - _utcnow()).total_seconds())
+
+    async def _day_end(self, tag: str, known: int, before: int, reset: datetime) -> int:
         """What the legend day that ended at ``reset`` ended with for a player who had ``before`` trophies
-        shortly before that: their count now, without the battles of the new day."""
-        count = await self._legend_count(tag)
-        if count is None or count == before:  # None: demoted since, or gone
-            return before
+        shortly before that: their count now, without the battles of the new day. ``known``: what an earlier
+        look has it end with, which can be wrong itself, so an unchanged count doesn't confirm it. Never
+        from coc.py's cache: the same answer given twice would pass for two looks that agree."""
+        count = await self._legend_count(tag, fresh=True)
+        if count is None:  # demoted since, or gone
+            return known
+        # Monday's reset lifts whoever is below 5000 to it, which hides what they really ended with.
+        monday = ranked_week(reset).start == reset
+        if count == before == known or (monday and count == LEGEND_RESET_TROPHIES > known):
+            return known
         if _utcnow() - reset >= NEXT_BATTLE:
-            battles, _ = await fetch_battles(self.coc, tag)
+            battles, _ = await fetch_battles(self.coc, tag, fresh=True)
             today = legend_day_id(reset)
             new = (b for b in battles if b.battle_type == "legend" and b.legend_day == today)
             count -= sum(rule_trophies(b) or 0 for b in new)
-        if ranked_week(reset).start == reset and count <= LEGEND_RESET_TROPHIES:
-            return min(before, LEGEND_RESET_TROPHIES)  # Monday lifted them: they may have been below
+        # Another number below 5000 is that end while the game hasn't lifted them yet. For whoever was below
+        # it before, that's over: a battle is missing in the log.
+        lifted = count == LEGEND_RESET_TROPHIES or max(count, known) < LEGEND_RESET_TROPHIES
+        if monday and lifted:
+            return min(known, LEGEND_RESET_TROPHIES)
         return count
 
-    async def _legend_count(self, tag: str) -> int | None:
-        """The trophies a player has now, or None if they aren't in Legend League I."""
+    async def _legend_count(self, tag: str, *, fresh: bool = False) -> int | None:
+        """The trophies a player has now, or None if they aren't in Legend League I. ``fresh``: not from
+        coc.py's cache."""
         route = coc.http.Route("GET", self.coc.http.base_url, f"/players/{quote(tag)}")
         try:
-            data = await self.coc.http.request(route) or {}
+            data = await self.coc.http.request(route, **({"lookup_cache": False} if fresh else {})) or {}
         except coc.NotFound:
             return None
         legend = is_legend_one((data.get("leagueTier") or {}).get("name"))

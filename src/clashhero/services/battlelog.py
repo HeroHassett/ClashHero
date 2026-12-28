@@ -137,13 +137,13 @@ def known_opponent(
     return tag or None, name, town_hall if tag or name else None
 
 
-async def fetch_battles(client: coc.Client, tag: str) -> tuple[list[Battle], int]:
+async def fetch_battles(client: coc.Client, tag: str, *, fresh: bool = False) -> tuple[list[Battle], int]:
     """A player's battle log and how many items the API returned (see :func:`log_reaches`).
-    Raises coc.py's errors (maintenance, not found, ...); the collector guards its own calls."""
+    ``fresh``: not from coc.py's cache. Raises coc.py's errors (maintenance, not found, ...); the
+    collector guards its own calls."""
     http = client.http
-    data = await http.request(
-        coc.http.Route("GET", http.base_url, f"/players/{quote(tag, safe='')}/battlelog")
-    )
+    route = coc.http.Route("GET", http.base_url, f"/players/{quote(tag, safe='')}/battlelog")
+    data = await http.request(route, **({"lookup_cache": False} if fresh else {}))
     items = (data.get("items") or []) if isinstance(data, dict) else []
     return parse_battles(items), len(items)
 
