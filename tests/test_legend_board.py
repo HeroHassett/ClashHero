@@ -18,6 +18,7 @@ from test_which_clan import (  # noqa: F401
 
 from clashhero.cogs.legends import board_option
 from clashhero.repos import legends as repo
+from clashhero.repos import ranks
 from clashhero.services import cards
 from clashhero.services import icons as unit_icons
 from clashhero.utils.fmt import clan_link, player_link
@@ -206,10 +207,15 @@ async def test_a_player_picked_in_the_menu_comes_as_the_picture_of_their_day(ser
     """As /legends day answers, but only to who picked. This was the last page of a day made of text."""
     drawn, db, today = [], server.bot.db, legend_day_id()
 
-    async def no_icon():
+    async def nothing(*_):
         return None
 
-    monkeypatch.setattr(unit_icons, "fetch_trophy_icon", no_icon)
+    async def official(*_):
+        return "v2"
+
+    monkeypatch.setattr(unit_icons, "fetch_trophy_icon", nothing)
+    monkeypatch.setattr(ranks, "counting_until", nothing)  # or a line above it says so, at some times
+    monkeypatch.setattr(ranks, "final_ranking_id", official)
     monkeypatch.setattr(cards, "render_legend_day", lambda **kw: drawn.append(kw) or b"png")
     await db.execute(
         "INSERT INTO players (player_tag, name, town_hall, trophies, league, updated_at) "

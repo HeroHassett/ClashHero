@@ -192,8 +192,10 @@ TODAY, YESTERDAY = "2026-11-30", "2026-11-29"
 
 
 @pytest.fixture
-def clock(monkeypatch):
+async def clock(monkeypatch, db):
+    """Monday evening. The season that ended in the morning has its final ranking."""
     monkeypatch.setattr(cog, "_now", lambda: NOW)
+    await db.execute("INSERT INTO season_finishes VALUES ('v2-2026-11-23T05:00:00Z', '#2PP', 1, 6000)")
 
 
 @pytest.fixture

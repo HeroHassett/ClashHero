@@ -768,6 +768,23 @@ def not_final() -> str:
     )
 
 
+def still_counting(until: datetime) -> str:
+    """The line above a page with yesterday's trophies and rank while these can still change, ``until``
+    about then."""
+    return (
+        f"{ICONS['warning']} **Not final yet.** Auto Defenses can still change yesterday's trophies and rank "
+        f"until about {ts(until, 't')} ({ts(until)})."
+    )
+
+
+def last_season_open() -> str:
+    """The line above a day's page with what a season ended with, until the game's final ranking is stored."""
+    return (
+        f"{ICONS['time']} **Last season isn't final yet.** The game hasn't published its ranking, so its "
+        "trophies and rank here are the bot's own count."
+    )
+
+
 def not_here(standings: Sequence[Standing], clans: int) -> str:
     """The small line under a season's standings that says what a star behind a name means, if there's one."""
     if not any(s.gone for s in standings):
