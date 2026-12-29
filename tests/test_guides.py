@@ -2,6 +2,7 @@
 its commands and options, buttons, groups, numbers and examples."""
 
 import asyncio
+import functools
 import re
 from pathlib import Path
 
@@ -38,13 +39,19 @@ async def read_topics():
     return found
 
 
-@pytest.fixture(scope="module")
-def topics():
-    """{topic of /help: {command: its options}}"""
+@functools.cache
+def topics_once():
     return asyncio.run(read_topics())
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
+def topics():
+    """{topic of /help: {command: its options}}. Read within a test, not in a fixture of the module's:
+    only then are the cogs' modules put back afterwards (see conftest.py)."""
+    return topics_once()
+
+
+@pytest.fixture
 def commands(topics):
     """{command: its options}"""
     return {name: options for cmds in topics.values() for name, options in cmds.items()}
