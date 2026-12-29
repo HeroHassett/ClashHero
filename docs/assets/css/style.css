@@ -67,7 +67,7 @@ a:hover { text-decoration: underline; }
   /* The narrowest phones: name and button still fit side by side. */
   .brand { font-size: 16px; }
   .nav .btn { padding: 9px 12px; font-size: 13px; }
-  .nav-links a { font-size: 14px; }
+  .nav-links a { font-size: 13px; }
 }
 
 /* ---------------------------------------------------------------- buttons */
@@ -123,8 +123,8 @@ section.alt { background: var(--bg-2); border-top: 1px solid var(--border); bord
 .section-head h2 { font: 700 clamp(26px, 3.6vw, 38px)/1.2 var(--heading); margin: 8px 0 12px; }
 .section-head p { color: var(--muted); margin: 0; }
 
-.grid, .steps, .trust { display: grid; gap: 18px; }
-@media (min-width: 600px) { .grid, .steps, .trust { grid-template-columns: 1fr 1fr; } }
+.grid, .steps, .trust, .guides { display: grid; gap: 18px; }
+@media (min-width: 600px) { .grid, .steps, .trust, .guides { grid-template-columns: 1fr 1fr; } }
 @media (min-width: 600px) and (max-width: 899px) {
   .card:last-child:nth-child(odd) { grid-column: 1 / -1; } /* no gap beside the last one */
 }
@@ -136,6 +136,7 @@ section.alt { background: var(--bg-2); border-top: 1px solid var(--border); bord
   transition: border-color .2s ease, transform .2s ease;
 }
 .card:hover { border-color: rgba(229, 172, 82, .55); transform: translateY(-2px); }
+a.card:hover { text-decoration: none; }
 .card h3 { font: 700 19px/1.3 var(--heading); margin: 14px 0 8px; letter-spacing: .01em; }
 .card p { color: var(--muted); margin: 0; font-size: 15px; }
 .card code, .shot code, .steps code, .trust code { font-size: 13px; white-space: nowrap; }
@@ -202,7 +203,31 @@ code {
 .prose h3 { font: 700 19px var(--heading); margin: 28px 0 8px; }
 .prose p, .prose li { color: #d9d2c6; }
 .prose pre code { display: block; padding: 14px 16px; overflow-x: auto; } /* long lines scroll in their box, not the page */
-.prose ul { padding-left: 22px; }
+.prose .language-text code { white-space: pre-wrap; } /* commands to type: all of it in sight */
+.prose ul, .prose ol { padding-left: 22px; }
+.prose blockquote {
+  margin: 24px 0; padding: 2px 18px; background: var(--surface);
+  border-left: 3px solid var(--gold); border-radius: 0 var(--radius) var(--radius) 0;
+}
+/* What one of the bot's posts looks like, as text. */
+.post { margin: 24px 0; }
+.post-card {
+  max-width: 460px; padding: 12px 18px 16px; background: var(--surface);
+  border: 1px solid var(--border); border-left: 4px solid var(--gold); border-radius: 8px; font-size: 15px;
+}
+.post-card p { margin: 8px 0; }
+.post-card .post-title { font-weight: 700; font-size: 17px; color: var(--text); }
+.post-card ul { margin: 8px 0; }
+.post-card pre {
+  margin: 8px 0; padding: 8px 12px; overflow-x: auto; background: var(--bg-2); border-radius: 6px;
+  font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #d9d2c6;
+}
+.post-card pre b { color: var(--text); }
+.post-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.post-buttons span { padding: 6px 14px; border-radius: 6px; background: #3c3c49; color: #fff; font-size: 14px; font-weight: 500; }
+.post-buttons .green { background: #1f7a45; }
+.post-buttons .red { background: #b3262b; }
+.post figcaption { margin-top: 8px; color: var(--muted); font-size: 14px; }
 .prose li { margin: 4px 0; }
 .prose hr { border: 0; border-top: 1px solid var(--border); margin: 40px 0 20px; }
 .prose table { width: 100%; border-collapse: collapse; margin: 16px 0 8px; font-size: 15px; }
@@ -210,6 +235,7 @@ code {
 .prose th { color: var(--gold); font-weight: 600; background: var(--surface); white-space: nowrap; }
 .prose tr:hover td { background: rgba(255, 255, 255, .02); }
 @media (min-width: 900px) { .prose td:first-child { width: 46%; } }
+@media (min-width: 641px) { .prose:has(.post) td:first-child { width: 30%; } } /* guides: short names there */
 
 .search { margin: 32px 0 24px; }
 .search input {

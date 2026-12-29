@@ -14,12 +14,13 @@ from clashhero.commands_doc import (
     COMMON,
     GET_STARTED,
     GET_STARTED_TITLE,
+    GUIDES,
     SECTION_ABOUT,
     for_managers,
     sections,
     server_only,
 )
-from clashhero.constants import COMMANDS_URL, SUPERCELL_DISCLAIMER
+from clashhero.constants import COMMANDS_URL, SUPERCELL_DISCLAIMER, WEBSITE_URL
 from clashhero.repos import overview
 from clashhero.utils.checks import has_permission
 from clashhero.utils.fmt import chunk_lines, guild_color, make_embed, plain_text
@@ -216,8 +217,8 @@ MENUS = 4  # a message has five rows, and the buttons need one
 
 class HelpView(ExpiringView):
     """The /help topic menu (a second one past 25 topics), the topic shown ticked with a button back to
-    the first page, and a link to every command on the website. The menu and the button are greyed out
-    once it times out; the link keeps working."""
+    the first page, and links to the website: the topic's guide (all of them on the first page) and every
+    command. The menu and the button are greyed out once it times out; the links keep working."""
 
     def __init__(self, bot: commands.Bot, topics: dict[str, list[app_commands.Command]]) -> None:
         super().__init__(timeout=300)
@@ -250,6 +251,9 @@ class HelpView(ExpiringView):
             self.add_item(select)
         if chosen is not None:
             self.add_item(self.back)
+        for name, page in dict.fromkeys(g for topic, g in GUIDES.items() if chosen in (None, topic)):
+            link = discord.ButtonStyle.link
+            self.add_item(discord.ui.Button(label=name, emoji="📖", style=link, url=f"{WEBSITE_URL}{page}"))
         self.add_item(self.website)
 
     def expiring_items(self) -> list[discord.ui.Item]:

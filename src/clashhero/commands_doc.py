@@ -115,6 +115,14 @@ GET_STARTED = (
     ("reminders create", "ping members with attacks left"),
     ("link create", "members link their accounts"),
 )
+# Topics that a guide on the website goes through step by step: (its name, its page in docs/).
+CWL_GUIDE, PUSH_GUIDE = ("CWL guide", "cwl-guide"), ("Push event guide", "push-event-guide")
+GUIDES = {
+    "Clan War League": CWL_GUIDE,
+    "Rosters": CWL_GUIDE,
+    "Bases": CWL_GUIDE,
+    "Push events": PUSH_GUIDE,
+}
 GET_STARTED_TITLE = f"Set up your server in {len(GET_STARTED)} steps"
 COMMON = (  # what people mostly come for, on the first page of /help
     ("todo", "what you still have to do"),
@@ -205,6 +213,9 @@ def render(bot) -> str:
     for title, cmds in topics.items():
         about = SECTION_ABOUT.get(title, ("", ""))[1]
         out.append(f"## {title}\n\n" + (f"{about}\n\n" if about else ""))
+        if title in GUIDES:
+            name, page = GUIDES[title]
+            out.append(f"New to this? The [{name}]({page}.md) goes through it step by step.\n\n")
         out.append("| Command | What it does |\n| --- | --- |\n")
         for cmd in cmds:
             lock = "🔒 " if for_managers(cmd) else ""

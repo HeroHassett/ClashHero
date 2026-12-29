@@ -168,6 +168,8 @@ Legend days and seasons, armies, alerts, leaderboards
 
 Prizes for the clan's best finishes of a legend season
 
+New to this? The [Push event guide](push-event-guide.md) goes through it step by step.
+
 | Command | What it does |
 | --- | --- |
 | `/pushevent create <leaders_channel> [channel] [clan] [season] [players] [cwl_check]` | 🔒 Set up prizes for a season's best finishes in the clan |
@@ -198,6 +200,8 @@ The current war, target calls, three-star rates, past wars
 ## Clan War League
 
 Standings, rounds, stars and missed attacks
+
+New to this? The [CWL guide](cwl-guide.md) goes through it step by step.
 
 | Command | What it does |
 | --- | --- |
@@ -275,6 +279,8 @@ What's in an army link, and who has a Super Troop active
 
 Signups for CWL and wars, suggested lineups, pings
 
+New to this? The [CWL guide](cwl-guide.md) goes through it step by step.
+
 | Command | What it does |
 | --- | --- |
 | `/roster create <clan> <name> [category] [max_members] [min_th] [max_th] [min_heroes] [max_accounts_per_user] [allow_unlinked] [allow_multi_signup] [allow_group_selection] [roster_role] [sort_by] [start_time] [end_time] [color] [import_members] [scoring]` | 🔒 Create a roster: a signup list for CWL, a war or an event |
@@ -309,6 +315,8 @@ Signups for CWL and wars, suggested lineups, pings
 ## Bases
 
 Your base library, and a new base for each player in CWL
+
+New to this? The [CWL guide](cwl-guide.md) goes through it step by step.
 
 | Command | What it does |
 | --- | --- |
