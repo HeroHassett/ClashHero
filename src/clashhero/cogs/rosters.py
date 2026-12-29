@@ -19,6 +19,7 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
+from clashhero.cogs import _roster_pass_on as pass_on
 from clashhero.cogs import _roster_views as views
 from clashhero.cogs._base import (
     BaseCog,
@@ -1283,6 +1284,23 @@ class Rosters(BaseCog):
             group_name = first[0]["name"] if first else None
         await interaction.followup.send(embed=views.move_embed(res, dst["name"], group_name), ephemeral=True)
 
+    @manage.command(
+        name="passon", description="Move players who weren't picked on to the next clan's CWL roster"
+    )
+    @app_commands.autocomplete(roster=roster_autocomplete, to_roster=roster_autocomplete)
+    @app_commands.describe(
+        roster="The CWL roster whose lineup is made",
+        to_roster="Where they go (default: the next clan by CWL league that still needs a lineup)",
+    )
+    @manager("roster")
+    async def passon(
+        self, interaction: discord.Interaction, roster: str, to_roster: str | None = None
+    ) -> None:
+        src = await get_roster_or_fail(interaction, roster)
+        dst = await get_roster_or_fail(interaction, to_roster) if to_roster else None
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await pass_on.open_page(interaction, src, dst)
+
     # ------------------------------------------------------------------ groups
 
     @groups.command(name="create", description="Add a group to a roster")
@@ -1630,6 +1648,7 @@ class _SuggestLineup(views.SuggestView):
         super().__init__(suggestion, color=asked.color)
         self.roster_id, self.asked = roster_id, asked
         self.embeds, self.public = show(True), show(False)
+        self.applied = False
         # With nobody to choose from, there are still the weights.
         self.start = (self.ask, self.share, self.weigh) if suggestion.ranked else (self.weigh,)
         self._show(*self.start)
@@ -1647,6 +1666,7 @@ class _SuggestLineup(views.SuggestView):
         """The message while it asks whether to apply the lineup."""
         self._show(self.confirm, self.back)
         text = await views.apply_question(db, roster, self.suggestion.confirmed, self.suggestion.substitutes)
+        text += await pass_on.announcement(db, roster)
         return self._below(discord.Embed(description=text, color=self.color))
 
     async def _roster(self, interaction: discord.Interaction) -> Any:
@@ -1668,6 +1688,7 @@ class _SuggestLineup(views.SuggestView):
             [s.candidate.tag for s in self.suggestion.substitutes],
             actor=interaction.user,
         )
+        self.applied = done.changed or not done.errors
         return views.apply_embed(roster["name"], done)
 
     @discord.ui.button(label="Apply lineup", style=discord.ButtonStyle.success, row=3)  # under the menus
@@ -1686,7 +1707,10 @@ class _SuggestLineup(views.SuggestView):
         working = discord.Embed(description=f"Applying to **{md_name(roster['name'])}**…", color=self.color)
         await interaction.response.edit_message(embeds=self._below(working), view=None)
         result = await _outcome(self._apply(interaction, roster), "Apply lineup")
-        await interaction.edit_original_response(embeds=self._below(result))
+        rest = await pass_on.after_apply(interaction, roster, result, self._below) if self.applied else None
+        await interaction.edit_original_response(embeds=self._below(result), view=rest)
+        if rest is not None:
+            rest.origin = interaction
 
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=3)
     async def back(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:

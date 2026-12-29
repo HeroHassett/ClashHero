@@ -15,6 +15,7 @@ from typing import Any
 
 import discord
 
+from clashhero.cogs import _roster_pass_on as pass_on
 from clashhero.cogs import _roster_views as views
 from clashhero.cogs._base import send_error
 from clashhero.cogs._log_embeds import arrow
@@ -23,6 +24,7 @@ from clashhero.cogs._roster_views import EphemeralView, md_name, names_text, saf
 from clashhero.repos import rosters as repo
 from clashhero.repos import war as war_repo
 from clashhero.repos.push_text import players_text, read_players
+from clashhero.repos.roster_pass_on import lineup_made
 from clashhero.utils.checks import require
 from clashhero.utils.fmt import clip, guild_color
 from clashhero.utils.resolve import ResolveError
@@ -238,6 +240,11 @@ class ChangesPage(EphemeralView):
             raise
         self.stop()
         await interaction.edit_original_response(embed=done)
+        if await lineup_made(interaction.client.db, roster["id"]):
+            rest = await pass_on.offered(interaction, roster, pass_on.alone)
+            if rest is not None:
+                await interaction.edit_original_response(embed=done, view=rest)
+                rest.origin = interaction
 
     @discord.ui.button(label="Edit again", style=discord.ButtonStyle.secondary)
     async def again(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:

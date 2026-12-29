@@ -494,6 +494,7 @@ class Database:
             "flags_manager_role",
             "embed_color",
             "timezone_offset_min",
+            "roster_pass_on",
         }
     )
 
