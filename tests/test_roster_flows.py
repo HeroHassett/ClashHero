@@ -778,7 +778,7 @@ async def test_create_and_edit_validation(db, monkeypatch):
         await cog.create.callback(cog, FakeInteraction(cog.bot), "#C", "X", end_time=PAST)
     it = FakeInteraction(cog.bot)
     await cog.create.callback(cog, it, "#C", "X", start_time=FUTURE, end_time=FUTURE, color="#ff8800")
-    assert "Groups: **Confirmed** 🔒 · **Substitutes** 🔒 · **Available all 7 days**" in (
+    assert "Groups: **Confirmed** 🔒 · **Rotators** 🔒 · **Substitutes** 🔒 · **Available all 7 days**" in (
         it.response.last("send")["embed"].description
     )
     rid = (await repo.get_roster_by_name(db, 1, "X"))["id"]
@@ -2486,15 +2486,15 @@ async def test_all_weights_can_be_typed_on_the_suggestion(db, monkeypatch, still
     )
     await make(db, max_members=10, category="cwl")
     rid, cog, first = await suggested(db, monkeypatch, size=1, substitutes=0)
-    assert [s.candidate.name for s in first["view"].suggestion.confirmed] == ["Ace"]
+    assert [s.candidate.name for s in first["view"].suggestion.picked.confirmed] == ["Ace"]
     before, it = await weigh(first["view"], cog.bot, "Legend: 200\nStrength: 50")
     assert before.split("\n")[:3] == ["CWL: 35", "War: 25", "Strength: 20"]  # the form starts as it is now
     page = it.original_edits[-1]
-    assert [s.candidate.name for s in page["view"].suggestion.confirmed] == ["Bo"]
+    assert [s.candidate.name for s in page["view"].suggestion.picked.confirmed] == ["Bo"]
     assert "Strength 20% · Ranked 80%" in page["embeds"][-1].description and buttons(page["view"]) == PAGE
     assert "Strength 20% · Ranked 80%" in all_text({"embeds": page["embeds"][:-1]})  # how the score works
     _, _, again = await suggested(db, monkeypatch, size=1, substitutes=0)  # the roster keeps them
-    assert [s.candidate.name for s in again["view"].suggestion.confirmed] == ["Bo"]
+    assert [s.candidate.name for s in again["view"].suggestion.picked.confirmed] == ["Bo"]
     assert (await weigh(page["view"], cog.bot, "CWL: 100"))[0].split("\n")[4] == "Ranked: 80"
 
 
@@ -2573,7 +2573,7 @@ async def test_each_press_of_apply_needs_a_roster_manager(db, monkeypatch):
 
 
 async def test_the_question_names_who_only_offered_to_sub(db, monkeypatch, still_manager):
-    """Trophies rank them: Ace and Bo said they can only step in."""
+    """Ace and Bo are the best, but backups. Only one of them is needed to fill the team."""
     for i, name in enumerate(("Ace", "Bo", "Cy", "Dee", "Eve", "Finn")):
         await add_player(db, f"#{name.upper()}", link=7, name=name, heroes=400 - 20 * i, th=17 - i // 2)
     rid = await make(db, max_members=6, category="cwl")
@@ -2581,6 +2581,8 @@ async def test_the_question_names_who_only_offered_to_sub(db, monkeypatch, still
     groups = {
         "#ACE": "Available to sub",
         "#BO": "Available to sub",
+        "#CY": "Not participating",
+        "#DEE": "Not participating",
         "#EVE": "Available all 7 days",
         "#FINN": "Confirmed",
     }
@@ -2594,33 +2596,32 @@ async def test_the_question_names_who_only_offered_to_sub(db, monkeypatch, still
         "Apply this lineup to **CWL**?",
         "**3** → Confirmed · **1** → Substitutes",
         "",
-        '🔁 **2** for Confirmed said "Available to sub": **Ace**, **Bo**',
-        f"{arrow('down')} **1** moves from Confirmed to Substitutes: **Finn**",
+        "🔁 **1** for Confirmed signed up as backup: **Ace**",
         "-# Nobody is removed, and locked players stay where they are.",
     ]
 
 
 async def test_everybody_who_leaves_confirmed_is_named(db, monkeypatch, still_manager, moves):
-    """Better players have signed up since Cy and Dee were confirmed: Cy is a substitute now and Dee isn't
-    picked at all, but both lose their place."""
+    """Better players have signed up for the war since Cy and Dee were confirmed: Cy is a substitute now and
+    Dee isn't picked at all, but both lose their place."""
     await best_first(db, "Ace", "Bo", "Cy", "Dee")
-    rid = await make(db, max_members=6, category="cwl")
+    rid = await make(db, max_members=6, category="war")
     await place(db, rid, Cy="Confirmed", Dee="Confirmed")
     _, cog, first = await suggested(db, monkeypatch, size=2, substitutes=1)
     question, result = await apply_lineup(first["view"], cog.bot)
     assert await lineup(db, rid) == {
         "#ACE": "Confirmed",
         "#BO": "Confirmed",
-        "#CY": "Substitutes",
-        "#DEE": "Substitutes",
+        "#CY": "Substitute",
+        "#DEE": "Substitute",
     }
     down = arrow("down")
-    assert f"{down} **2** move from Confirmed to Substitutes: **Cy**, **Dee**" in question
-    assert f"{down} From Confirmed to Substitutes: **Cy**, **Dee**" in result
-    up = [(name, "Available all 7 days", "Confirmed") for name in ("Ace", "Bo")]
+    assert f"{down} **2** move from Confirmed to Substitute: **Cy**, **Dee**" in question
+    assert f"{down} From Confirmed to Substitute: **Cy**, **Dee**" in result
+    up = [(name, "", "Confirmed") for name in ("Ace", "Bo")]
     assert moves == [  # nobody twice
-        [*up, ("Cy", "Confirmed", "Substitutes")],
-        [("Dee", "Confirmed", "Substitutes")],
+        [*up, ("Cy", "Confirmed", "Substitute")],
+        [("Dee", "Confirmed", "Substitute")],
     ]
 
 
@@ -2671,39 +2672,42 @@ async def test_a_lineup_goes_by_the_names_of_the_rosters_groups(db, monkeypatch,
     ids = await group_ids(db, rid)
     await repo.rename_group(db, ids["Confirmed"], "Line_up")
     await repo.rename_group(db, ids["Substitutes"], "Bench")
-    _, cog, first = await suggested(db, monkeypatch, size=2, substitutes=1)
+    await repo.delete_group(db, ids["Rotators"])
+    await repo.create_group(db, rid, "Rotation", managers_only=True)
+    _, cog, first = await suggested(db, monkeypatch, size=1, substitutes=1)
     question, result = await apply_lineup(first["view"], cog.bot)
-    placed = {"#ACE": "Line_up", "#BO": "Line_up", "#CY": "Bench", "#DEE": "Available all 7 days"}
+    placed = {"#ACE": "Bench", "#BO": "Line_up", "#CY": "Rotation", "#DEE": "Available all 7 days"}
     assert await lineup(db, rid) == placed
     assert question[1:] == [
-        "**2** → Line\\_up · **1** → Bench",
+        "**1** → Line\\_up · **1** → Rotation · **1** → Bench",
         "",
-        '🔁 **1** for Line\\_up said "Available to sub": **Ace**',
-        f"{arrow('down')} **1** moves from Line\\_up to Bench: **Cy**",
+        f"{arrow('down')} **1** moves from Line\\_up to Rotation: **Cy**",
         "-# Nobody is removed, and locked players stay where they are.",
     ]
-    assert result[0] == "✅ Applied to **CWL**: **2** Line\\_up, **1** Bench."
-    assert result[-1] == f"{arrow('down')} From Line\\_up to Bench: **Cy**"
+    assert result[0] == "✅ Applied to **CWL**: **1** Line\\_up, **1** Rotation, **1** Bench."
+    assert result[-1] == f"{arrow('down')} From Line\\_up to Rotation: **Cy**"
 
 
 async def test_a_lineup_that_goes_to_one_group_has_one_number(db, monkeypatch, still_manager, moves):
-    """Without a group called Confirmed everybody goes to Substitutes: nobody moves up or down there."""
+    """Without a group called Confirmed the team goes to Substitutes too: nobody moves up or down there."""
     await best_first(db, "Ace", "Bo", "Cy", "Dee")
     rid = await make(db, max_members=6, category="cwl")
     await repo.delete_group(db, (await group_ids(db, rid))["Confirmed"])
-    await place(db, rid, Ace="Available to sub", Dee="Substitutes")
-    _, cog, first = await suggested(db, monkeypatch, size=2, substitutes=1)
+    await place(db, rid, Ace="Available to sub", Dee="Available all 7 days")
+    await place(db, rid, Dee="Substitutes")
+    options = {"size": 3, "rotators": 0, "substitutes": 1}
+    _, cog, first = await suggested(db, monkeypatch, **options)
     question, result = await apply_lineup(first["view"], cog.bot)
     assert set((await lineup(db, rid)).values()) == {"Substitutes"}
     assert question[1:] == [
-        "**3** → Substitutes",
+        "**4** → Substitutes",
         "",
         "-# Nobody is removed, and locked players stay where they are.",
     ]
-    assert result == ["✅ Applied to **CWL**: **3** Substitutes."]
+    assert result == ["✅ Applied to **CWL**: **4** Substitutes."]
     others = [(name, "Available all 7 days", "Substitutes") for name in ("Bo", "Cy")]
-    assert moves == [[("Ace", "Available to sub", "Substitutes"), *others]]  # Dee was there already
-    _, cog, first = await suggested(db, monkeypatch, size=2, substitutes=1)
+    assert moves == [[*others, ("Ace", "Available to sub", "Substitutes")]]  # Dee was there already
+    _, cog, first = await suggested(db, monkeypatch, **options)
     assert (await apply_lineup(first["view"], cog.bot))[1] == ["✅ **CWL** already has this lineup."]
 
 
@@ -2714,9 +2718,9 @@ async def test_the_question_names_a_group_that_is_still_to_be_made(db, monkeypat
         await repo.delete_group(db, gid)
     _, cog, first = await suggested(db, monkeypatch, size=2, substitutes=1)
     question, result = await apply_lineup(first["view"], cog.bot)
-    assert question[1] == "**2** → Confirmed · **1** → Substitute"
-    assert result[0] == "✅ Applied to **CWL**: **2** Confirmed, **1** Substitute."
-    assert await lineup(db, rid) == {"#ACE": "Confirmed", "#BO": "Confirmed", "#CY": "Substitute"}
+    assert question[1] == "**2** → Confirmed · **1** → Rotators"
+    assert result[0] == "✅ Applied to **CWL**: **2** Confirmed, **1** Rotators."
+    assert await lineup(db, rid) == {"#ACE": "Confirmed", "#BO": "Confirmed", "#CY": "Rotators"}
 
 
 async def test_applying_to_a_roster_that_is_gone_or_fails_says_so(db, monkeypatch, still_manager):

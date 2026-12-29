@@ -238,7 +238,7 @@ async def test_where_only_not_participating_is_open_one_can_still_sign_up(db, tw
 
 
 async def test_the_most_groups_a_roster_can_have_fit(db, two_accounts):
-    for i in range(repo.MAX_GROUPS - 5):
+    for i in range(repo.MAX_GROUPS - 6):
         await repo.create_group(db, two_accounts, f"Day {i} {'x' * 40}")
     for gid in (await group_ids(db, two_accounts)).values():
         await repo.set_group_managers_only(db, gid, False)
@@ -250,7 +250,7 @@ async def test_the_most_groups_a_roster_can_have_fit(db, two_accounts):
     last = me.buttons()[-2]  # after it comes "Not participating"
     await me.choose("#PQL")
     await me.press(last)
-    assert (await me.where())["#PQL"].startswith("Day 14 ")
+    assert (await me.where())["#PQL"].startswith("Day 13 ")
 
 
 async def test_the_limit_for_each_person_counts_in_the_form(db, two_accounts):
@@ -705,7 +705,7 @@ async def test_a_no_on_one_roster_leaves_the_others_open(db, january):
         setting=preset_setting("cwl_first"),
         now=datetime.now(UTC),
     )
-    assert [s.candidate.tag for s in suggested.confirmed] == ["#PQL"]
+    assert [s.candidate.tag for s in suggested.picked.confirmed] == ["#PQL"]
 
 
 async def test_an_account_still_plays_on_one_roster_of_a_category_only(db, january):
@@ -747,7 +747,7 @@ async def test_last_months_roster_keeps_nobody_off(db, january):
         setting=preset_setting("cwl_first"),
         now=datetime(2098, 12, 20, tzinfo=UTC),
     )
-    assert [s.candidate.tag for s in suggested.confirmed] == ["#PQL"]
+    assert [s.candidate.tag for s in suggested.picked.confirmed] == ["#PQL"]
 
 
 # ------------------------------------------------------------------ without a linked account
@@ -1012,7 +1012,7 @@ async def test_the_log_of_a_lineup_that_was_applied(db, two_accounts, logged):
     await views.apply_suggestion(FakeBot(db), FakeGuild(), roster, ["#2PP"], [], actor=FakeMember(LEADER))
     assert [post.description for post in logged] == [
         f"**Ber\\_ta** moved to **Confirmed**, was in **Available all 7 days**\nby <@{LEADER}>",
-        f"**Alice** moved to **Substitutes**, was in **Confirmed**\nby <@{LEADER}>",
+        f"**Alice** moved to **Available all 7 days**, was in **Confirmed**\nby <@{LEADER}>",
     ]
 
 
@@ -1074,7 +1074,7 @@ async def test_manage_add_leaves_who_is_on_the_roster_where_they_are(db, january
 async def test_a_move_without_a_group_never_answers_for_somebody_either(db, january):
     g = await group_ids(db, january)
     await repo.create_group(db, january, "Lineup")
-    for name in ("Confirmed", "Substitutes", SEVEN, SUB):
+    for name in ("Confirmed", "Rotators", "Substitutes", SEVEN, SUB):
         await repo.delete_group(db, g[name])
     await put(db, january, "#PQL")
     said = await command(db, january, "manage_move", "#PQL", user_id=LEADER)

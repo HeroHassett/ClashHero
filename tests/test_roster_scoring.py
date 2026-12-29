@@ -535,10 +535,12 @@ def test_ties_break_on_town_hall_heroes_then_name():
 
 # ------------------------------------------------------------------ picking
 
+GROUPS = S.Lineup(1, None, 2)  # not a CWL roster: test_roster_rotators.py has those
+
 
 def test_pick_by_score():
     ranked = score([cand(f"#P{i}", th=10 + i) for i in range(6)], weights=ONLY_STRENGTH)
-    top, subs = S.pick(ranked, 3, 2, confirmed_gid=1, substitute_gid=2)
+    top, _, subs = S.pick(ranked, 3, 2, groups=GROUPS)
     assert [s.candidate.tag for s in top] == ["#P5", "#P4", "#P3"]
     assert [s.candidate.tag for s in subs] == ["#P2", "#P1"]
 
@@ -550,24 +552,24 @@ def test_pick_keeps_locked_players_where_they_are():
         cand("#Z", th=8, locked=True, group_id=2),  # locked in Substitutes
     ]
     ranked = score(pool, weights=ONLY_STRENGTH)
-    conf, subs = S.pick(ranked, 3, 1, confirmed_gid=1, substitute_gid=2)
+    conf, _, subs = S.pick(ranked, 3, 1, groups=GROUPS)
     assert [s.candidate.tag for s in conf] == ["#X", "#P5", "#P4"]
     assert [s.candidate.tag for s in subs] == ["#Z"]
-    conf, subs = S.pick(ranked, 3, 2, confirmed_gid=1, substitute_gid=2)
+    conf, _, subs = S.pick(ranked, 3, 2, groups=GROUPS)
     assert [s.candidate.tag for s in subs] == ["#Z", "#P3"]
 
 
 def test_pick_more_locked_than_size_keeps_all():  # Review Focus 3
     locked = [cand(f"#L{i}", th=10, locked=True, group_id=1) for i in range(4)]
     ranked = score(locked + [cand("#FREE", th=17)], weights=ONLY_STRENGTH)
-    conf, subs = S.pick(ranked, 3, 1, confirmed_gid=1, substitute_gid=2)
+    conf, _, subs = S.pick(ranked, 3, 1, groups=GROUPS)
     assert len(conf) == 4 and all(s.candidate.locked for s in conf)
     assert [s.candidate.tag for s in subs] == ["#FREE"]
 
 
 def test_pick_without_groups_places_no_locked_player():
     ranked = score([cand("#L", th=17, locked=True, group_id=1), cand("#F")], weights=ONLY_STRENGTH)
-    conf, subs = S.pick(ranked, 1, 1, confirmed_gid=None, substitute_gid=None)
+    conf, _, subs = S.pick(ranked, 1, 1, groups=S.Lineup(None, None, None))
     assert [s.candidate.tag for s in conf] == ["#F"] and subs == []
 
 

@@ -4,10 +4,10 @@ signup deadlines, auto-ping windows)."""
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Generic, NamedTuple, TypeVar
 
 from clashhero.db.database import Database, Row
 from clashhero.repos.roster_weights import ScoringSetting, encode
@@ -15,13 +15,16 @@ from clashhero.utils.csv_file import csv_time, to_csv
 from clashhero.utils.ranked import trophy_order
 from clashhero.utils.tags import is_valid_tag, normalize_tag, player_links_to_tags
 
+T = TypeVar("T")
+
 CATEGORIES = ("cwl", "war", "esports", "trophy")
 # (name, managers only) for a new roster's groups. Self signups go to the first group players
 # may pick; a CWL roster asks players for their availability and leaves the lineup (Confirmed,
-# Substitutes) to roster managers.
+# Rotators, Substitutes) to roster managers.
 DEFAULT_GROUPS: tuple[tuple[str, bool], ...] = (("Confirmed", False), ("Substitute", False))
 CWL_GROUPS: tuple[tuple[str, bool], ...] = (
     ("Confirmed", True),
+    ("Rotators", True),
     ("Substitutes", True),
     ("Available all 7 days", False),
     ("Available to sub", False),
@@ -29,6 +32,9 @@ CWL_GROUPS: tuple[tuple[str, bool], ...] = (
 )
 MAX_GROUPS = 20
 SUBSTITUTE_NAMES = ("substitute", "substitutes", "subs", "sub")
+# In the team of a CWL roster, but not in its first war: they take turns with the others later.
+ROTATORS = "Rotators"
+ROTATOR_NAMES = ("rotators", "rotator", "rotation", "rotations")
 # A group by this name (any case) holds players who said they're sitting this one out: they
 # don't get the roster role, don't take a slot (max_members, the per-player limit, "N signed
 # up"), and aren't pinged as "everyone" or "missing"; an explicit ping of the group reaches them.
@@ -36,6 +42,14 @@ NOT_PARTICIPATING = "not participating"
 # A group by this name (any case) holds players who only offered to step in. They are signed up like
 # everybody else; /roster suggest marks them, so that a leader sees it before confirming one.
 AVAILABLE_TO_SUB = "available to sub"
+# What else a group for backups can be called: who only signed up to sub, or for fewer than 7 days.
+_BACKUP = re.compile(
+    r"\b(?:subs?|substitutes?|back[- ]?ups?|reserves?|bench|stand[- ]?(?:by|ins?))\b"
+    r"|\b(?:some|few|part(?:ial(?:ly)?|[- ]time))\b"
+    r"|(?:<|\b(?:less than|fewer than|under|not all))\s*7\b"
+    r"|\b[1-6]\s*(?:(?:-|–|to|or)\s*[1-7]\s*|\+\s*)?days?\b"
+    r"|\b[1-6]\s*(?:/|(?:out )?of)\s*7\b"
+)
 # SQL: the signup ``m`` (a roster_members row) isn't in a "Not participating" group.
 PARTICIPATING_SQL = (
     "NOT EXISTS (SELECT 1 FROM roster_groups np WHERE np.id = m.group_id "
@@ -106,6 +120,20 @@ def is_not_participating(group_name: str | None) -> bool:
 def is_available_to_sub(group_name: str | None) -> bool:
     """The group is the "Available to sub" one (see ``AVAILABLE_TO_SUB``)."""
     return (group_name or "").strip().lower() == AVAILABLE_TO_SUB
+
+
+def is_backup(answer: str | None) -> bool:
+    """Players who gave this answer (a group's name) can't play all 7 days of a CWL, or only offered to
+    step in: the ones to pick a CWL roster's substitutes from."""
+    return _BACKUP.search((answer or "").strip().lower()) is not None
+
+
+def only_backup(roster: Mapping[str, Any], member: Mapping[str, Any]) -> bool:
+    """A signup row (with ``group_name`` and ``answer``) of somebody who only offered to step in, or on a
+    CWL roster not for all days."""
+    if roster["category"] == "cwl":
+        return is_backup(_get(member, "answer"))
+    return is_available_to_sub(_get(member, "group_name"))
 
 
 def participates(member: Mapping[str, Any]) -> bool:
@@ -494,14 +522,27 @@ async def self_group_id(db: Database, roster_id: int) -> int | None:
     return next((g["id"] for g in await place_groups(db, roster_id) if not g["managers_only"]), None)
 
 
-async def create_group(db: Database, roster_id: int, name: str, *, managers_only: bool = False) -> int:
-    pos = await db.fetchval(
-        "SELECT COALESCE(MAX(position), -1) + 1 FROM roster_groups WHERE roster_id = ?", (roster_id,), 0
-    )
-    return await db.execute(
-        "INSERT INTO roster_groups (roster_id, name, position, managers_only) VALUES (?, ?, ?, ?)",
-        (roster_id, name, pos, int(managers_only)),
-    )
+async def create_group(
+    db: Database, roster_id: int, name: str, *, managers_only: bool = False, after: int | None = None
+) -> int:
+    """Add a group at the end, or right ``after`` another one."""
+    async with db.batch():
+        if after is None:
+            pos = await db.fetchval(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM roster_groups WHERE roster_id = ?",
+                (roster_id,),
+                0,
+            )
+        else:
+            pos = 1 + await db.fetchval("SELECT position FROM roster_groups WHERE id = ?", (after,), -1)
+            await db.execute(
+                "UPDATE roster_groups SET position = position + 1 WHERE roster_id = ? AND position >= ?",
+                (roster_id, pos),
+            )
+        return await db.execute(
+            "INSERT INTO roster_groups (roster_id, name, position, managers_only) VALUES (?, ?, ?, ?)",
+            (roster_id, name, pos, int(managers_only)),
+        )
 
 
 async def rename_group(db: Database, group_id: int, name: str) -> None:
@@ -564,11 +605,13 @@ async def set_member_group(
     db: Database, roster_id: int, player_tag: str, group_id: int | None, *, by_manager: bool
 ) -> bool:
     """Put a signup in another group. A manager's choice is remembered so the player can't undo
-    it by signing up again."""
+    it by signing up again, and so is the answer it takes the place of: the group they were in, if
+    players can choose that one."""
     return (
         await db.execute_rowcount(
-            "UPDATE roster_members SET group_id = ?, placed_by_manager = ? "
-            "WHERE roster_id = ? AND player_tag = ?",
+            "UPDATE roster_members SET answer_group_id = COALESCE((SELECT g.id FROM roster_groups g "
+            "WHERE g.id = roster_members.group_id AND g.managers_only = 0), answer_group_id), "
+            "group_id = ?, placed_by_manager = ? WHERE roster_id = ? AND player_tag = ?",
             (group_id, int(by_manager), roster_id, player_tag),
         )
         > 0
@@ -600,8 +643,9 @@ async def move_member(
     by_manager: bool = True,
 ) -> bool:
     """Move a signup to another roster and/or group, as a manager's placement. Without ``by_manager``
-    it stays the player's own: when they signed up, and whether they can change the group. Returns
-    False if it isn't on ``roster_id``."""
+    it stays the player's own: when they signed up, and whether they can change the group. What they
+    answered goes along, where the other roster has a group called the same. Returns False if it isn't
+    on ``roster_id``."""
     row = await get_member(db, roster_id, player_tag)
     if row is None:
         return False
@@ -621,6 +665,14 @@ async def move_member(
             heroes_total=row["heroes_total"],
             placed_by_manager=by_manager or bool(row["placed_by_manager"]),
         )
+        await db.execute(
+            "UPDATE roster_members SET answer_group_id = (SELECT there.id FROM roster_groups here "
+            "JOIN roster_groups there ON there.roster_id = ? AND there.name = here.name COLLATE NOCASE "
+            "WHERE here.id = COALESCE((SELECT g.id FROM roster_groups g WHERE g.id = ? "
+            "AND g.managers_only = 0), ?)) WHERE roster_id = ? AND player_tag = ? "
+            "AND group_id IN (SELECT id FROM roster_groups WHERE managers_only = 1)",
+            (to_roster_id, row["group_id"], row["answer_group_id"], to_roster_id, player_tag),
+        )
         if not by_manager:
             await db.execute(
                 "UPDATE roster_members SET signed_up_at = ? WHERE roster_id = ? AND player_tag = ?",
@@ -630,15 +682,18 @@ async def move_member(
 
 
 async def list_members(db: Database, roster_id: int) -> list[Row]:
-    """Signups joined with live player data (falling back to the signup snapshot), group names
-    and whether each account is in the roster's clan: ``in_clan`` is 1 / 0, or None when it
-    isn't known (the clan or player isn't tracked); ``left_clan`` is 1 when it was seen leaving."""
+    """Signups joined with live player data (falling back to the signup snapshot), group names, their
+    ``answer`` (the group they chose, or the one a manager added them to without one) and whether each
+    account is in the roster's clan: ``in_clan`` is 1 / 0, or None when it isn't known (the clan or
+    player isn't tracked); ``left_clan`` is 1 when it was seen leaving."""
     return await db.fetchall(
-        "SELECT m.roster_id, m.player_tag, m.group_id, m.signed_up_at, m.placed_by_manager, m.locked, "
+        "SELECT m.roster_id, m.player_tag, m.group_id, m.answer_group_id, m.signed_up_at, "
+        "m.placed_by_manager, m.locked, "
         "COALESCE(m.user_id, l.discord_user_id) AS user_id, "
         "COALESCE(p.name, m.name) AS name, COALESCE(p.town_hall, m.town_hall) AS town_hall, "
         "COALESCE(p.heroes_total, m.heroes_total) AS heroes_total, p.trophies, p.league, p.clan_tag, "
         "g.name AS group_name, g.position AS group_position, g.managers_only, "
+        "CASE WHEN g.managers_only = 0 THEN g.name ELSE COALESCE(a.name, g.name) END AS answer, "
         "CASE WHEN c.clan_tag IS NULL OR p.player_tag IS NULL THEN NULL "
         "     WHEN p.clan_tag = r.clan_tag THEN 1 ELSE 0 END AS in_clan, "
         "EXISTS (SELECT 1 FROM clan_membership_events e WHERE e.player_tag = m.player_tag "
@@ -647,6 +702,7 @@ async def list_members(db: Database, roster_id: int) -> list[Row]:
         "LEFT JOIN players p ON p.player_tag = m.player_tag "
         "LEFT JOIN player_links l ON l.player_tag = m.player_tag "
         "LEFT JOIN roster_groups g ON g.id = m.group_id "
+        "LEFT JOIN roster_groups a ON a.id = m.answer_group_id "
         "LEFT JOIN clans c ON c.clan_tag = r.clan_tag WHERE m.roster_id = ?",
         (roster_id,),
     )
@@ -733,18 +789,20 @@ async def signed_up_count(db: Database, roster_id: int) -> int:
 async def suggestion_candidate_rows(db: Database, roster: Mapping[str, Any]) -> list[Row]:
     """Everyone who signed up for a roster, the only players a suggestion may name, with live player
     data (falling back to the signup snapshot), last_seen, the scoring inputs (league, hero
-    and rushed shares), the Discord link, the current group, whether a manager put them there, and its
-    lock."""
+    and rushed shares), the Discord link, the current group, whether a manager put them there, its lock,
+    and their ``answer``: the group they chose, or the one a manager added them to without one."""
     return await db.fetchall(
         "SELECT m.player_tag, COALESCE(p.name, m.name, m.player_tag) AS name, "
         "COALESCE(p.town_hall, m.town_hall) AS town_hall, "
         "COALESCE(p.heroes_total, m.heroes_total) AS heroes_total, p.last_seen, p.clan_tag, "
         "p.league, p.hero_pct, p.rushed_pct, m.locked, m.placed_by_manager, "
         "m.group_id, g.name AS group_name, "
+        "CASE WHEN g.managers_only = 0 THEN g.name ELSE COALESCE(a.name, g.name) END AS answer, "
         "COALESCE(m.user_id, l.discord_user_id) AS user_id "
         "FROM roster_members m "
         "LEFT JOIN players p ON p.player_tag = m.player_tag "
         "LEFT JOIN roster_groups g ON g.id = m.group_id "
+        "LEFT JOIN roster_groups a ON a.id = m.answer_group_id "
         "LEFT JOIN player_links l ON l.player_tag = m.player_tag "
         "WHERE m.roster_id = ?",
         (roster["id"],),
@@ -771,10 +829,20 @@ async def tags_on_other_rosters(
     return out
 
 
+class Lineup(NamedTuple, Generic[T]):
+    """One thing for each part of a lineup: a group, its name, or the players in it. Only CWL rosters have
+    rotators."""
+
+    confirmed: T
+    rotators: T
+    substitutes: T
+
+
 async def find_suggestion_groups(db: Database, roster_id: int) -> tuple[int | None, int | None]:
     """(confirmed, substitute) group ids: the groups with those names ("Substitutes" counts), else
-    the first and second groups by position; None for one that isn't there. Creates nothing."""
-    groups = await place_groups(db, roster_id)
+    the first and second groups by position that aren't for rotators; None for one that isn't there.
+    Creates nothing."""
+    groups = [g for g in await place_groups(db, roster_id) if g["name"].lower() not in ROTATOR_NAMES]
     by_name = {g["name"].lower(): g["id"] for g in groups}
     confirmed = by_name.get("confirmed") or (groups[0]["id"] if groups else None)
     sub = next((by_name[n] for n in SUBSTITUTE_NAMES if n in by_name), None)
@@ -794,11 +862,69 @@ async def suggestion_groups(db: Database, roster_id: int, *, managers_only: bool
     return confirmed, sub
 
 
-async def suggestion_group_names(db: Database, roster_id: int) -> tuple[str, str]:
-    """What the two ``suggestion_groups`` are called; a missing one by the name it would get."""
-    names = {g["id"]: g["name"] for g in await list_groups(db, roster_id)}
-    confirmed, sub = await find_suggestion_groups(db, roster_id)
-    return names.get(confirmed, "Confirmed"), names.get(sub, "Substitute")
+async def find_lineup(db: Database, roster: Mapping[str, Any]) -> Lineup[int | None]:
+    """The ids of the groups a lineup goes into (``find_suggestion_groups``), with the one for rotators on
+    a CWL roster; None for one that isn't there. Creates nothing."""
+    confirmed, sub = await find_suggestion_groups(db, roster["id"])
+    rotators = None
+    if roster["category"] == "cwl":
+        by_name = {g["name"].lower(): g["id"] for g in await list_groups(db, roster["id"])}
+        rotators = next((by_name[n] for n in ROTATOR_NAMES if n in by_name), None)
+    return Lineup(confirmed, rotators, sub)
+
+
+async def lineup_groups(db: Database, roster: Mapping[str, Any], *, rotators: bool) -> Lineup[int | None]:
+    """``find_lineup``, creating whichever is missing: on a CWL roster for managers only, and the one for
+    ``rotators`` only if there are any (a clan that doesn't want them can delete it)."""
+    cwl = roster["category"] == "cwl"
+    confirmed, sub = await suggestion_groups(db, roster["id"], managers_only=cwl)
+    group = (await find_lineup(db, roster)).rotators
+    if cwl and rotators and group is None:
+        group = await create_group(db, roster["id"], ROTATORS, managers_only=True, after=confirmed)
+    return Lineup(confirmed, group, sub)
+
+
+async def lineup_names(db: Database, roster: Mapping[str, Any]) -> Lineup[str]:
+    """What the ``lineup_groups`` are called; a missing one by the name it would get."""
+    names = {g["id"]: g["name"] for g in await list_groups(db, roster["id"])}
+    ids = await find_lineup(db, roster)
+    return Lineup(*(names.get(i, d) for i, d in zip(ids, ("Confirmed", ROTATORS, "Substitute"), strict=True)))
+
+
+async def out_of_lineup(
+    db: Database,
+    roster: Mapping[str, Any],
+    lineup: Lineup[int | None],
+    members: Iterable[Mapping[str, Any]],
+    picked: Container[str],
+) -> dict[str, int | None]:
+    """The group that players go to who are in the ``lineup``'s groups and aren't picked any more, by tag.
+    On a CWL roster back to the one they had chosen; where that isn't known, to the first that players can
+    choose and that suits the group they were added to. In others, from Confirmed to the substitutes.
+    Locked players stay."""
+    leaving = [m for m in members if m["player_tag"] not in picked and not m["locked"]]
+    confirmed, _, substitutes = lineup
+    if roster["category"] != "cwl":
+        if confirmed is None or confirmed == substitutes:  # one group for all: nobody can lose a place
+            return {}
+        return {m["player_tag"]: substitutes for m in leaving if m["group_id"] == confirmed}
+    names = {g["id"]: g["name"] for g in await list_groups(db, roster["id"])}
+    open_to_all = [
+        g["id"]
+        for g in await place_groups(db, roster["id"])
+        if not g["managers_only"] and g["id"] not in lineup
+    ]
+    out: dict[str, int | None] = {}
+    for m in leaving:
+        if m["group_id"] is None or m["group_id"] not in lineup:
+            continue
+        back = (m["answer_group_id"] if m["managers_only"] else None) or m["group_id"]
+        if back in lineup:
+            suits = [g for g in open_to_all if is_backup(names[g]) == is_backup(names[back])]
+            back = next(iter([*suits, *open_to_all]), substitutes)
+        if back != m["group_id"]:
+            out[m["player_tag"]] = back
+    return out
 
 
 async def set_scoring(db: Database, roster_id: int, setting: ScoringSetting) -> None:

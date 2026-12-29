@@ -19,6 +19,9 @@ COLUMNS = [
     ("rosters", "scoring_weights", "TEXT"),  # JSON {factor: percent}, adds up to 100
     # A roster manager locked this signup: suggestions and Apply never move it.
     ("roster_members", "locked", "INTEGER NOT NULL DEFAULT 0"),
+    # In a group that managers fill: the last group they were in that players can choose, so what they
+    # said about their availability isn't lost (NULL = not known).
+    ("roster_members", "answer_group_id", "INTEGER REFERENCES roster_groups (id) ON DELETE SET NULL"),
     # After every Apply lineup, players who weren't picked go on to the next clan's CWL roster.
     ("guild_settings", "roster_pass_on", "INTEGER NOT NULL DEFAULT 0"),
 ]

@@ -40,6 +40,7 @@ from clashhero.repos.roster_weights import FACTORS
 from clashhero.repos.rosters import (
     NOT_LINKED,
     SITS_OUT,
+    Lineup,
     Reason,
     check_eligibility,
     is_not_participating,
@@ -173,6 +174,8 @@ class Candidate:
     hero_pct: float | None = None  # hero levels / max at their TH (None: not read yet)
     rushed_pct: float | None = None
     joined_at: str | None = None  # since when they've been in the roster's clan
+    answer: str | None = None  # the group they chose; a manager can have put them in another one since
+    backup: bool = False  # only offered to step in, or (CWL) not for all days: see repos.rosters.is_backup
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> Candidate:
@@ -199,6 +202,7 @@ class Candidate:
             league=get("league"),
             hero_pct=get("hero_pct"),
             rushed_pct=get("rushed_pct"),
+            answer=get("answer"),
         )
 
 
@@ -554,32 +558,43 @@ def split_eligible(
     return ok, excluded
 
 
+def default_rotators(size: int) -> int:
+    """How many rotators a CWL team of this size has unless somebody says otherwise: 2 for every 15."""
+    return max(1, round(size * 2 / 15))
+
+
 def pick(
     scored: Sequence[Scored],
     size: int,
     substitutes: int,
     *,
-    confirmed_gid: int | None,
-    substitute_gid: int | None,
-) -> tuple[list[Scored], list[Scored]]:
-    """(confirmed, substitutes). Locked players stay where a manager put them: locked in the
-    Confirmed group they take Confirmed slots (all of them, even past ``size``), locked in the
-    Substitute group they take substitute slots, locked anywhere else they're never picked. The
-    others fill the remaining slots by score."""
+    groups: Lineup[int | None],
+    rotators: int | None = None,
+) -> Lineup[list[Scored]]:
+    """The lineup, by points. On a CWL roster (``rotators`` is a number) the team and then its rotators come
+    from who can play all days, and the substitutes from the backups, so there can be none; a team that
+    isn't full takes the best backups. In others the substitutes are the next best after the team.
 
-    def locked_in(gid: int | None) -> list[Scored]:
-        if gid is None:
-            return []
-        return [s for s in scored if s.candidate.locked and s.candidate.group_id == gid]
-
+    Locked players stay where a manager put them: in one of the lineup's ``groups`` they take a place (all
+    of them, even past its number), locked anywhere else they're never picked."""
     free = [s for s in scored if not s.candidate.locked]
-    conf = locked_in(confirmed_gid)
-    conf += free[: max(0, size - len(conf))]
-    taken = {id(s) for s in conf}
-    rest = [s for s in free if id(s) not in taken]
-    subs = locked_in(substitute_gid)
-    subs += rest[: max(0, substitutes - len(subs))]
-    return conf, subs
+    taken: set[int] = set()
+
+    def part(gid: int | None, room: int, players: Iterable[Scored]) -> list[Scored]:
+        got = [s for s in scored if s.candidate.locked and gid is not None and s.candidate.group_id == gid]
+        got += [s for s in players if id(s) not in taken][: max(0, room - len(got))]
+        taken.update(id(s) for s in got)
+        return got
+
+    if rotators is None:
+        return Lineup(part(groups.confirmed, size, free), [], part(groups.substitutes, substitutes, free))
+    all_days = [s for s in free if not s.candidate.backup]
+    backups = [s for s in free if s.candidate.backup]
+    return Lineup(
+        part(groups.confirmed, size, [*all_days, *backups]),
+        part(groups.rotators, rotators, all_days),
+        part(groups.substitutes, substitutes, backups),
+    )
 
 
 # ------------------------------------------------------------------ queries

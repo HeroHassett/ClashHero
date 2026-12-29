@@ -322,6 +322,24 @@ ONE_TIME_FIXES = (
     "WHERE rank > 0) t LEFT JOIN legend_day_ranks g ON g.player_tag = t.player_tag AND g.legend_day = "
     "t.legend_day AND g.trophies = t.trophies) n WHERE n.player_tag = legend_day_full_ranks.player_tag "
     "AND n.legend_day = legend_day_full_ranks.legend_day AND n.rank != legend_day_full_ranks.rank",
+    # CWL rosters where managers make the lineup get a group for rotators, after Confirmed. Their
+    # substitutes were the next best by points until then, whatever they had answered: whoever is in a
+    # lineup counts as able to play all days (the first group players can choose).
+    "CREATE TEMP TABLE rotators_fix AS SELECT g.roster_id, g.position FROM roster_groups g "
+    "JOIN rosters r ON r.id = g.roster_id WHERE r.category = 'cwl' AND g.managers_only = 1 "
+    "AND LOWER(g.name) = 'confirmed' AND NOT EXISTS (SELECT 1 FROM roster_groups o "
+    "WHERE o.roster_id = g.roster_id AND LOWER(o.name) IN ('rotators', 'rotator', 'rotation', 'rotations')) "
+    "AND (SELECT COUNT(*) FROM roster_groups o WHERE o.roster_id = g.roster_id) < 20",
+    "UPDATE roster_groups SET position = position + 1 WHERE position > "
+    "(SELECT f.position FROM rotators_fix f WHERE f.roster_id = roster_groups.roster_id)",
+    "INSERT INTO roster_groups (roster_id, name, position, managers_only) "
+    "SELECT roster_id, 'Rotators', position + 1, 1 FROM rotators_fix",
+    "UPDATE roster_members SET answer_group_id = (SELECT g.id FROM roster_groups g "
+    "WHERE g.roster_id = roster_members.roster_id AND g.managers_only = 0 "
+    "AND LOWER(TRIM(g.name)) != 'not participating' ORDER BY g.position, g.id LIMIT 1) "
+    "WHERE roster_id IN (SELECT roster_id FROM rotators_fix) "
+    "AND group_id IN (SELECT id FROM roster_groups WHERE managers_only = 1)",
+    "DROP TABLE rotators_fix",
 )
 
 
