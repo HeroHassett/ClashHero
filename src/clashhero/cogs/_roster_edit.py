@@ -46,6 +46,7 @@ class Lists:
     groups: tuple[Mapping[str, Any], ...]
     start: Mapping[str, int]
     text: Mapping[int, str]
+    without: str | None = None  # a group there was no box left for
 
 
 def box_text(players: Mapping[str, str]) -> str:
@@ -81,13 +82,19 @@ async def _roster(interaction: discord.Interaction, roster_id: int):
 
 
 async def open_form(interaction: discord.Interaction, roster_id: int) -> None:
-    """Open the form for a roster manager; with more groups than it has boxes, ask which ones first."""
+    """Open the form for a roster manager; with more groups than it has boxes, ask which ones first. If
+    only "Not participating" is too many (a CWL roster's groups are six), the form goes without: that's
+    an answer players give themselves."""
     roster = await _roster(interaction, roster_id)
     groups = await _groups(interaction.client.db, roster_id)
     if not groups:
         raise ResolveError(
             f"**{md_name(roster['name'])}** has no groups. Add one with `/roster groups create`."
         )
+    sitting = [g for g in groups if repo.is_not_participating(g["name"])]
+    without = sitting[0]["name"] if len(groups) - 1 == BOXES and sitting else None
+    if without is not None:
+        groups.remove(sitting[0])
     if len(groups) > BOXES:
         color = await guild_color(interaction.client, interaction.guild_id)
         text = f"Which groups of **{md_name(roster['name'])}** do you want to edit? Pick up to {BOXES}."
@@ -95,9 +102,8 @@ async def open_form(interaction: discord.Interaction, roster_id: int) -> None:
             interaction, discord.Embed(description=text, color=color), GroupsMenu(roster_id, groups)
         )
         return
-    await interaction.response.send_modal(
-        PlayersForm(roster["name"], await _lists(interaction.client.db, roster, groups))
-    )
+    lists = replace(await _lists(interaction.client.db, roster, groups), without=without)
+    await interaction.response.send_modal(PlayersForm(roster["name"], lists))
 
 
 class GroupsMenu(EphemeralView):
@@ -140,6 +146,8 @@ class PlayersForm(discord.ui.Modal):
             )
             label = clip(safe_name(g["name"]), LABEL_MAX)
             how = None if self.boxes else HOW  # said once, above the first
+            if lists.without and g is lists.groups[-1]:
+                how = clip(f"For {safe_name(lists.without)}, use /roster manage move.", 100)
             self.add_item(discord.ui.Label(text=label, description=how, component=box))
             self.boxes[g["id"]] = box
 

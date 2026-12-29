@@ -62,13 +62,14 @@ async def test_create_has_default_groups_and_clone(db):
     groups = await repo.list_groups(db, rid)
     assert [(g["name"], g["managers_only"]) for g in groups] == [
         ("Confirmed", 1),
+        ("Rotators", 1),
         ("Substitutes", 1),
         ("Available all 7 days", 0),
         ("Available to sub", 0),
         ("Not participating", 0),
     ]
     assert await repo.default_group_id(db, rid) == groups[0]["id"]  # a manager's add
-    assert await repo.self_group_id(db, rid) == groups[2]["id"]  # a player's own signup
+    assert await repo.self_group_id(db, rid) == groups[3]["id"]  # a player's own signup
     war = await make(db, "War", category="war")
     assert [(g["name"], g["managers_only"]) for g in await repo.list_groups(db, war)] == [
         ("Confirmed", 0),
@@ -104,7 +105,7 @@ async def test_members_move_and_category_rule(db):
     assert await repo.other_roster_in_category(db, rosters["B"], "#P", leaving=a) is None
     assert await repo.other_roster_in_category(db, rosters["T"], "#P") is None
     assert await repo.count_user_accounts(db, a, 7) == 1
-    sub = (await repo.list_groups(db, b))[1]["id"]
+    sub = (await repo.list_groups(db, b))[2]["id"]
     assert await repo.move_member(db, a, "#P", to_roster_id=b, group_id=sub)
     assert await repo.member_count(db, a) == 0
     rows = await repo.list_members(db, b)
@@ -342,7 +343,7 @@ async def test_suggestion_groups_fall_back_and_create(db):
     cwl_groups = await repo.list_groups(db, cwl)
     assert await repo.suggestion_groups(db, cwl) == (
         cwl_groups[0]["id"],
-        cwl_groups[1]["id"],
+        cwl_groups[2]["id"],
     )  # "Substitutes"
     rid = await make(db, category="war")
     groups = await repo.list_groups(db, rid)
@@ -376,7 +377,7 @@ async def test_apply_suggestion_end_to_end(db):
 
     for i, tag in enumerate(("#A", "#B", "#C1", "#D", "#OLD")):
         await add_player(db, tag, th=16, link=10 + i)
-    rid = await make(db, max_members=10)
+    rid = await make(db, max_members=10, category="war")
     conf, sub = await repo.suggestion_groups(db, rid)
     await repo.add_member(
         db, rid, "#OLD", user_id=14, group_id=conf, name="OLD", town_hall=16, heroes_total=1
@@ -395,11 +396,11 @@ async def test_apply_suggestion_end_to_end(db):
         "#A": "Confirmed",  # already there: untouched
         "#B": "Confirmed",  # promoted
         "#C1": "Confirmed",
-        "#OLD": "Substitutes",  # demoted, not removed
+        "#OLD": "Substitute",  # demoted, not removed
     }
     placed = {m["player_tag"]: m["placed_by_manager"] for m in await repo.list_members(db, rid)}
     assert placed == {"#A": 0, "#B": 1, "#C1": 1, "#OLD": 1}  # #A was left as it was
-    assert done.counts == {"Confirmed": 3} and done.demoted == ["OLD"]
+    assert done.counts == {"Confirmed": 3} and done.down == {("Confirmed", "Substitute"): ["OLD"]}
     assert done.errors == ["**D** (`#D`): no longer on the roster."]  # nobody is ever added
     again = await views.apply_suggestion(
         fake_bot(db), fake_guild(), roster, ["#A", "#B", "#C1"], ["#D"], actor=actor
@@ -428,7 +429,7 @@ async def test_apply_suggestion_never_moves_locked_players(db):
     )
     groups = {m["player_tag"]: m["group_name"] for m in await repo.list_members(db, rid)}
     assert groups == {"#KEEP": "Confirmed", "#SUB": "Substitutes", "#A": "Confirmed", "#OUT": "Substitutes"}
-    assert done.demoted == [] and done.counts == {"Confirmed": 1, "Substitutes": 1}  # as they stand now
+    assert done.down == {} and done.counts == {"Confirmed": 1, "Substitutes": 1}  # as they stand now
     assert done.errors == ["**SUB** (`#SUB`): locked in Substitutes."]  # why a pick isn't in its group
 
 
@@ -451,7 +452,6 @@ def test_render_suggestion_embeds():
         read_text("CWL: 50\nWar: 50"),
     )
     ranked = S.score_candidates(cands, hist, now, setting.weights, roster_clan_tag="#C", clan_tracked=True)
-    conf, subs = S.pick(ranked, 5, 2, confirmed_gid=1, substitute_gid=2)
     roster = {"name": "CWL", "clan_tag": "#C"}
     excluded = [(S.Candidate("#LOW", "Low", 12), repo.check_eligibility(roster_row(min_th=14), 12, 0))]
 
@@ -848,7 +848,7 @@ async def test_find_suggestion_groups_creates_nothing(db):
     rid = await make(db, category="cwl")
     groups = {g["name"]: g["id"] for g in await repo.list_groups(db, rid)}
     assert await repo.find_suggestion_groups(db, rid) == (groups["Confirmed"], groups["Substitutes"])
-    assert len(await repo.list_groups(db, rid)) == 5
+    assert len(await repo.list_groups(db, rid)) == 6
     bare = await make(db, "Bare", category="war")
     for g in await repo.list_groups(db, bare):
         await repo.delete_group(db, g["id"])

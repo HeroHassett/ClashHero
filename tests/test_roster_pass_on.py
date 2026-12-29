@@ -250,7 +250,7 @@ async def test_when_nobody_can_be_passed_on(db, family, change, why):
 
 
 async def apply(cog, rid):
-    _, view = said(await run(cog, cog.suggest, str(rid), size=1, substitutes=0))
+    _, view = said(await run(cog, cog.suggest, str(rid), size=1, rotators=0, substitutes=0))
     await click(view, "Apply lineup", cog.bot)
     return said(await click(view, "Apply lineup", cog.bot))
 
@@ -258,7 +258,7 @@ async def apply(cog, rid):
 async def test_apply_offers_to_pass_the_others_on(db, family):
     _, second, third = family
     cog = cog_mod.Rosters(FakeBot(db))
-    _, view = said(await run(cog, cog.suggest, str(second), size=1, substitutes=0))
+    _, view = said(await run(cog, cog.suggest, str(second), size=1, rotators=0, substitutes=0))
     question, _ = said(await click(view, "Apply lineup", cog.bot))
     assert "goes on" not in question  # nothing happens by itself
     text, view = await apply(cog, second)
@@ -286,7 +286,7 @@ async def test_passing_on_by_itself(db, family):
     _, view = said(await click(view, "Always after Apply: off", cog.bot))
     assert "Always after Apply: on" in buttons(view)
     assert (await db.get_guild_settings(1))["roster_pass_on"] == 1
-    _, view = said(await run(cog, cog.suggest, str(second), size=1, substitutes=0))
+    _, view = said(await run(cog, cog.suggest, str(second), size=1, rotators=0, substitutes=0))
     question, _ = said(await click(view, "Apply lineup", cog.bot))
     assert "Whoever isn't picked then goes on to **Third**" in question
     text, view = await apply(cog, second)

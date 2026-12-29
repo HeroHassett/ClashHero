@@ -988,10 +988,11 @@ class Rosters(BaseCog):
     @app_commands.describe(
         roster=ROSTER_OPTION,
         size=f"How many to confirm (default: {DEFAULT_SUGGEST_SIZE}, at most the roster's size)",
-        substitutes="How many substitutes after the top picks (default: 5)",
+        rotators="CWL only: the next best, in the team but not on day 1 (default: 2 for every 15)",
+        substitutes="How many backups; in CWL only who can't do all 7 days (default: 3 in CWL, otherwise 5)",
         cwl_seasons=f"How many recent CWL seasons to look at (default: {scoring.DEFAULT_CWL_SEASONS})",
         preset="Try a preset for this run only (default: the roster's own weights)",
-        apply="Put the picks into Confirmed and Substitutes; asks first (Roster Managers only; default: no)",
+        apply="Put the picks into the lineup's groups; asks first (Roster Managers only; default: no)",
     )
     @app_commands.rename(preset="scoring")
     @app_commands.choices(preset=SCORING_CHOICES)
@@ -1000,21 +1001,29 @@ class Rosters(BaseCog):
         interaction: discord.Interaction,
         roster: str,
         size: app_commands.Range[int, 1, 65] | None = None,
-        substitutes: app_commands.Range[int, 0, 20] = 5,
+        rotators: app_commands.Range[int, 0, 20] | None = None,
+        substitutes: app_commands.Range[int, 0, 20] | None = None,
         cwl_seasons: app_commands.Range[int, 1, 12] = scoring.DEFAULT_CWL_SEASONS,
         preset: app_commands.Choice[str] | None = None,
         apply: bool = False,
     ) -> None:
         row = await get_roster_or_fail(interaction, roster)
+        cwl = row["category"] == "cwl"
+        if rotators is not None and not cwl:
+            raise ResolveError("Rotators are only for CWL rosters.")
         if apply:
             await require(interaction, "roster")
         await interaction.response.defer(ephemeral=True, thinking=True)
         is_manager = await has_permission(interaction, "roster")  # only managers see the weights
         size = min(size or DEFAULT_SUGGEST_SIZE, row["max_members"])
-        substitutes = max(0, min(substitutes, row["max_members"] - size))
+        room = row["max_members"] - size
+        if cwl:
+            rotators = min(scoring.default_rotators(size) if rotators is None else rotators, room)
+            room -= rotators
+        substitutes = min((3 if cwl else 5) if substitutes is None else substitutes, room)
         setting = weights.preset_setting(preset.value) if preset else weights.scoring_setting(row)
         color = (await make_embed(self.bot, interaction.guild_id)).color
-        asked = _Asked(size, substitutes, cwl_seasons, setting, color)
+        asked = _Asked(size, rotators, substitutes, cwl_seasons, setting, color)
         result, show = await asked.look(self.bot, row)
         embeds = show(is_manager)
         if not (apply or is_manager):
@@ -1595,6 +1604,7 @@ class _Asked:
     """What ``/roster suggest`` was run with, to look again with the same options."""
 
     size: int
+    rotators: int | None  # on a CWL roster
     substitutes: int
     cwl_seasons: int
     setting: weights.ScoringSetting
@@ -1607,6 +1617,7 @@ class _Asked:
             bot,
             roster,
             size=self.size,
+            rotators=self.rotators,
             substitutes=self.substitutes,
             cwl_seasons=self.cwl_seasons,
             setting=self.setting,
@@ -1619,13 +1630,14 @@ class _Asked:
                 s.ranked,
                 s.excluded,
                 size=self.size,
+                rotators=self.rotators,
                 substitutes=self.substitutes,
                 setting=self.setting,
                 counts=s.counts,
                 seasons=s.seasons,
                 locked_confirmed=s.locked_confirmed,
                 color=self.color,
-                picked=(s.confirmed, s.substitutes),
+                picked=s.picked,
                 show_scoring=manager,
                 cwl_unanswered=s.cwl_unanswered,
             )
@@ -1635,7 +1647,7 @@ class _Asked:
 
 def _places(s: views.Suggestion) -> list[set[tuple]]:
     """Who a suggestion names, and where. Not their points: those can change by one at any time."""
-    ranked = [[x.candidate for x in part] for part in (s.confirmed, s.substitutes, s.ranked)]
+    ranked = [[x.candidate for x in part] for part in (*s.picked, s.ranked)]
     return [{(c.tag, c.group, c.locked) for c in part} for part in (*ranked, [c for c, _ in s.excluded])]
 
 
@@ -1665,7 +1677,7 @@ class _SuggestLineup(views.SuggestView):
     async def question(self, db: Database, roster) -> list[discord.Embed]:
         """The message while it asks whether to apply the lineup."""
         self._show(self.confirm, self.back)
-        text = await views.apply_question(db, roster, self.suggestion.confirmed, self.suggestion.substitutes)
+        text = await views.apply_question(db, roster, self.suggestion.picked)
         text += await pass_on.announcement(db, roster)
         return self._below(discord.Embed(description=text, color=self.color))
 
@@ -1680,12 +1692,16 @@ class _SuggestLineup(views.SuggestView):
         return roster
 
     async def _apply(self, interaction: discord.Interaction, roster) -> discord.Embed:
+        confirmed, rotators, substitutes = (
+            [s.candidate.tag for s in part] for part in self.suggestion.picked
+        )
         done = await views.apply_suggestion(
             interaction.client,
             interaction.guild,
             roster,
-            [s.candidate.tag for s in self.suggestion.confirmed],
-            [s.candidate.tag for s in self.suggestion.substitutes],
+            confirmed,
+            substitutes,
+            rotators=rotators,
             actor=interaction.user,
         )
         self.applied = done.changed or not done.errors

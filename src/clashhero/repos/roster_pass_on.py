@@ -102,7 +102,8 @@ async def others(db: Database, roster: Mapping[str, Any], now: datetime | None =
 async def unpicked(db: Database, roster_id: int) -> tuple[list[Row], list[Row]]:
     """Who takes part and is in no group that managers fill: (who can be passed on, who is locked and
     stays). The strongest first, in case there isn't room for everybody."""
-    lineup = {g for g in await repo.find_suggestion_groups(db, roster_id) if g is not None}
+    roster = await repo.get_roster(db, roster_id)
+    lineup = set(await repo.find_lineup(db, roster)) - {None} if roster else set()
     rest = [
         m
         for m in await repo.list_members(db, roster_id)

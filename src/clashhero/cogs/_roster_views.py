@@ -361,13 +361,30 @@ def move_embed(res: MoveResult, roster_name: str, group: str | None) -> discord.
     return fail_embed(f"Nobody was moved to {where}.\n\n{skipped_text(res.errors)}".rstrip())
 
 
+Steps = dict[tuple[str, str], list[str]]  # (from, to) -> names; no ``from`` for who left the lineup
+
+
+def steps_down(
+    signups: Mapping[str, Mapping[str, Any]], places: Mapping[str, str | None], lineup: Sequence[str]
+) -> Steps:
+    """Who gets a lesser place in a lineup, or none any more. ``signups``: the roster before, by tag;
+    ``places``: the group each of them is in then; ``lineup``: its groups, the team first."""
+    order = {name: i for i, name in enumerate(lineup)}
+    out: Steps = {}
+    for tag, m in signups.items():
+        was, now = order.get(m["group_name"]), places.get(tag)
+        if was is not None and now is not None and order.get(now, len(lineup)) > was:
+            step = (m["group_name"] if now in order else "", now)
+            out.setdefault(step, []).append(safe_name(m["name"], tag))
+    return dict(sorted(out.items(), key=lambda s: (not s[0][0], order.get(s[0][0], 0), s[0][1])))
+
+
 @dataclass
 class Applied:
     """What applying a suggested lineup did (names raw: escaped when shown)."""
 
-    groups: tuple[str, str]  # what the roster calls Confirmed and Substitutes
     counts: dict[str, int] = field(default_factory=dict)  # group -> the picks for it that are in it now
-    demoted: list[str] = field(default_factory=list)  # moved from Confirmed to Substitutes
+    down: Steps = field(default_factory=dict)  # who lost their place in the lineup
     errors: list[str] = field(default_factory=list)  # why a pick isn't in its group
     changed: bool = False
 
@@ -378,9 +395,9 @@ def apply_embed(roster_name: str, done: Applied) -> discord.Embed:
     if done.changed:
         now = ", ".join(f"**{n}** {md_name(group)}" for group, n in done.counts.items())
         lines = [f"Applied to **{name}**: {now or 'nobody'}."]
-        if done.demoted:
-            way = " to ".join(map(md_name, done.groups))
-            lines.append(f"{arrow('down')} From {way}: {names_text(done.demoted, 600)}")
+        for (was, to), names in done.down.items():
+            way = f"From {md_name(was)} to" if was else "Back to"
+            lines.append(f"{arrow('down')} {way} {md_name(to)}: {names_text(names, 600 // len(done.down))}")
         return ok_embed(with_skipped("\n".join(lines), "Not moved:", done.errors))
     if done.errors:
         return fail_embed(with_skipped(f"Nothing changed on **{name}**.", "Not moved:", done.errors))
@@ -915,41 +932,41 @@ async def apply_suggestion(
     confirmed: Sequence[str],
     substitutes: Sequence[str],
     *,
+    rotators: Sequence[str] = (),
     actor: discord.abc.User,
     now: datetime | None = None,
 ) -> Applied:
-    """Make the Confirmed group exactly ``confirmed`` and put ``substitutes`` in Substitute(s), as
-    a roster manager's placement (rules, roles and logs apply). Other signups in Confirmed move
-    to Substitute(s); nobody is removed, locked signups stay where they are, and so does who is
-    ``held_back``. And nobody is added: a pick who has left the roster since is left out."""
+    """Put the picks in the groups of the lineup, as a roster manager's placement (rules, roles and logs
+    apply). Others who are in one of those go where ``out_of_lineup`` says: on a CWL roster, whose groups
+    are then exactly the picks, back to what they had answered; elsewhere from Confirmed to the
+    substitutes. Nobody is removed, locked signups stay where they are, and so does who is ``held_back``.
+    And nobody is added: a pick who has left the roster since is left out."""
     db = bot.db
     now = now or datetime.now(UTC)
-    benched: list[str] = []  # were in Confirmed and aren't picked at all
+    dropped: list[tuple[str, str, str]] = []  # who isn't picked any more: (name, from, to)
     results: list[SignupResult] = []
     roles = RoleChanges()
     async with guild_lock(roster["guild_id"]):
         current_roster = await repo.get_roster(db, roster["id"])
         if current_roster is None:
             raise RosterError("This roster no longer exists.")
-        conf_gid, sub_gid = await repo.suggestion_groups(
-            db, roster["id"], managers_only=current_roster["category"] == "cwl"
-        )
+        lineup = await repo.lineup_groups(db, current_roster, rotators=bool(rotators))
         groups = {g["id"]: g["name"] for g in await repo.list_groups(db, roster["id"])}
         current = {m["player_tag"]: m for m in await repo.list_members(db, roster["id"])}
-        done = Applied((groups[conf_gid], groups[sub_gid]))
-        picks = dict.fromkeys(confirmed, conf_gid) | dict.fromkeys(substitutes, sub_gid)
+        done = Applied()
+        parts = list(zip((confirmed, rotators, substitutes), lineup, strict=True))
+        picks = {tag: gid for tags, gid in parts for tag in tags}
         held = held_back(current, {tag: groups[gid] for tag, gid in picks.items()})
         done.errors += held.values()
         if gone := [tag for tag in picks if tag not in current]:
             names, reason = await war_repo.player_names(db, gone), repo.Reason("no longer on the roster")
             done.errors += [Skipped(safe_name(names.get(tag), tag), tag, reason) for tag in gone]
-        # With one group for the whole lineup nobody can lose a place in Confirmed.
-        was_confirmed = {t: m for t, m in current.items() if m["group_id"] == conf_gid != sub_gid}
-        for tag, m in was_confirmed.items():
-            if tag not in picks and not m["locked"]:
-                await repo.set_member_group(db, roster["id"], tag, sub_gid, by_manager=True)
-                benched.append(safe_name(m["name"], tag))
-        for tags, gid in ((confirmed, conf_gid), (substitutes, sub_gid)):
+        leaving = await repo.out_of_lineup(db, current_roster, lineup, current.values(), picks)
+        for tag, gid in leaving.items():
+            m = current[tag]
+            await repo.set_member_group(db, roster["id"], tag, gid, by_manager=gid == lineup.substitutes)
+            dropped.append((safe_name(m["name"], tag), m["group_name"], groups[gid]))
+        for tags, gid in parts:
             todo = [t for t in tags if t in current and t not in held and current[t]["group_id"] != gid]
             if not todo:
                 continue
@@ -972,14 +989,15 @@ async def apply_suggestion(
         moved_from=[x for r in results for x in r.moved_from],
     )
     await _after_signup(bot, guild, current_roster, merged, roles, actor, as_manager=True)
-    if benched:
-        to, was_in = [groups[sub_gid]] * len(benched), [groups[conf_gid]] * len(benched)
-        await _log_change(bot, guild, current_roster, actor, "moved", benched, groups=to, was_in=was_in)
+    if dropped:
+        names, was_in, to = map(list, zip(*dropped, strict=True))
+        await _log_change(bot, guild, current_roster, actor, "moved", names, groups=to, was_in=was_in)
         await refresh_post(bot, roster["id"])
     done.counts = Counter(groups[gid] for tag, gid in picks.items() if placed.get(tag) == gid)
-    done.demoted = [safe_name(m["name"], t) for t, m in was_confirmed.items() if placed.get(t) == sub_gid]
+    places = {tag: groups.get(gid) for tag, gid in placed.items()}
+    done.down = steps_down(current, places, [groups[gid] for gid in lineup if gid is not None])
     done.errors += [x for r in results for x in r.errors]
-    done.changed = merged.changed or bool(benched)
+    done.changed = merged.changed or bool(dropped)
     return done
 
 
@@ -1904,7 +1922,11 @@ async def close_past_deadlines(bot, now: datetime) -> list[int]:
 SUGGEST_MAX_ROWS = 75  # three "Why?" menus, which leaves room for buttons below them
 SUGGEST_FACTOR_COLUMNS = 3
 SCORE_WIDTH = 3  # columns of a factor or the points: 0 to 100
-SUB_ONLY = "🔁"  # behind the name of who signed up as "Available to sub"
+SUB_ONLY = "🔁"  # behind the name of who only signed up as backup
+THREE_PARTS = (
+    "-# Rotators are in the team but don't start on day 1. Substitutes are backups: players who signed up "
+    "to sub, or for fewer than 7 days."
+)
 FACTOR_HEADS = {
     "cwl": "CWL",
     "war": "WAR",
@@ -1942,39 +1964,41 @@ def mark_meanings() -> dict[str, str]:
     """The marks behind a name in a suggestion: only for what a leader has to weigh before
     confirming somebody."""
     return {
-        SUB_ONLY: 'said "Available to sub"',
+        SUB_ONLY: "signed up as backup",
         ICONS["lock"]: "locked by a roster manager",
     }
 
 
 def candidate_marks(c: scoring.Candidate) -> list[str]:
     """A player's marks (see ``mark_meanings``)."""
-    applies = (repo.is_available_to_sub(c.group), c.locked)
+    applies = (c.backup, c.locked)
     return [mark for mark, applied in zip(mark_meanings(), applies, strict=True) if applied]
 
 
-def suggestion_order(
-    scored: Sequence[scoring.Scored], confirmed: Sequence[scoring.Scored], subs: Sequence[scoring.Scored]
-) -> list[scoring.Scored]:
-    """Picks first (Confirmed, then Substitutes, as picked), then everyone else by score."""
-    picked = {id(s) for s in (*confirmed, *subs)}
-    return [*confirmed, *subs, *(s for s in scored if id(s) not in picked)]
+Picked = repo.Lineup[Sequence[scoring.Scored]]
+
+
+def suggestion_order(scored: Sequence[scoring.Scored], picked: Picked) -> list[scoring.Scored]:
+    """The lineup first, part by part as picked, then everyone else by score."""
+    lineup = [s for part in picked for s in part]
+    ids = {id(s) for s in lineup}
+    return [*lineup, *(s for s in scored if id(s) not in ids)]
 
 
 def suggestion_sections(
     scored: Sequence[scoring.Scored],
-    confirmed: Sequence[scoring.Scored],
-    subs: Sequence[scoring.Scored],
+    picked: Picked,
     weights: Mapping[str, int],
     *,
-    size: int,
+    wanted: repo.Lineup[int | None],
     icons: bool,
     limit: int = SUGGEST_MAX_ROWS,
 ) -> list[list[str]]:
-    """The table: a row of column heads, then who's picked for Confirmed and Substitutes and who
+    """The table: a row of column heads, then who's picked for which part of the lineup and who
     isn't, each group under its heading and in rows like the roster post's. ``#`` is the place by
     points, the number the "Why?" menus have too; between it and the points are the three factors with
-    the highest weights (0-100, ``—`` = nothing recorded). Only the first ``limit`` rows."""
+    the highest weights (0-100, ``—`` = nothing recorded). Only the first ``limit`` rows. ``wanted``: how
+    many each part was to have, said where there are fewer (None: not said)."""
     factors = table_factors(weights)
     heads = ["#", *(FACTOR_HEADS[f] for f in factors), "PTS"]
     widths = [PLACE_WIDTH, *(max(SCORE_WIDTH, len(h)) for h in heads[1:])]
@@ -1990,14 +2014,15 @@ def suggestion_sections(
         name = " ".join([escape_markdown(cell_text(c.name, NAME_WIDTH)), *candidate_marks(c)])
         return box_row(c.town_hall, numbers, name, icons=icons)
 
-    rest = suggestion_order(scored, confirmed, subs)[len(confirmed) + len(subs) :]
+    rest = suggestion_order(scored, picked)[sum(map(len, picked)) :]
+    titles = ("Confirmed", "Rotators", "Substitutes", "Not picked")
     out = [[box_title(cells(heads), icons=icons)]]
     left = limit
-    for title, group in (("Confirmed", confirmed), ("Substitutes", subs), ("Not picked", rest)):
-        if not group or not left:
+    for title, group, number in zip(titles, (*picked, rest), (*wanted, None), strict=True):
+        if not (left if group else number):  # a part nobody is left for is named too
             continue
         locked = sum(s.candidate.locked for s in group)
-        count = f"{len(group)} of {size}" if group is confirmed and len(group) < size else str(len(group))
+        count = f"{len(group)} of {number}" if number and len(group) < number else str(len(group))
         heading = SEP.join([f"**{title}**", count, *([f"{locked} locked"] if locked else [])])
         out.append([heading, *(row(s) for s in group[:left])])
         left -= min(left, len(group))
@@ -2024,8 +2049,7 @@ class Suggestion:
 
     ranked: list[scoring.Scored]
     excluded: list[tuple[scoring.Candidate, str]]
-    confirmed: list[scoring.Scored]
-    substitutes: list[scoring.Scored]
+    picked: Picked
     setting: weights_mod.ScoringSetting
     seasons: list[str]
     counts: tuple[int, int]  # (CWL wars, regular wars) on record for the pool
@@ -2034,7 +2058,7 @@ class Suggestion:
 
     @property
     def locked_confirmed(self) -> int:
-        return sum(s.candidate.locked for s in self.confirmed)
+        return sum(s.candidate.locked for s in self.picked.confirmed)
 
 
 async def look_up_cwl(
@@ -2058,6 +2082,7 @@ async def build_suggestion(
     *,
     size: int,
     substitutes: int,
+    rotators: int | None = None,
     cwl_seasons: int,
     setting: weights_mod.ScoringSetting,
     now: datetime,
@@ -2067,6 +2092,8 @@ async def build_suggestion(
     db = bot.db
     rows = await repo.suggestion_candidate_rows(db, roster)
     candidates = [scoring.Candidate.from_row(r) for r in rows]
+    for c, r in zip(candidates, rows, strict=True):
+        c.backup = repo.only_backup(roster, r)
     links = await db.links_for_tags([c.tag for c in candidates])
     others = {} if roster["allow_multi_signup"] else await repo.tags_on_other_rosters(db, roster)
     eligible, excluded = scoring.split_eligible(roster, candidates, linked=links, other_rosters=others)
@@ -2083,9 +2110,11 @@ async def build_suggestion(
     ranked = scoring.score_candidates(
         eligible, histories, now, setting.weights, roster_clan_tag=roster["clan_tag"], clan_tracked=tracked
     )
-    conf_gid, sub_gid = await repo.find_suggestion_groups(db, roster["id"])
-    confirmed, subs = scoring.pick(ranked, size, substitutes, confirmed_gid=conf_gid, substitute_gid=sub_gid)
-    shown = suggestion_order(ranked, confirmed, subs)[:SUGGEST_MAX_ROWS]
+    if roster["category"] == "cwl" and rotators is None:
+        rotators = scoring.default_rotators(size)
+    lineup = await repo.find_lineup(db, roster)
+    picked = scoring.pick(ranked, size, substitutes, groups=lineup, rotators=rotators)
+    shown = suggestion_order(ranked, picked)[:SUGGEST_MAX_ROWS]
     # The stars won in any clan: in the last CWLs, also those we have no lineup of, and in the ones the
     # score rests on. This month's comes on top while it's on, for who has stars in it already.
     month = cwl_season_id(now)
@@ -2094,7 +2123,7 @@ async def build_suggestion(
     elsewhere = await cwl_stars.season_stars(db, [s.candidate.tag for s in shown], months)
     if playing:
         elsewhere = {t: [(m, n) for m, n in stars if n or m != month] for t, stars in elsewhere.items()}
-    return Suggestion(ranked, excluded, confirmed, subs, setting, seasons, counts, elsewhere, unanswered)
+    return Suggestion(ranked, excluded, picked, setting, seasons, counts, elsewhere, unanswered)
 
 
 def recent_months(now: datetime, count: int) -> list[str]:
@@ -2117,7 +2146,12 @@ def season_names(seasons: Iterable[str]) -> str:
 
 
 def suggestion_head(
-    scored: Sequence[scoring.Scored], counts: tuple[int, int], size: int, locked_confirmed: int
+    scored: Sequence[scoring.Scored],
+    counts: tuple[int, int],
+    size: int,
+    locked_confirmed: int,
+    *,
+    rotators: bool = False,
 ) -> list[str]:
     """The lines above the table: who there is to choose from, and what the marks in it mean."""
     lines = [
@@ -2131,6 +2165,8 @@ def suggestion_head(
         lines.append(f"-# {locked_confirmed} locked players are already in Confirmed (size {size})")
     used = {mark for s in scored for mark in candidate_marks(s.candidate)}
     lines += [f"-# {mark} {meaning}" for mark, meaning in mark_meanings().items() if mark in used]
+    if rotators and scored:
+        lines.append(THREE_PARTS)
     return lines
 
 
@@ -2146,17 +2182,20 @@ def render_suggestion_embeds(
     seasons: Sequence[str],
     locked_confirmed: int,
     color: discord.Color | None,
-    picked: tuple[Sequence[scoring.Scored], Sequence[scoring.Scored]] | None = None,
+    rotators: int | None = None,
+    picked: Picked | None = None,
     show_scoring: bool = True,
     cwl_unanswered: int = 0,
 ) -> list[discord.Embed]:
     """Pure: the ranked suggestion table plus how the score works and who was left out.
-    ``picked``: (Confirmed, Substitutes) from ``scoring.pick``; by score when not given.
+    ``picked``: from ``scoring.pick``; by score when not given. ``rotators``: how many were asked for on a
+    CWL roster.
     ``locked_confirmed``: locked players already in Confirmed (a note when more than ``size``).
     ``show_scoring``: for a roster manager, so with the preset and weights (a clan's priorities
     aren't shown to members) and what to do about players who aren't eligible, or whose CWL couldn't be
     looked up (``cwl_unanswered``)."""
-    confirmed, subs = picked or (scored[:size], scored[size : size + substitutes])
+    picked = picked or repo.Lineup(scored[:size], [], scored[size : size + substitutes])
+    wanted = repo.Lineup(size, rotators, None if rotators is None else substitutes)
     fields = [("How the score works", scoring_text(setting, seasons, show_scoring=show_scoring))]
     if excluded:
         left_out = [Skipped(safe_name(c.name, c.tag), c.tag, reason) for c, reason in excluded]
@@ -2164,7 +2203,7 @@ def render_suggestion_embeds(
 
     title = clip(f"Suggested lineup · {md_name(roster['name'])}", 256)
     room = EMBED_LIMIT - len(title) - sum(len(name) + len(value) for name, value in fields)
-    head = suggestion_head(scored, counts, size, locked_confirmed)
+    head = suggestion_head(scored, counts, size, locked_confirmed, rotators=rotators is not None)
     if cwl_unanswered and show_scoring:
         head.append(
             f"{ICONS['warning']} ClashKing didn't answer for {_count(cwl_unanswered, 'player')}. "
@@ -2178,7 +2217,7 @@ def render_suggestion_embeds(
     icons = [(True, rows)] if rows and th_icons(s.candidate.town_hall for s in scored) else []
     for with_icons, limit in [*icons, *((False, n) for n in range(rows, 0, -1))]:
         table = suggestion_sections(
-            scored, confirmed, subs, setting.weights, size=size, icons=with_icons, limit=limit
+            scored, picked, setting.weights, wanted=wanted, icons=with_icons, limit=limit
         )
         first = min(room, DESCRIPTION_LIMIT) - len(top)
         blocks = pack_sections(first, shorten_icons(table, first), DESCRIPTION_LIMIT)
@@ -2215,36 +2254,32 @@ def scoring_text(
     return "\n".join(lines)[:FIELD_LIMIT]
 
 
-async def apply_question(
-    db, roster, confirmed: Sequence[scoring.Scored], substitutes: Sequence[scoring.Scored]
-) -> str:
+async def apply_question(db, roster, picked: Picked) -> str:
     """What is asked before a suggested lineup is applied, from the signups as they are now: where the
-    picks go and which of them stay where they are, who only offered to sub, who isn't on the roster any
-    more, and who leaves Confirmed. The groups have the names the roster gives them."""
+    picks go and which of them stay where they are, who is a backup and still in the team, who isn't on
+    the roster any more, and who loses their place. The groups have the names the roster gives them."""
     signups = {m["player_tag"]: m for m in await repo.list_members(db, roster["id"])}
-    first, second = await repo.suggestion_group_names(db, roster["id"])
-    names = {
-        s.candidate.tag: safe_name(s.candidate.name, s.candidate.tag) for s in (*confirmed, *substitutes)
-    }
-    picks = {s.candidate.tag: first for s in confirmed} | {s.candidate.tag: second for s in substitutes}
+    groups = await repo.lineup_names(db, roster)
+    first = groups.confirmed
+    names = {s.candidate.tag: safe_name(s.candidate.name, s.candidate.tag) for part in picked for s in part}
+    picks = {s.candidate.tag: g for part, g in zip(picked, groups, strict=True) for s in part}
     held = held_back(signups, picks)
     goes = Counter(group for tag, group in picks.items() if tag in signups and tag not in held)
     gone = [name for tag, name in names.items() if tag not in signups]
-    stand_ins, leaving = [], []
-    if first != second:  # else the whole lineup goes to Substitutes: nobody is confirmed or loses a place
-        stand_ins = [
-            names[tag]
-            for tag, group in picks.items()
-            if group == first
-            and tag in signups
-            and tag not in held
-            and repo.is_available_to_sub(signups[tag]["group_name"])
-        ]
-        leaving = [
-            safe_name(m["name"], tag)
-            for tag, m in signups.items()
-            if m["group_name"] == first and picks.get(tag) != first and not m["locked"]
-        ]
+    stand_ins = [
+        names[tag]
+        for tag, group in picks.items()
+        if group == first != groups.substitutes  # else everybody goes to Substitutes, and nobody is confirmed
+        and tag in signups
+        and tag not in held
+        and repo.only_backup(roster, signups[tag])
+    ]
+    ids = {g["id"]: g["name"] for g in await repo.list_groups(db, roster["id"])}
+    lineup = await repo.find_lineup(db, roster)
+    leaving = await repo.out_of_lineup(db, roster, lineup, signups.values(), picks)
+    places = {tag: ids.get(gid, groups.substitutes) for tag, gid in leaving.items()}
+    places |= {tag: group for tag, group in picks.items() if tag not in held}
+    down = steps_down(signups, places, groups)
     lines = [f"Apply this lineup to **{md_name(roster['name'])}**?"]
     if goes:
         lines.append(SEP.join(f"**{n}** → {md_name(group)}" for group, n in goes.items()))
@@ -2254,12 +2289,14 @@ async def apply_question(
     lines.append("")
     if stand_ins:
         n = f"{SUB_ONLY} **{len(stand_ins)}** for {md_name(first)}"
-        lines.append(f'{n} said "Available to sub": {names_text(stand_ins, 300)}')
+        lines.append(f"{n} signed up as backup: {names_text(stand_ins, 300)}")
     if gone:
         lines.append(f"No longer on the roster, so left out: {names_text(gone, 300)}")
-    if leaving:
-        n = f"{arrow('down')} **{len(leaving)}** move{'s' if len(leaving) == 1 else ''}"
-        lines.append(f"{n} from {md_name(first)} to {md_name(second)}: {names_text(leaving, 300)}")
+    for (was, to), who in down.items():
+        one = len(who) == 1
+        way = f"move{'s' if one else ''} from {md_name(was)}" if was else f"go{'es' if one else ''} back"
+        text = names_text(who, 600 // len(down))
+        lines.append(f"{arrow('down')} **{len(who)}** {way} to {md_name(to)}: {text}")
     lines.append("-# Nobody is removed, and locked players stay where they are.")
     return "\n".join(lines)
 
@@ -2450,9 +2487,10 @@ def signup_line(c: scoring.Candidate) -> str:
     players up too, and nothing that is stored tells the two apart."""
     if not c.group:
         return "Signed up, in no group"
+    mark = f"{SUB_ONLY} " if c.backup else ""
     if c.placed_by_manager:
-        return f"Put in **{md_name(c.group)}** by a roster manager"
-    mark = f"{SUB_ONLY} " if repo.is_available_to_sub(c.group) else ""
+        said = f"{SEP}signed up: {mark}**{md_name(c.answer)}**" if c.answer not in (None, c.group) else ""
+        return f"Put in **{md_name(c.group)}** by a roster manager{said}"
     return f"{mark}Signed up: **{md_name(c.group)}**"
 
 
@@ -2552,7 +2590,7 @@ class SuggestView(EphemeralView):
         super().__init__(timeout=timeout)
         self.suggestion = suggestion
         self.color = color
-        shown = suggestion_order(suggestion.ranked, suggestion.confirmed, suggestion.substitutes)
+        shown = suggestion_order(suggestion.ranked, suggestion.picked)
         self.shown = shown[:SUGGEST_MAX_ROWS]
         self.ranks = {s.candidate.tag: i for i, s in enumerate(suggestion.ranked, 1)}
         for options, title in zip(

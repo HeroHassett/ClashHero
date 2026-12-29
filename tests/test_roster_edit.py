@@ -48,9 +48,12 @@ def test_a_player_copied_to_another_list_moves_there():
 # ------------------------------------------------------------------ the form
 
 
-async def filled(db, **kw):
-    """A CWL roster of four players who may be added without a link: two for all days, one substitute."""
+async def filled(db, *, without=None, **kw):
+    """A CWL roster of four players who may be added without a link: two for all days, one substitute.
+    ``without``: a group it doesn't have. Six are one too many for a form."""
     rid = await make(db, allow_unlinked=True, **kw)
+    if without:
+        await repo.delete_group(db, (await group_ids(db, rid))[without])
     gids = await group_ids(db, rid)
     for tag, name in ((A, "Ann"), (B, "Bo"), (C, "Cy"), (D, "Di")):
         await add_player(db, tag, name=name)
@@ -92,10 +95,10 @@ async def test_the_gear_opens_a_box_per_group_with_its_players(db, roster_manage
     assert form.title == "Players · CWL"
     assert boxes(form) == {
         "Confirmed": "",
+        "Rotators": "",
         "Substitutes": "",
         ALL7: f"{A} Ann\n{B} Bo",
         SUB: f"{C} Cy",
-        OUT: "",
     }
     assert form.children[0].description == edit.HOW and form.children[1].description is None
 
@@ -122,7 +125,7 @@ async def press_raw(button, it):
 
 
 async def test_nothing_is_saved_before_the_press(db, roster_managers):  # noqa: F811
-    rid, gids = await filled(db)
+    rid, gids = await filled(db, without="Rotators")
     channel = FakeChannel(77)
     bot = FakeBot(db, [channel])
     await views.post_roster(bot, await repo.get_roster(db, rid), channel)
@@ -236,7 +239,7 @@ async def test_a_failed_save_can_be_tried_again(db, roster_managers, monkeypatch
 
 
 async def test_who_steps_out_frees_a_place_for_who_comes_in(db, roster_managers):  # noqa: F811
-    rid, _ = await filled(db, max_members=3)  # full
+    rid, _ = await filled(db, without="Rotators", max_members=3)  # full
     bot = FakeBot(db)
     asked = await send(await open_form(bot, rid), bot, Available_all=f"{A}\n{B}\n{D}", Available_to="", Not=C)
     done = (await click(asked.original_edits[-1]["view"], "Save", bot)).original_edits[-1]
@@ -245,7 +248,7 @@ async def test_who_steps_out_frees_a_place_for_who_comes_in(db, roster_managers)
 
 
 async def test_a_group_deleted_meanwhile_changes_nothing(db, roster_managers):  # noqa: F811
-    rid, gids = await filled(db)
+    rid, gids = await filled(db, without="Rotators")
     bot = FakeBot(db)
     asked = await send(await open_form(bot, rid), bot, Available_all="", Not=A)
     await repo.delete_group(db, gids[OUT])
@@ -260,7 +263,7 @@ async def test_more_groups_than_boxes_are_picked_first(db, roster_managers):  # 
     bot = FakeBot(db)
     it = await press(views.EditButton(rid), FakeInteraction(bot))
     (menu,) = it.response.last("send")["view"].children
-    assert (menu.min_values, menu.max_values, len(menu.options)) == (1, 5, 6)
+    assert (menu.min_values, menu.max_values, len(menu.options)) == (1, 5, 7)
     menu._values = [str(gids[ALL7]), str(extra)]
     picked = FakeInteraction(bot)
     await menu.callback(picked)

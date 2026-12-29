@@ -533,7 +533,7 @@ def suggested(ranked, picked, *, preset="cwl_first", manager=True, **kw):
         {"name": kw.pop("name", "January CWL"), "clan_tag": "#C"},
         ranked,
         kw.pop("excluded", []),
-        picked=picked,
+        picked=repo.Lineup(picked[0], [], picked[1]),
         show_scoring=manager,
         **args | kw,
     )
@@ -560,7 +560,8 @@ def test_a_suggestion_has_rows_like_the_roster_post(monkeypatch):
         S.Candidate("#LOW", "Low", 15, 200, **signed),
         S.Candidate("#LOCK", "Locked", 14, 100, locked=True, group="Confirmed", group_id=1),
     ])  # fmt: skip
-    (e,) = suggested(ranked, S.pick(ranked, 2, 1, confirmed_gid=1, substitute_gid=2), size=3)
+    top, _, subs = S.pick(ranked, 2, 1, groups=S.Lineup(1, None, 2))
+    (e,) = suggested(ranked, (top, subs), size=3)
 
     def row(place):
         c, strength = ranked[place - 1].candidate, round(100 * ranked[place - 1].parts["strength"])
@@ -636,11 +637,11 @@ def test_a_suggestion_marks_only_what_a_leader_has_to_weigh(monkeypatch):
         return [x.rsplit("` ", 1)[1] for x in table([e]) if x.startswith("<:th")], notes
 
     all_days = S.Candidate("#A", "Ace", 17, 400, group="Available all 7 days")
-    sub = S.Candidate("#B", "Bo", 16, 300, group="available to sub ")  # as managers type it
+    sub = S.Candidate("#B", "Bo", 16, 300, group="Available to sub", backup=True)
     locked = S.Candidate("#D", "Dee", 14, 100, locked=True, group="Confirmed")
     # a line for each mark, always in this order: on a phone one long line would tear a mark from its text
     explained = [
-        '-# 🔁 said "Available to sub"',
+        "-# 🔁 signed up as backup",
         "-# 🔒 locked by a roster manager",
     ]
     assert shown(all_days, sub, locked) == (["Ace", "Bo 🔁", "Dee 🔒"], explained)
@@ -648,7 +649,7 @@ def test_a_suggestion_marks_only_what_a_leader_has_to_weigh(monkeypatch):
     locked.town_hall = sub.town_hall = 17
     assert shown(locked, sub)[1] == explained
     # only the marks that occur are explained
-    assert shown(all_days, sub) == (["Ace", "Bo 🔁"], ['-# 🔁 said "Available to sub"'])
+    assert shown(all_days, sub) == (["Ace", "Bo 🔁"], ["-# 🔁 signed up as backup"])
     assert shown(all_days) == (["Ace"], [])
 
 
@@ -666,7 +667,7 @@ def test_a_suggestion_lists_all_65_players(name, answers, icons):
     ranked = _scored(cands)
     low = repo.check_eligibility({"min_th": 14, "max_th": None, "min_heroes": None}, 12, 0)
     excluded = [(S.Candidate(f"#X{i}", f"Low {i}", 12), low) for i in range(30)]
-    embeds = suggested(ranked, (ranked[:30], ranked[30:40]), excluded=excluded)
+    embeds = suggested(ranked, (ranked[:30], ranked[30:40]), excluded=excluded, rotators=4)
     assert sum(len(e) for e in embeds) <= 6000 and len(embeds) <= 10
     assert all(len(e.description) <= 4096 for e in embeds)
     text = "\n".join(e.description for e in embeds)
@@ -679,8 +680,8 @@ def test_a_suggestion_lists_all_65_players(name, answers, icons):
 def _suggestion(ranked, size, substitutes):
     from clashhero.repos.roster_weights import preset_setting
 
-    picked = (ranked[:size], ranked[size : size + substitutes])
-    return views.Suggestion(ranked, [], *picked, preset_setting("cwl_first"), ["2026-12"], (11, 6))
+    picked = repo.Lineup(ranked[:size], [], ranked[size : size + substitutes])
+    return views.Suggestion(ranked, [], picked, preset_setting("cwl_first"), ["2026-12"], (11, 6))
 
 
 def test_the_numbers_of_a_suggestion_are_those_of_the_why_menus():
@@ -689,9 +690,8 @@ def test_the_numbers_of_a_suggestion_are_those_of_the_why_menus():
     ranked = _scored([S.Candidate(f"#P{i:02}", f"Player {i}", 17, 400 - 9 * i) for i in range(30)])
     ranked[20].candidate.locked = True  # picked first, though 20 others have more points
     suggestion = _suggestion(ranked, 5, 2)
-    suggestion.confirmed = [ranked[20], *ranked[:4]]
-    suggestion.substitutes = ranked[4:6]
-    lines = table(suggested(ranked, (suggestion.confirmed, suggestion.substitutes)))
+    suggestion.picked = repo.Lineup([ranked[20], *ranked[:4]], [], ranked[4:6])
+    lines = table(suggested(ranked, (suggestion.picked.confirmed, suggestion.picked.substitutes)))
     in_table = [
         (f"{box.split()[1]}. {name}", box.split()[-1])
         for box, name in re.findall(r"`([^`]+)` (Player \d+)", "\n".join(lines))
@@ -813,7 +813,7 @@ def test_why_says_where_the_player_signed_up():
                                   elsewhere=[], seasons=[], color=None)  # fmt: skip
         return e.description.split("\n")[1]
 
-    assert second_line(group="Available to sub") == "🔁 Signed up: **Available to sub**"
+    assert second_line(group="Available to sub", backup=True) == "🔁 Signed up: **Available to sub**"
     assert second_line(group="Available *all*") == r"Signed up: **Available \*all\***"
     placed = {"group": "Confirmed", "placed_by_manager": True}
     assert second_line(**placed) == "Put in **Confirmed** by a roster manager"
