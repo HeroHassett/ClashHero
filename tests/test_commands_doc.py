@@ -1,7 +1,7 @@
 import re
 from pathlib import Path
 
-from clashhero.commands_doc import build
+from clashhero.commands_doc import GUIDES, build
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,6 +35,13 @@ async def test_commands_for_managers_have_a_lock():
     page = await build()
     assert re.search(r"^\| `/roster create .*` \| 🔒 ", page, re.MULTILINE)
     assert re.search(r"^\| `/roster signup .*` \| (?!🔒)", page, re.MULTILINE)
+
+
+async def test_a_topic_with_a_guide_links_to_it():
+    page = await build()
+    for topic, (name, file) in GUIDES.items():
+        section = page.split(f"\n## {topic}\n")[1].split("\n## ")[0]
+        assert f"[{name}]({file}.md)" in section and (ROOT / "docs" / f"{file}.md").is_file()
 
 
 async def test_every_command_named_in_the_guides_exists():

@@ -11,7 +11,7 @@ from clashhero import commands_doc as doc
 from clashhero.bot import ClashHeroBot, discover_extensions
 from clashhero.cogs import army
 from clashhero.config import Config
-from clashhero.constants import COMMANDS_URL
+from clashhero.constants import COMMANDS_URL, WEBSITE_URL
 from clashhero.repos import reminders
 from clashhero.utils.style import embed_pages
 
@@ -388,6 +388,28 @@ async def test_the_link_to_the_website_outlives_the_menu(bot, topic):
     if topic:
         await view.show(interaction(bot), topic)
     await view.on_timeout()
-    [link] = [item for item in view.children if getattr(item, "url", None)]
+    link = view.children[-1]
     assert link.url == COMMANDS_URL and not link.disabled
     assert all(select.disabled for select in view.selects)
+
+
+@pytest.mark.parametrize(
+    ("topic", "guides"),
+    [
+        (None, ["CWL guide", "Push event guide"]),  # the first page
+        ("Clan War League", ["CWL guide"]),
+        ("Rosters", ["CWL guide"]),
+        ("Bases", ["CWL guide"]),
+        ("Push events", ["Push event guide"]),
+        ("Logs", []),
+    ],
+)
+async def test_a_guide_is_one_press_away(bot, topic, guides):
+    view = army.HelpView(bot, doc.sections(bot))
+    if topic:
+        await view.show(interaction(bot), topic)
+    links = [item for item in view.children if getattr(item, "url", None)]
+    assert [b.label for b in links] == [*guides, "All commands on the website"]
+    for button in links[:-1]:
+        page = button.url.removeprefix(WEBSITE_URL)
+        assert (Path(__file__).parents[1] / "docs" / f"{page}.md").is_file()
