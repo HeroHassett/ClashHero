@@ -24,11 +24,11 @@ LABELS = {
 }
 # What each factor measures, for the scoring panel and the breakdown.
 EXPLAIN = {
-    "cwl": "Attack quality in recent CWL seasons: stars, destruction, hitting up",
-    "war": "Attack quality in regular wars of the last 180 days",
+    "cwl": "Average attack in recent CWLs: stars, destruction, and how high the league was",
+    "war": "Average attack in regular wars of the last 180 days: stars and destruction",
     "strength": "Town Hall, hero levels against the max, and not rushed",
     "reliability": "Attacks used out of attacks available (a missed CWL hit counts double)",
-    "legend": "Legend League tier, then trophies",
+    "legend": "Average ranked attack of the last 30 days: stars, destruction, and the tier",
     "home": "In the roster's clan now, and for how long",
     "activity": "Days since last seen",
 }

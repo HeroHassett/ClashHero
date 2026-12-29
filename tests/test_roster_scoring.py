@@ -5,6 +5,7 @@ import pytest
 from clashhero.repos import roster_scoring as S
 from clashhero.repos import roster_weights as W
 from clashhero.repos.roster_weights import FACTORS, PRESETS
+from clashhero.utils.cwl_leagues import RULES
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
 CWL_FIRST = PRESETS["cwl_first"][1]
@@ -248,35 +249,150 @@ def test_history_factors_rank_proven_over_unknown_over_poor():
     assert all(0 <= s.score <= 100 for s in ranked)
 
 
-def test_legend_tier_first_then_trophies():
-    pool = [
-        cand("#F", league="Electro League 33", legend_finish=5600),
-        cand("#A", league="Legend League I", trophies=5300),
-        cand("#B", league="Legend I", trophies=5100),
-        cand("#C", league="Legend League II"),
-        cand("#D", league="Legend League III"),
-        cand("#E", league="Titan League 27"),
+def cwl_attacks(**players):
+    """Histories from CWL attacks: tag -> [(league, stars, destruction), ...]."""
+    rows = [
+        {"attacker_tag": f"#{tag}", "stars": stars, "destruction": destruction, "attacker_th": 18,
+         "defender_th": 18, "war_type": "cwl", "cwl_season": "2026-10", "preparation_start": None,
+         "league": league}
+        for tag, attacks in players.items() for league, stars, destruction in attacks
+    ]  # fmt: skip
+    return S.build_histories(rows, [], cwl_seasons=["2026-10"], since=NOW)
+
+
+def cwl_parts(*without, **players):
+    pool = [cand(f"#{tag}") for tag in (*players, *without)]
+    return by_tag(score(pool, cwl_attacks(**players)), "cwl")
+
+
+LEGEND, TITAN_1, CRYSTAL_1 = "Legend League", "Titan League I", "Crystal League I"
+PERFECT_WEEK, AVERAGE_WEEK = [(3, 100)] * 7, [(3, 100)] * 4 + [(2, 80)] * 3
+
+
+def week(league, attacks):
+    return [(league, *attack) for attack in attacks]
+
+
+@pytest.mark.parametrize("lower", [*list(RULES)[:-1], "Unranked"])
+def test_20_stars_in_legend_league_beat_21_in_any_lower_one(lower):
+    twenty = [(3, 100)] * 6 + [(2, 50)]  # the least that 20 stars can be
+    parts = cwl_parts(TOP=week(LEGEND, twenty), LOW=week(lower, PERFECT_WEEK))
+    assert parts["#TOP"] > parts["#LOW"]
+
+
+def test_cwl_goes_by_the_average_day_not_the_total():
+    parts = cwl_parts(
+        SIX=week(TITAN_1, [(3, 100)] * 6),  # 18 stars in 6 days
+        SEVEN=week(TITAN_1, [(3, 100)] * 6 + [(2, 90)]),  # 20 in 7
+        ONE=week(TITAN_1, [(3, 100)]),  # one perfect day proves less
+        **{name: week(TITAN_1, AVERAGE_WEEK) for name in ("AVG1", "AVG2", "AVG3")},
+    )
+    assert parts["#SIX"] > parts["#SEVEN"] > parts["#ONE"]
+
+
+def test_more_destruction_wins_at_the_same_stars():
+    def attacks(destruction):
+        return week(LEGEND, [(3, 100)] * 3 + [(2, destruction)] * 2)  # 2.6 stars a day
+
+    parts = cwl_parts(HIGH=attacks(95), LOW=attacks(70))
+    assert parts["#HIGH"] > parts["#LOW"]
+
+
+def test_the_league_makes_no_difference_when_all_played_in_the_same():
+    def pool(league):
+        return cwl_parts("NEW", A=week(league, PERFECT_WEEK), B=week(league, [(2, 80)] * 7))
+
+    assert pool(LEGEND) == pytest.approx(pool(CRYSTAL_1))
+    assert pool(LEGEND) == pytest.approx(pool(None))
+
+
+def test_each_cwl_attack_counts_in_its_own_league():
+    parts = cwl_parts(
+        TOP=week(LEGEND, PERFECT_WEEK),
+        BOTH=week(LEGEND, [(3, 100)] * 4) + week(CRYSTAL_1, [(3, 100)] * 3),
+        LOW=week(CRYSTAL_1, PERFECT_WEEK),
+    )
+    assert parts["#TOP"] > parts["#BOTH"] > parts["#LOW"]
+
+
+def test_good_days_in_a_lower_league_never_hurt():
+    parts = [
+        cwl_parts(TOP=week(LEGEND, AVERAGE_WEEK), LOW=week(CRYSTAL_1, [(3, 100)] * n))["#LOW"]
+        for n in range(1, 8)
     ]
-    parts = by_tag(score(pool, weights=PRESETS["legends"][1]), "legend")
-    assert parts == pytest.approx({"#F": 1.0, "#A": 0.8, "#B": 0.6, "#C": 0.4, "#D": 0.2, "#E": 0.0})
+    assert parts == sorted(parts) and parts[0] < parts[-1]
 
 
-def test_legend_one_best_of_trophies_and_finish_and_ties():
+def test_nobody_without_cwl_attacks_beats_a_good_record():
+    """They count as average in the lowest league the others played in."""
+    top = {"A": week(LEGEND, AVERAGE_WEEK), "B": week(LEGEND, AVERAGE_WEEK)}
+    parts = cwl_parts("NEW", GOOD=week(CRYSTAL_1, PERFECT_WEEK), **top)
+    assert parts["#A"] > parts["#GOOD"] > parts["#NEW"]
+    same = cwl_parts("NEW", BAD=week(LEGEND, [(2, 60)] * 7), **top)  # all in one league
+    assert same["#NEW"] == pytest.approx(same["#A"]) and same["#NEW"] > same["#BAD"]
+
+
+def test_a_league_nobody_knows_counts_as_a_usual_one():
+    players = dict(
+        A=week(LEGEND, PERFECT_WEEK), B=week(LEGEND, PERFECT_WEEK), C=week(CRYSTAL_1, PERFECT_WEEK)
+    )
+    parts = cwl_parts(X=week(None, PERFECT_WEEK), Y=week("Diamond League", PERFECT_WEEK), **players)
+    assert parts["#X"] == parts["#Y"] == pytest.approx(parts["#A"])
+
+
+def legend_attacks(*attacks):
+    out = S.Attacks()
+    for stars, destruction in attacks:
+        out.add(stars, destruction, S.attack_quality(stars, destruction))
+    return out
+
+
+GOOD, FAIR = [(3, 100)] * 6 + [(2, 90)] * 2, [(3, 100)] * 4 + [(2, 80)] * 4
+
+
+def test_legend_goes_by_attacks_only():
+    pool = [cand(t, league="Legend League I") for t in ("#GOOD", "#FAIR", "#LOWPCT")]
+    hist = {
+        "#GOOD": S.History(legend_top=legend_attacks(*GOOD)),
+        "#FAIR": S.History(legend_top=legend_attacks(*FAIR)),
+        "#LOWPCT": S.History(legend_top=legend_attacks(*[(3, 100)] * 4, *[(2, 55)] * 4)),  # the same stars
+    }
+    parts = by_tag(score(pool, hist, PRESETS["legends"][1]), "legend")
+    assert parts["#GOOD"] > parts["#FAIR"] > parts["#LOWPCT"]
+
+
+def test_the_same_legend_attacks_count_less_in_a_lower_league():
+    leagues = ("Legend I", "Legend League II", "Legend League III", "Electro League 33", "Dragon League 28")
+    pool = [cand(f"#{n}", league=league) for n, league in enumerate(leagues)]
+    hist = {c.tag: S.History(legend_below=legend_attacks(*FAIR)) for c in pool[1:]}
+    hist["#0"] = S.History(legend_top=legend_attacks(*FAIR))
+    parts = [by_tag(score(pool, hist), "legend")[c.tag] for c in pool]
+    assert parts == sorted(parts, reverse=True) and len(set(parts)) == 5 and parts[-1] > 0
+    assert parts[1] == pytest.approx(0.9 * parts[0])
+
+
+def test_legend_attacks_before_a_promotion_count_as_the_league_below():
+    pool = [cand("#UP", league="Legend League I"), cand("#TWO", league="Legend League II")]
+    hist = {c.tag: S.History(legend_below=legend_attacks(*FAIR)) for c in pool}
+    parts = by_tag(score(pool, hist), "legend")
+    assert parts["#UP"] == pytest.approx(parts["#TWO"])
+
+
+def test_legend_without_attacks():
     pool = [
-        cand("#UP", league="Legend League I", trophies=5000, legend_finish=5500),
-        cand("#TIE", league="Legend League I", trophies=5500),
-        cand("#LOW", league="Legend League I", trophies=4000),
-        cand("#ONLY2", league="Legend League II", trophies=4900),
+        cand("#A", league="Legend League I"),
+        cand("#NEW", league="Legend League I"),  # none recorded: the usual attacks in their league
+        cand("#LOW", league="Titan League 27"),
+        cand("#UNREAD", league=None),  # like the lowest tier the others attacked in
     ]
-    parts = by_tag(score(pool), "legend")
-    assert parts == pytest.approx({"#UP": 1.0, "#TIE": 1.0, "#LOW": 0.6, "#ONLY2": 0.4})
-    one = by_tag(score([cand("#SOLO", league="Legend League I", trophies=5000)]), "legend")
-    assert one == {"#SOLO": 1.0}
-
-
-def test_legend_neutral_when_nobody_plays_legends():
-    out = score([cand("#A", league="Titan League 27"), cand("#B", league=None)])
-    assert all(s.parts["legend"] == 0.5 and "legend" in s.no_data for s in out)
+    out = {s.candidate.tag: s for s in score(pool, {"#A": S.History(legend_top=legend_attacks(*FAIR))})}
+    assert out["#NEW"].parts["legend"] == pytest.approx(out["#A"].parts["legend"])
+    assert "legend" in out["#NEW"].no_data and "legend" not in out["#A"].no_data
+    assert out["#LOW"].parts["legend"] == 0 and "legend" not in out["#LOW"].no_data
+    assert out["#UNREAD"].parts["legend"] == out["#NEW"].parts["legend"]
+    assert "legend" in out["#UNREAD"].no_data
+    everyone = score(pool)  # nobody has attacks on record: it decides nothing
+    assert all(s.parts["legend"] == 0.5 and "legend" in s.no_data for s in everyone)
 
 
 def test_home_clan_credit():
@@ -413,29 +529,59 @@ def test_candidate_from_row():
     )
     assert (c.locked, c.group_id, c.hero_pct, c.league) == (False, None, None, None)
     full = S.Candidate.from_row(
-        {**row, "group_id": 3, "locked": 1, "clan_tag": "#C", "trophies": 5100, "league": "Legend League I",
+        {**row, "group_id": 3, "locked": 1, "clan_tag": "#C", "league": "Legend League I",
          "hero_pct": 0.8, "rushed_pct": 0.05}
     )  # fmt: skip
-    assert (full.group_id, full.locked, full.clan_tag, full.trophies) == (3, True, "#C", 5100)
+    assert (full.group_id, full.locked, full.clan_tag) == (3, True, "#C")
     assert (full.league, full.hero_pct, full.rushed_pct) == ("Legend League I", 0.8, 0.05)
 
 
 # ------------------------------------------------------------------ pool loaders
 
 
-async def test_legend_finishes_reads_only_the_latest_season(db):
+async def test_legend_attacks_of_the_last_30_days_without_today(db):
+    """It's November 7, 12:00 UTC: that day's attacks may not all be made yet."""
     rows = [
-        ("v2-2026-09-28T05:00:00Z", "#A", 1, 5900),
-        ("v2-2026-10-26T05:00:00Z", "#A", 3, 5400),
-        ("v2-2026-10-26T05:00:00Z", "#B", 9, 5100),
-        ("v2-2026-09-28T05:00:00Z", "#OLD", 2, 5800),  # only in an older season
+        ("2026-11-07", "attack", 0, 20, "legend"),  # today
+        ("2026-11-06", "attack", 3, 100, "legend"),
+        ("2026-11-06", "defense", 0, 10, "legend"),  # what others did to them never counts
+        ("2026-10-08", "attack", 2, 80, "ranked"),  # before a promotion
+        ("2026-10-07", "attack", 0, 20, "ranked"),  # over 30 days ago
+        ("2026-11-05", "attack", None, None, "legend"),  # only the trophies are known
     ]
-    for r in rows:
+    for day, kind, stars, destruction, battle in rows:
         await db.execute(
-            "INSERT INTO season_finishes (season_id, player_tag, rank, trophies) VALUES (?,?,?,?)", r
+            "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+            "occurred_at, battle_type, stars, destruction) VALUES ('#A', ?, 's', ?, 30, 5000, ?, ?, ?, ?)",
+            (day, kind, f"{day}T10:00:00+00:00", battle, stars, destruction),
         )
-    assert await S.legend_finishes(db, ["#A", "#B", "#OLD", "#NONE"]) == {"#A": 5400, "#B": 5100}
-    assert await S.legend_finishes(db, []) == {}
+    h = (await S.load_histories(db, ["#A", "#B"], now=NOW))[0]["#A"]
+    assert (h.legend_top.count, h.legend_top.stars, h.legend_top.destruction) == (1, 3, 100)
+    assert (h.legend_below.count, h.legend_below.stars, h.legend_below.destruction) == (1, 2, 80)
+    assert (h.legend_top.value, h.legend_below.value) == pytest.approx((1.0, 0.7))
+    early = datetime(2026, 11, 7, 4, 59, tzinfo=UTC)  # still the legend day of the 6th
+    assert (await S.load_histories(db, ["#A"], now=early))[0]["#A"].legend_top.count == 0
+
+
+async def test_the_league_of_a_cwl_attack(db):
+    """The one recorded for that season, else for the next season on record, else the clan's league now."""
+    s = Seeder(db)
+    for clan, now in (("#C", "Titan League I"), ("#OTHER", "Crystal League I"), ("#NEW", None)):
+        await db.execute(
+            "INSERT INTO clans (clan_tag, name, war_league, updated_at) VALUES (?, ?, ?, 'x')",
+            (clan, clan, now),
+        )
+    for season, league in (("2026-10", "Legend League"), ("2026-11", "Titan League II")):
+        await db.execute("INSERT INTO cwl_season_leagues VALUES ('#C', ?, ?, 'x')", (season, league))
+    for season, clan, stars in (("2026-09", "#C", 1), ("2026-10", "#C", 3), ("2026-11", "#C", 2),
+                                ("2026-10", "#OTHER", 3), ("2026-10", "#NEW", 2)):  # fmt: skip
+        war = await s.war("cwl", season, prep=f"{season}-02", clan=clan)
+        await s.member(war, "#ACE")
+        await s.attack(war, "#ACE", stars)
+    h = (await S.load_histories(db, ["#ACE"], now=NOW))[0]["#ACE"]
+    assert {league: (a.count, a.stars) for league, a in h.cwl_leagues.items()} == {
+        "Legend League": (2, 4), "Titan League II": (1, 2), "Crystal League I": (1, 3), None: (1, 2),
+    }  # fmt: skip
 
 
 async def test_clan_joins_is_the_start_of_the_stay_in_that_clan(db):

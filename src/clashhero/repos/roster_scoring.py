@@ -3,20 +3,23 @@
 
 Each factor is 0..1:
 
-- ``cwl``         attack quality in the last N CWL seasons (see :func:`attack_value`)
+- ``cwl``         attack quality in the last N CWL seasons (see :func:`attack_value`), each attack
+                  counting less the lower its war league (see ``utils/cwl_leagues.py``)
 - ``war``         attack quality in regular (random) wars of the last ``WAR_LOOKBACK_DAYS``
 - ``strength``    Town Hall in the pool (40%), hero levels against the TH max (40%), not rushed (20%)
 - ``reliability`` attacks used / available in ended wars of both windows; a missed CWL attack
                   counts as two misses
-- ``legend``      Legend League tier first, then trophies among the pool's Legend I players
+- ``legend``      attack quality in ranked battles of the last ``LEGEND_DAYS`` legend days, without the
+                  running one, each counting less the lower its tier. No defenses, no trophies
 - ``home``        in the roster's clan now, and for how long
 - ``activity``    1 if seen within a day, falling linearly to 0 at ``INACTIVE_DAYS``
 
 The history factors (cwl, war, reliability) are blended toward the pool's typical (median) value
 with weight ``PRIOR_SAMPLES / (n + PRIOR_SAMPLES)``: one bad attack can't sink a player, and a
 player with no history sits at the pool's typical value (flagged "no data"), so the other factors
-decide their place. A factor nobody in the pool has data for is neutral for everyone. Friendly
-wars never count.
+decide their place. In CWL that's a typical attack in the lowest league the others played in: who has
+shown nothing isn't put above who did well there. A factor nobody in the pool has data for is neutral
+for everyone. Friendly wars never count.
 
 Everything except the queries at the bottom is pure.
 """
@@ -24,8 +27,8 @@ Everything except the queries at the bottom is pure.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from dataclasses import astuple, dataclass, field
+from datetime import UTC, date, datetime, timedelta
 from statistics import median
 from typing import Any
 
@@ -40,9 +43,11 @@ from clashhero.repos.rosters import (
 )
 from clashhero.repos.stats import join_dates
 from clashhero.repos.war import ALL_ATTACKS_SEEN
-from clashhero.utils.ranked import is_legend_one, tier_key
+from clashhero.utils.cwl_leagues import attack_share
+from clashhero.utils.ranked import LEGEND_ONE, is_tracked_ranked, tier_number
+from clashhero.utils.seasons import legend_day_id
 
-HISTORY_FACTORS = ("cwl", "war", "reliability")
+HISTORY_FACTORS = ("war", "reliability")  # and "cwl", where the league counts too
 DEFAULT_CWL_SEASONS = 3
 WAR_LOOKBACK_DAYS = 180
 PRIOR_SAMPLES = 4
@@ -50,8 +55,10 @@ ACTIVE_DAYS = 1.0
 INACTIVE_DAYS = 14.0
 HOME_FULL_DAYS = 30  # days in the roster's clan for full home credit
 NEUTRAL = 0.5  # used when nobody in the pool has data for a factor
-LEGEND_ONE_RANGE = (0.6, 1.0)  # worst..best Legend I player in the pool
-LEGEND_TWO, LEGEND_THREE = 0.4, 0.2
+LEGEND_DAYS = 30  # finished legend days whose attacks count
+# How much less a ranked attack counts with each tier below Legend League I: the same players' attacks were
+# worth 13% less there than in the tiers they came from (December 2026).
+TIER_STEP = 0.1
 # Attack value: (stars + destruction) / 4, times a Town Hall factor (hitting up counts more, a dip
 # much less), scaled so the best possible attack (a triple two Town Halls up) is 1.
 HIT_UP_BONUS, HIT_UP_CAP = 0.05, 2
@@ -63,15 +70,41 @@ _BEST_ATTACK = 1 + HIT_UP_BONUS * HIT_UP_CAP
 
 
 @dataclass
+class Attacks:
+    """Attacks of one kind, added up."""
+
+    count: int = 0
+    triples: int = 0
+    stars: int = 0
+    destruction: float = 0.0
+    value: float = 0.0  # sum of what each was worth, 0..1
+
+    def add(self, stars: int, destruction: float, value: float) -> None:
+        self.count += 1
+        self.triples += stars == 3
+        self.stars += stars
+        self.destruction += destruction
+        self.value += value
+
+    def __add__(self, other: Attacks) -> Attacks:
+        return Attacks(*(a + b for a, b in zip(astuple(self), astuple(other), strict=True)))
+
+
+@dataclass
 class History:
     cwl_attacks: int = 0  # CWL attacks in the last N seasons
     cwl_value: float = 0.0  # sum of their attack_value
     cwl_triples: int = 0
     cwl_stars: int = 0
+    cwl_destruction: float = 0.0
+    cwl_leagues: dict[str | None, Attacks] = field(default_factory=dict)  # by war league, None: not known
     war_attacks: int = 0  # regular-war attacks in the lookback
     war_value: float = 0.0
     war_triples: int = 0
     war_stars: int = 0
+    war_destruction: float = 0.0
+    legend_top: Attacks = field(default_factory=Attacks)  # ranked attacks in Legend League I
+    legend_below: Attacks = field(default_factory=Attacks)  # ... and in the tiers below it
     cwl_used: int = 0  # attacks used / available in ended CWL wars of the window
     cwl_available: int = 0
     war_used: int = 0  # ... and in ended regular wars of the lookback
@@ -92,6 +125,18 @@ class History:
     @property
     def war_avg_stars(self) -> float | None:
         return self.war_stars / self.war_attacks if self.war_attacks else None
+
+    @property
+    def cwl_avg_destruction(self) -> float | None:
+        return self.cwl_destruction / self.cwl_attacks if self.cwl_attacks else None
+
+    @property
+    def war_avg_destruction(self) -> float | None:
+        return self.war_destruction / self.war_attacks if self.war_attacks else None
+
+    @property
+    def legend_attacks(self) -> Attacks:
+        return self.legend_top + self.legend_below
 
     @property
     def reliability_samples(self) -> int:
@@ -121,12 +166,10 @@ class Candidate:
     group_id: int | None = None
     locked: bool = False  # a roster manager locked this signup in its group
     clan_tag: str | None = None
-    trophies: int | None = None
-    league: str | None = None
+    league: str | None = None  # the ranked one they're in now
     hero_pct: float | None = None  # hero levels / max at their TH (None: not read yet)
     rushed_pct: float | None = None
     joined_at: str | None = None  # since when they've been in the roster's clan
-    legend_finish: int | None = None  # trophies at the last finished Legend I season
 
     @classmethod
     def from_row(cls, row: Mapping[str, Any]) -> Candidate:
@@ -150,7 +193,6 @@ class Candidate:
             group_id=get("group_id"),
             locked=bool(get("locked")),
             clan_tag=get("clan_tag"),
-            trophies=get("trophies"),
             league=get("league"),
             hero_pct=get("hero_pct"),
             rushed_pct=get("rushed_pct"),
@@ -165,6 +207,9 @@ class Scored:
     no_data: frozenset[str] = frozenset()  # factors at the pool's typical value for lack of data
     weights: Mapping[str, int] = field(default_factory=dict)  # factor -> percent (adds up to 100)
     seen_days: float | None = None
+    league_shares: Mapping[str | None, float] = field(
+        default_factory=dict
+    )  # what a CWL attack counts in each
 
     @property
     def score(self) -> float:
@@ -207,19 +252,38 @@ def activity_score(days: float | None) -> float:
     return 1 - (days - ACTIVE_DAYS) / (INACTIVE_DAYS - ACTIVE_DAYS)
 
 
-def attack_value(stars: int, destruction: float, attacker_th: int | None, defender_th: int | None) -> float:
-    """One attack's worth, 0..1: 0 stars is 0; otherwise (stars + destruction share) / 4, more for
-    hitting up (+5% a Town Hall, up to two), much less for a dip (-30% a Town Hall, down to 40%).
-    An unknown Town Hall counts as equal."""
+def attack_quality(stars: int, destruction: float) -> float:
+    """An attack's stars and destruction, 0..1: 0 stars is 0; otherwise (stars + destruction share) / 4."""
     if not stars or stars <= 0:
         return 0.0
-    base = (min(stars, 3) + max(0.0, min(100.0, float(destruction or 0))) / 100) / 4
+    return (min(stars, 3) + max(0.0, min(100.0, float(destruction or 0))) / 100) / 4
+
+
+def attack_value(stars: int, destruction: float, attacker_th: int | None, defender_th: int | None) -> float:
+    """One war attack's worth, 0..1: its :func:`attack_quality`, more for hitting up (+5% a Town Hall,
+    up to two), much less for a dip (-30% a Town Hall, down to 40%). An unknown Town Hall counts as
+    equal."""
     diff = (defender_th - attacker_th) if attacker_th and defender_th else 0
     if diff > 0:
         th = 1 + HIT_UP_BONUS * min(diff, HIT_UP_CAP)
     else:
         th = max(DIP_FLOOR, 1 + DIP_PENALTY * diff)
-    return min(1.0, base * th / _BEST_ATTACK)
+    return min(1.0, attack_quality(stars, destruction) * th / _BEST_ATTACK)
+
+
+def tier_share(league: str | None) -> float:
+    """What a ranked attack counts in this tier next to the same one in Legend League I (1); 0 without a
+    tier and in those too low for their battles to be recorded."""
+    tier, top = tier_number(league), tier_number(LEGEND_ONE)
+    if tier is None or top is None or not is_tracked_ranked(league):
+        return 0.0
+    return max(0.0, 1 - TIER_STEP * max(0, top - tier))
+
+
+def below_share(league: str | None) -> float:
+    """What the ranked attacks below Legend League I count of a player who is in ``league`` now: as much as
+    in that tier, and when it's Legend League I as in the one below it, where they moved up from."""
+    return min(tier_share(league), 1 - TIER_STEP)
 
 
 def strength_score(
@@ -253,7 +317,8 @@ def build_histories(
     """Aggregate per-player history.
 
     attacks: our side's attacks with attacker_tag, stars, destruction, attacker_th, defender_th,
-    war_type, cwl_season, preparation_start. participations: one per (player, ended war) with
+    war_type, cwl_season, preparation_start and, for CWL, the war league it was made in (``league``).
+    participations: one per (player, ended war) with
     player_tag, war_type, cwl_season, preparation_start, attacks_per_member, used.
     CWL wars count when their season is in ``cwl_seasons``; random wars prepared at or after
     ``since`` count as regular wars. Friendly wars never count."""
@@ -273,19 +338,22 @@ def build_histories(
         if kind is None:
             continue
         h = out.setdefault(a["attacker_tag"], History())
-        stars = a["stars"] or 0
-        value = attack_value(stars, a["destruction"] or 0, a["attacker_th"], a["defender_th"])
+        stars, destruction = a["stars"] or 0, a["destruction"] or 0
+        value = attack_value(stars, destruction, a["attacker_th"], a["defender_th"])
         triple = int(stars == 3)
         if kind == "cwl":
             h.cwl_attacks += 1
             h.cwl_value += value
             h.cwl_triples += triple
             h.cwl_stars += stars
+            h.cwl_destruction += destruction
+            h.cwl_leagues.setdefault(a["league"], Attacks()).add(stars, destruction, value)
         else:
             h.war_attacks += 1
             h.war_value += value
             h.war_triples += triple
             h.war_stars += stars
+            h.war_destruction += destruction
     for p in participations:
         kind = window(p)
         if kind is None:
@@ -314,40 +382,74 @@ def _typical(observed: Sequence[tuple[float, int]]) -> float:
 
 def _history_raw(h: History) -> dict[str, tuple[float | None, int]]:
     return {
-        "cwl": (h.cwl_quality, h.cwl_attacks),
         "war": (h.war_quality, h.war_attacks),
         "reliability": (h.reliability, h.reliability_samples),
     }
 
 
-def _legend_parts(candidates: Sequence[Candidate]) -> dict[str, float] | None:
-    """Legend factor per tag; None when nobody in the pool plays any legend tier."""
-    key = {c.tag: tier_key(c.league) if c.league else "" for c in candidates}
-    best: dict[str, int] = {}
-    for c in candidates:
-        now_one = c.trophies if is_legend_one(c.league) else None
-        values = [v for v in (c.legend_finish, now_one) if v is not None]
-        if is_legend_one(c.league) or c.legend_finish is not None:
-            best[c.tag] = max(values, default=0)
-    if not best and not any(k in ("legend ii", "legend iii") for k in key.values()):
+def _cwl_parts(histories: Mapping[str, History]) -> tuple[dict[str, float], float, dict[str | None, float]]:
+    """(CWL factor of who has CWL attacks, the one of who has none, what an attack counts in each league).
+
+    The highest league anybody attacked in counts in full and the others less, so it makes no difference
+    when all were in the same. An attack in a league that isn't known counts like the usual one here."""
+    leagues = {
+        tag: h.cwl_leagues or {None: Attacks(h.cwl_attacks, value=h.cwl_value)}
+        for tag, h in histories.items()
+        if h.cwl_attacks
+    }
+    shares = {league: attack_share(league) for made in leagues.values() for league in made}
+    top = max((s for s in shares.values() if s is not None), default=1.0)
+    known = [
+        share / top
+        for made in leagues.values()
+        for league, a in made.items()
+        for share in [shares[league]] * a.count
+        if share is not None
+    ]
+    usual = median(known) if known else 1.0
+    counts = {league: usual if share is None else share / top for league, share in shares.items()}
+    typical = _typical(
+        [(h.cwl_value / h.cwl_attacks, h.cwl_attacks) for h in histories.values() if h.cwl_attacks]
+    )
+    parts: dict[str, float] = {}
+    lowest = 1.0
+    for tag, made in leagues.items():
+        n = sum(a.count for a in made.values())
+        value = sum(counts[league] * a.value for league, a in made.items()) / n
+        share = sum(counts[league] * a.count for league, a in made.items()) / n
+        parts[tag] = shrink(value, n, typical * share)
+        lowest = min(lowest, share)
+    return parts, typical * lowest, counts
+
+
+def _legend_parts(
+    candidates: Sequence[Candidate], histories: Mapping[str, History]
+) -> tuple[dict[str, float], set[str]] | None:
+    """(Legend factor per tag, who has no attacks on record though their tier counts or isn't known); None
+    when nobody has any."""
+    made = {c.tag: histories[c.tag].legend_attacks for c in candidates}
+    observed = [(a.value / a.count, a.count) for a in made.values() if a.count]
+    if not observed:
         return None
-    lo, hi = LEGEND_ONE_RANGE
-    ranked = sorted(best.values(), reverse=True)
-    out: dict[str, float] = {}
+    typical = _typical(observed)
+    parts: dict[str, float] = {}
+    lowest = 1.0
     for c in candidates:
-        if c.tag in best:
-            if len(ranked) == 1:
-                out[c.tag] = hi
-            else:
-                position = sum(1 for v in ranked if v > best[c.tag])
-                out[c.tag] = hi - (hi - lo) * position / (len(ranked) - 1)
-        elif key[c.tag] == "legend ii":
-            out[c.tag] = LEGEND_TWO
-        elif key[c.tag] == "legend iii":
-            out[c.tag] = LEGEND_THREE
-        else:
-            out[c.tag] = 0.0
-    return out
+        h, n = histories[c.tag], made[c.tag].count
+        if n:
+            below = below_share(c.league)
+            value = (h.legend_top.value + below * h.legend_below.value) / n
+            share = (h.legend_top.count + below * h.legend_below.count) / n
+            parts[c.tag] = shrink(value, n, typical * share)
+            lowest = min(lowest, share)
+    no_data: set[str] = set()
+    for c in candidates:
+        if c.tag not in parts:
+            share = tier_share(c.league) if c.league else lowest  # no league: it isn't read yet
+            parts[c.tag] = typical * share
+            if share:
+                no_data.add(c.tag)
+    return parts, no_data
 
 
 def home_score(clan_tag: str | None, joined_at: str | None, roster_clan_tag: str, now: datetime) -> float:
@@ -379,15 +481,16 @@ def score_candidates(
     }
     ths = [c.town_hall for c in candidates if c.town_hall]
     th_range = (min(ths), max(ths)) if ths else (0, 0)
-    legend = _legend_parts(candidates)
+    cwl, no_cwl, league_shares = _cwl_parts(hist)
+    legend = _legend_parts(candidates, hist)
     strengths = {c.tag: strength_score(c.town_hall, c.hero_pct, c.rushed_pct, th_range) for c in candidates}
     known = [v for v in strengths.values() if v is not None]
     typical_strength = median(known) if known else NEUTRAL
 
     out = []
     for c in candidates:
-        parts: dict[str, float] = {}
-        no_data: set[str] = set()
+        parts = {"cwl": cwl.get(c.tag, no_cwl)}
+        no_data = set() if c.tag in cwl else {"cwl"}
         for f, (value, n) in raws[c.tag].items():
             parts[f] = shrink(value, n, typical[f])
             if value is None:
@@ -396,11 +499,9 @@ def score_candidates(
         parts["strength"] = typical_strength if strength is None else strength
         if strength is None:
             no_data.add("strength")
-        if legend is None:
-            parts["legend"] = NEUTRAL
+        parts["legend"] = NEUTRAL if legend is None else legend[0][c.tag]
+        if legend is None or c.tag in legend[1]:
             no_data.add("legend")
-        else:
-            parts["legend"] = legend[c.tag]
         if clan_tracked:
             parts["home"] = home_score(c.clan_tag, c.joined_at, roster_clan_tag, now)
         else:
@@ -410,7 +511,8 @@ def score_candidates(
         parts["activity"] = activity_score(days)
         if days is None:
             no_data.add("activity")
-        out.append(Scored(c, hist[c.tag], {f: parts[f] for f in FACTORS}, frozenset(no_data), weights, days))
+        factors = {f: parts[f] for f in FACTORS}
+        out.append(Scored(c, hist[c.tag], factors, frozenset(no_data), weights, days, league_shares))
     out.sort(
         key=lambda s: (
             -round(s.score, 6),
@@ -514,6 +616,15 @@ def _window_sql(seasons: Sequence[str], since: datetime) -> tuple[str, list[Any]
     return f"((w.war_type = 'random' AND w.preparation_start >= ?){cwl})", [since.isoformat(), *seasons]
 
 
+# The war league of a CWL war ``w``: the one recorded for that season. Older seasons have none: then it's
+# the next one on record, else the clan's league now, at most a promotion or demotion a season away.
+_WAR_LEAGUE = (
+    "COALESCE((SELECT l.league FROM cwl_season_leagues l WHERE l.clan_tag = w.clan_tag "
+    "AND l.season >= w.cwl_season ORDER BY l.season LIMIT 1), "
+    "(SELECT c.war_league FROM clans c WHERE c.clan_tag = w.clan_tag))"
+)
+
+
 async def load_histories(
     db: Database,
     tags: Iterable[str],
@@ -539,7 +650,8 @@ async def load_histories(
         params = [*chunk, *window_params]
         attacks += await db.fetchall(
             "SELECT a.attacker_tag, a.stars, a.destruction, a.attacker_th, a.defender_th, w.war_type, "
-            "w.cwl_season, w.preparation_start FROM war_attacks a JOIN wars w ON w.id = a.war_id "
+            f"w.cwl_season, w.preparation_start, {_WAR_LEAGUE} AS league "
+            "FROM war_attacks a JOIN wars w ON w.id = a.war_id "
             f"WHERE a.is_opponent = 0 AND a.attacker_tag IN ({marks}) AND {window}",
             params,
         )
@@ -553,25 +665,29 @@ async def load_histories(
             params,
         )
     histories = build_histories(attacks, participations, cwl_seasons=seasons, since=since)
+    await _add_legend_attacks(db, tags, histories, now)
     return histories, seasons
 
 
-async def legend_finishes(db: Database, tags: Iterable[str]) -> dict[str, int]:
-    """tag -> trophies at the latest finished Legend League I season on record (players who
-    weren't in that season are left out)."""
-    tags = sorted(set(tags))
-    if not tags:
-        return {}
-    out: dict[str, int] = {}
+async def _add_legend_attacks(
+    db: Database, tags: Sequence[str], histories: dict[str, History], now: datetime
+) -> None:
+    """The ranked attacks of the last ``LEGEND_DAYS`` finished legend days. The running day is left out:
+    not everybody has made all their attacks yet."""
+    today = legend_day_id(now)
+    first = (date.fromisoformat(today) - timedelta(days=LEGEND_DAYS)).isoformat()
     for chunk in _chunks(tags):
         rows = await db.fetchall(
-            "SELECT player_tag, trophies FROM season_finishes "
-            "WHERE season_id = (SELECT MAX(season_id) FROM season_finishes) "
+            "SELECT player_tag, battle_type, stars, destruction FROM legend_events "
+            "WHERE kind = 'attack' AND stars IS NOT NULL AND legend_day >= ? AND legend_day < ? "
             f"AND player_tag IN ({', '.join('?' * len(chunk))})",
-            chunk,
+            (first, today, *chunk),
         )
-        out.update({r["player_tag"]: r["trophies"] for r in rows})
-    return out
+        for r in rows:
+            h = histories.setdefault(r["player_tag"], History())
+            made = h.legend_top if r["battle_type"] == "legend" else h.legend_below
+            stars, destruction = r["stars"], r["destruction"] or 0
+            made.add(stars, destruction, attack_quality(stars, destruction))
 
 
 async def clan_joins(db: Database, clan_tag: str, tags: Iterable[str]) -> dict[str, str]:

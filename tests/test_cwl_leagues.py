@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from clashhero.cogs._log_embeds import CLAN_LEAGUES
 from clashhero.cogs.summary import league_order
+from clashhero.utils import cwl_leagues
 from clashhero.utils.cwl_leagues import RULES, bonuses, league_rules, place_medals, zone
 
 LEAGUES = (
@@ -110,3 +111,26 @@ def test_eighth_place_and_promotion_rows_match_the_table():
     ]
     assert (RULES["Master League II"].promoted, RULES["Master League I"].promoted) == (2, 1)
     assert (RULES["Legend League"].promoted, RULES["Legend League"].demoted) == (0, 2)
+
+
+def test_what_an_attack_counts_in_each_league():
+    """Less the lower the league, by more where only the winner of a group moves up than where two or
+    three clans do."""
+    shares = [cwl_leagues.attack_share(league) for league in ["Unranked", *cwl_leagues.RULES]]
+    assert shares == sorted(set(shares)) and shares[-1] == 1
+
+    def gap(league):
+        """How much less an attack counts there than one league up."""
+        names = list(cwl_leagues.RULES)
+        above = cwl_leagues.attack_share(names[names.index(league) + 1])
+        return 1 - cwl_leagues.attack_share(league) / above
+
+    assert [round(gap(x), 3) for x in ("Titan League I", "Master League I")] == [0.06, 0.06]
+    assert [round(gap(x), 3) for x in ("Master League II", "Silver League III", "Bronze League I")] == [
+        0.03,
+        0.03,
+        0.02,
+    ]
+    unranked, lowest = cwl_leagues.attack_share("Unranked"), cwl_leagues.attack_share("Bronze League III")
+    assert 0.97 * lowest < unranked < lowest  # a clan in no league: just below the lowest
+    assert cwl_leagues.attack_share("Diamond League") is None and cwl_leagues.attack_share(None) is None

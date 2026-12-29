@@ -720,14 +720,14 @@ async def signed_up_count(db: Database, roster_id: int) -> int:
 
 async def suggestion_candidate_rows(db: Database, roster: Mapping[str, Any]) -> list[Row]:
     """Everyone who signed up for a roster, the only players a suggestion may name, with live player
-    data (falling back to the signup snapshot), last_seen, the scoring inputs (trophies, league, hero
+    data (falling back to the signup snapshot), last_seen, the scoring inputs (league, hero
     and rushed shares), the Discord link, the current group, whether a manager put them there, and its
     lock."""
     return await db.fetchall(
         "SELECT m.player_tag, COALESCE(p.name, m.name, m.player_tag) AS name, "
         "COALESCE(p.town_hall, m.town_hall) AS town_hall, "
         "COALESCE(p.heroes_total, m.heroes_total) AS heroes_total, p.last_seen, p.clan_tag, "
-        "p.trophies, p.league, p.hero_pct, p.rushed_pct, m.locked, m.placed_by_manager, "
+        "p.league, p.hero_pct, p.rushed_pct, m.locked, m.placed_by_manager, "
         "m.group_id, g.name AS group_name, "
         "COALESCE(m.user_id, l.discord_user_id) AS user_id "
         "FROM roster_members m "
