@@ -23,6 +23,7 @@ from clashhero.utils import checks
 from clashhero.utils.checks import MissingManagerRole
 from clashhero.utils.fmt import ts
 from clashhero.utils.resolve import ResolveError
+from clashhero.utils.seasons import legend_day_id
 from clashhero.utils.style import ICONS
 
 FUTURE = (datetime.now(UTC) + timedelta(days=3)).replace(microsecond=0).isoformat()
@@ -2049,6 +2050,7 @@ def api_player(tag="#NEW", th=16, name="Newbie"):
         "townHallLevel": th,
         "heroes": [{"name": "Barbarian King", "level": 80, "maxLevel": 100, "village": "home"}],
         "achievements": [{"name": "War League Legend", "value": 40, "village": "home"}],
+        "leagueTier": {"id": 105000035, "name": "Legend League II"},
     }
     client = coc.Client(raw_attribute=True)  # makes it inside the running event loop
     client._load_static()
@@ -2071,7 +2073,7 @@ async def test_candidate_rows_carry_scoring_inputs(db):
     rid = await make(db)
     roster = await repo.get_roster(db, rid)
     await db.store_player_row(
-        "#A", {"name": "A", "town_hall": 16, "clan_tag": roster["clan_tag"], "trophies": 5100,
+        "#A", {"name": "A", "town_hall": 16, "clan_tag": roster["clan_tag"],
                "league": "Legend League I", "hero_pct": 0.8, "rushed_pct": 0.1}, "x",
     )  # fmt: skip
     gid = (await repo.list_groups(db, rid))[0]["id"]
@@ -2079,8 +2081,8 @@ async def test_candidate_rows_carry_scoring_inputs(db):
     await repo.set_locked(db, rid, "#A", True)
     (row,) = await repo.suggestion_candidate_rows(db, roster)
     c = views.scoring.Candidate.from_row(row)
-    assert (c.trophies, c.league, c.hero_pct, c.rushed_pct, c.locked, c.group_id) == (
-        5100, "Legend League I", 0.8, 0.1, True, gid,
+    assert (c.league, c.hero_pct, c.rushed_pct, c.locked, c.group_id) == (
+        "Legend League I", 0.8, 0.1, True, gid,
     )  # fmt: skip
 
 
@@ -2099,6 +2101,7 @@ async def test_fill_missing_strength_reads_unread_players(db):
     assert await views.fill_missing_strength(bot, [known, *unread], limit=2) == 2
     assert calls == ["#U0", "#U1"]  # at most `limit` lookups, players already read are skipped
     assert 0 < unread[0].hero_pct <= 1 and unread[0].rushed_pct is not None
+    assert unread[0].league == "Legend League II" and known.league is None
     assert unread[2].hero_pct is None
     assert await db.get_player_row("#U0") is None  # not followed: nothing cached that would go stale
 
@@ -2471,10 +2474,15 @@ async def weigh(view, bot, text, label=WEIGHTS):
 
 
 async def test_all_weights_can_be_typed_on_the_suggestion(db, monkeypatch, still_manager):
-    """Ace has the higher Town Hall, Bo the trophies: with other weights they change places."""
+    """Ace has the higher Town Hall, Bo the Legend attacks: with other weights they change places."""
     await best_first(db, "Ace", "Bo")
+    for tag, league in (("#ACE", "Titan League 27"), ("#BO", "Legend League I")):
+        await db.execute("UPDATE players SET league = ? WHERE player_tag = ?", (league, tag))
     await db.execute(
-        "UPDATE players SET trophies = 6000, league = 'Legend League I' WHERE player_tag = '#BO'"
+        "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+        "occurred_at, battle_type, stars, destruction) "
+        "VALUES ('#BO', ?, 's', 'attack', 40, 5040, 'x', 'legend', 3, 100)",
+        (legend_day_id(datetime.now(UTC) - timedelta(days=1)),),
     )
     await make(db, max_members=10, category="cwl")
     rid, cog, first = await suggested(db, monkeypatch, size=1, substitutes=0)

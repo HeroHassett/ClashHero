@@ -69,7 +69,7 @@ from clashhero.utils.fmt import (
     shown_name,
     ts,
 )
-from clashhero.utils.ranked import league_groups
+from clashhero.utils.ranked import LEGEND_ONE, current_name, is_legend_one, league_groups
 from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import cwl_season_id
 from clashhero.utils.style import FAILURE, ICONS, SEP, chip, fail_embed, ok_embed
@@ -453,7 +453,7 @@ STRENGTH_LOOKUP_SECONDS = 8.0  # /roster suggest never waits longer than this on
 async def fill_missing_strength(
     bot, candidates: list[scoring.Candidate], *, limit: int = 30, timeout: float = STRENGTH_LOOKUP_SECONDS
 ) -> int:
-    """Read hero and rushed shares for up to ``limit`` candidates the collector hasn't read
+    """Read hero and rushed shares and the league for up to ``limit`` candidates the collector hasn't read
     (players it doesn't follow) and set them on the candidates, giving up after ``timeout``
     seconds. They aren't saved: nothing would keep such a row fresh. A failed or slow lookup
     leaves them unknown (neutral in the score). Returns how many were filled."""
@@ -467,7 +467,7 @@ async def fill_missing_strength(
             return False
         snap = PlayerSnap.from_coc(p)
         c.hero_pct, c.rushed_pct = snap.hero_pct, snap.rushed_pct
-        c.town_hall = snap.town_hall or c.town_hall
+        c.town_hall, c.league = snap.town_hall or c.town_hall, snap.league or c.league
         return snap.hero_pct is not None
 
     if not todo:
@@ -2034,9 +2034,8 @@ async def build_suggestion(
     await fill_missing_strength(bot, eligible)
     tags = [c.tag for c in eligible]
     joins = await scoring.clan_joins(db, roster["clan_tag"], tags)
-    finishes = await scoring.legend_finishes(db, tags)
     for c in eligible:
-        c.joined_at, c.legend_finish = joins.get(c.tag), finishes.get(c.tag)
+        c.joined_at = joins.get(c.tag)
     histories, seasons = await scoring.load_histories(db, tags, cwl_seasons=cwl_seasons, now=now)
     since = now - timedelta(days=scoring.WAR_LOOKBACK_DAYS)
     counts = await scoring.history_counts(db, tags, seasons, since)
@@ -2156,9 +2155,11 @@ def scoring_text(
         if show_scoring
         else "The weights and each player's breakdown are shown to roster managers.",
         "PTS = each factor (0-100) times its weight. The table shows the three that count most.",
-        f"CWL and WAR = how good the attacks were, in {cwl} and in wars of the last "
-        f"{scoring.WAR_LOOKBACK_DAYS} days.",
-        f"`{MISSING}` = nothing recorded, counts as average.",
+        f"CWL and WAR = stars and destruction of the average attack, in {cwl} and in wars of the last "
+        f"{scoring.WAR_LOOKBACK_DAYS} days. The lower the league, the less a CWL attack counts.",
+        f"LGD = the same for ranked attacks of the last {scoring.LEGEND_DAYS} days, without today.",
+        f"`{MISSING}` = nothing recorded, counts as average. In CWL: as average in the lowest league "
+        "one of the others played in.",
     ]
     return "\n".join(lines)[:FIELD_LIMIT]
 
@@ -2311,13 +2312,21 @@ class PostButton(EphemeralView):
 WHY_CHUNK = 25  # options per select menu
 
 
-def _attacks_detail(attacks: int, triples: int, avg: float | None) -> str:
-    return SEP.join(
-        (
-            _count(attacks, "attack"),
-            _count(triples, "triple"),
-            f"{avg:.1f}★ avg" if avg is not None else MISSING,
-        )
+LEGEND_TWO = "Legend League II"  # where players move up to Legend League I from
+
+
+def _attacks_detail(attacks: int, triples: int, stars: float | None, destruction: float | None) -> str:
+    average = MISSING if stars is None else f"average {stars:.2f}★ {destruction or 0:.0f}%"
+    return SEP.join((_count(attacks, "attack"), _count(triples, "triple"), average))
+
+
+def _leagues_detail(made: Sequence[tuple[str, int, float]]) -> str:
+    """The leagues of a player's attacks as (name, attacks, what one counts there), highest first: "Legend
+    League x7, Titan League II x3 at 88%"."""
+    made = sorted((m for m in made if m[1]), key=lambda m: -m[2])
+    return ", ".join(
+        name + (f" x{count}" if len(made) > 1 else "") + (f" at {share:.0%}" if share < 0.995 else "")
+        for name, count, share in made
     )
 
 
@@ -2325,9 +2334,14 @@ def _factor_detail(factor: str, s: scoring.Scored) -> str:
     """The numbers behind one factor of a breakdown."""
     c, h = s.candidate, s.history
     if factor == "cwl":
-        return _attacks_detail(h.cwl_attacks, h.cwl_triples, h.cwl_avg_stars)
+        attacks = _attacks_detail(h.cwl_attacks, h.cwl_triples, h.cwl_avg_stars, h.cwl_avg_destruction)
+        made = [
+            (league or "unknown league", a.count, s.league_shares.get(league, 1.0))
+            for league, a in h.cwl_leagues.items()
+        ]
+        return SEP.join(filter(None, (attacks, _leagues_detail(made))))
     if factor == "war":
-        return _attacks_detail(h.war_attacks, h.war_triples, h.war_avg_stars)
+        return _attacks_detail(h.war_attacks, h.war_triples, h.war_avg_stars, h.war_avg_destruction)
     if factor == "strength":
         heroes = f"heroes {c.hero_pct:.0%} of max" if c.hero_pct is not None else "heroes not read yet"
         rushed = f"{c.rushed_pct:.0%} rushed" if c.rushed_pct is not None else "rushed not read yet"
@@ -2337,12 +2351,16 @@ def _factor_detail(factor: str, s: scoring.Scored) -> str:
             ("war", h.war_used, h.war_available), ("CWL", h.cwl_used, h.cwl_available)) if avail]  # fmt: skip
         return SEP.join(parts) + " attacks used"
     if factor == "legend":
-        bits = [safe_name(c.league)] if c.league else []
-        if c.trophies is not None and c.league:
-            bits.append(f"{c.trophies:,} trophies")
-        if c.legend_finish is not None:
-            bits.append(f"last season {c.legend_finish:,}")
-        return SEP.join(bits) or "not in a legend tier"
+        a = h.legend_attacks
+        if not a.count:
+            return "not in a league whose attacks are recorded"
+        attacks = _attacks_detail(a.count, a.triples, a.stars / a.count, a.destruction / a.count)
+        below = LEGEND_TWO if is_legend_one(c.league) else current_name(c.league or "a lower league")
+        made = [
+            (LEGEND_ONE, h.legend_top.count, 1.0),
+            (below, h.legend_below.count, scoring.below_share(c.league)),
+        ]
+        return SEP.join((attacks, _leagues_detail(made)))
     if factor == "home":
         if s.parts["home"] <= 0:
             return "not in the roster's clan"

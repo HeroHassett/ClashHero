@@ -11,6 +11,7 @@ import pytest
 from clashhero.cogs import _roster_views as views
 from clashhero.cogs._info_embeds import BOX_POINTS, ICON_POINTS, LETTER_POINTS, SPACE_POINTS
 from clashhero.repos import rosters as repo
+from clashhero.repos.roster_scoring import Attacks
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.style import ICONS
 
@@ -734,6 +735,9 @@ def test_breakdown_embed_lines():
     from clashhero.utils.style import ICONS
 
     s = _breakdown_subject(hero_pct=0.9, rushed_pct=0.05, league="Legend League II", clan_tag="#C")
+    s.history.cwl_destruction = 9 * 92.4
+    s.history.cwl_leagues = {"Titan League II": Attacks(count=2), "Legend League": Attacks(count=7)}
+    s.league_shares = {"Legend League": 1.0, "Titan League II": 0.8836}
     e = views.breakdown_embed(
         s,
         rank=3,
@@ -744,7 +748,8 @@ def test_breakdown_embed_lines():
     )
     text = e.description
     assert "Ace" in e.title and "#3" in e.title
-    assert f"{ICONS['cwl']} CWL · 35% · 72/100 · 9 attacks · 6 triples · 2.6★ avg" in text
+    cwl = "9 attacks · 6 triples · average 2.56★ 92% · Legend League x7, Titan League II x2 at 88%"
+    assert f"{ICONS['cwl']} CWL · 35% · 72/100 · {cwl}\n" in text
     assert f"{ICONS['war']} War · 25% · no data · pool typical" in text
     assert "Strength · 20% · 90/100 · TH16 · heroes 90% of max · 5% rushed" in text
     assert "Reliability · 10% · 86/100 · 8/10 war · 9/9 CWL attacks used" in text
@@ -753,6 +758,20 @@ def test_breakdown_embed_lines():
     assert "CWL stars, any clan · Nov 2026 · 15★" in text
     assert "CWL seasons: Nov and Dec 2026 · regular wars" in text
     assert "CLW" not in text and "None" not in text
+
+
+def test_breakdown_shows_the_legend_attacks():
+    s = _breakdown_subject(league="Legend II")
+    s.no_data = frozenset()
+    s.history.legend_top.add(3, 100, 1.0)
+    s.history.legend_below.add(2, 81, 0.7)
+    line = next(x for x in views.breakdown_lines(s) if "Legend" in x)
+    tiers = "Legend League I x1, Legend League II x1 at 90%"  # as they're called now
+    assert line.endswith(f"2 attacks · 1 triple · average 2.50★ 90% · {tiers}")
+    s.history.legend_below = Attacks()
+    assert views.breakdown_lines(s)[4].endswith("average 3.00★ 100% · Legend League I")
+    s.history.legend_top = Attacks()
+    assert views.breakdown_lines(s)[4].endswith("0/100 · not in a league whose attacks are recorded")
 
 
 def test_breakdown_embed_unread_strength():

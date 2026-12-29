@@ -62,6 +62,31 @@ RULES: dict[str, LeagueRules] = {
 }
 
 
+# How much less a CWL attack says about a player than one made a league higher: this, divided by how many
+# clans of a group move up. So a league that only the winner gets out of is a bigger step (6%) than one
+# with two places (3%) or three (2%), and 21 stars in Titan League I are just behind 20 in Legend League.
+LEAGUE_STEP = 0.06
+UNRANKED = "Unranked"  # the API's name for a clan that is in no league yet
+
+
+def _attack_shares() -> dict[str, float]:
+    shares, share = {}, 1.0
+    for name, rules in reversed(RULES.items()):
+        if rules.promoted:
+            share *= 1 - LEAGUE_STEP / rules.promoted
+        shares[name] = share
+    lowest = next(iter(RULES.values()))
+    return {**shares, UNRANKED: share * (1 - LEAGUE_STEP / lowest.promoted)}  # just below the lowest
+
+
+ATTACK_SHARES = MappingProxyType(_attack_shares())
+
+
+def attack_share(league: str | None) -> float | None:
+    """What an attack in this war league counts next to the same one in the top league (1)."""
+    return ATTACK_SHARES.get(league) if league else None
+
+
 # Who moves up and down, and the guaranteed bonuses, are known for groups of eight clans. The CWLs of some
 # Februaries had groups of six and five rounds, with fewer of the former and two more of the latter:
 # https://supercell.com/en/games/clashofclans/blog/news/february-clan-war-leagues (2022)
