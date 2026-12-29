@@ -16,6 +16,11 @@ NOW = datetime(2026, 12, 28, 12, tzinfo=UTC)
 URL = "https://archive.test"
 
 
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    monkeypatch.setattr(cwl_lookup, "RETRY_AFTER", (0, 0))
+
+
 class Answer:
     def __init__(self, status, body):
         self.status, self.body = status, body
@@ -35,9 +40,10 @@ class Answer:
 class Archive:
     """Answers from ``pages`` (path -> data, or an HTTP status) and notes what it was asked."""
 
-    def __init__(self, *pages, broken=False):
+    def __init__(self, *pages, broken=False, hiccups=0):
         self.pages = {path: data for page in pages for path, data in page.items()}
         self.broken = broken
+        self.hiccups = hiccups  # so many requests fail first
         self.asked = []
 
     def __call__(self):
@@ -55,6 +61,8 @@ class Archive:
         self.asked.append(path)
         if self.broken:
             raise OSError("no route to host")
+        if len(self.asked) <= self.hiccups:
+            return Answer(503, b"")
         data = self.pages.get(path, {"items": []} if path.startswith("/v2/player") else 404)
         return Answer(data, b"") if isinstance(data, int) else Answer(200, json.dumps(data).encode())
 
@@ -218,12 +226,37 @@ async def test_an_archive_in_trouble_changes_nothing_and_isnt_asked_again_right_
     service = lookup(db, archive)
     await service.fill_gaps(["#P"], 2, NOW)
     assert await history(db, "#P") == (scoring.History(), [])
-    asked = len(archive.asked)
-    await service.fill_gaps(["#P"], 2, NOW + timedelta(minutes=1))
-    assert len(archive.asked) == asked == 1
+    archive.asked.clear()
+    assert (
+        await service.fill_gaps(["#P"], 2, NOW + timedelta(seconds=30)) == 1
+    )  # still nobody asked about them
+    assert archive.asked == []
     archive.broken, archive.pages = False, {}
-    await service.fill_gaps(["#P"], 2, NOW + timedelta(hours=1))
-    assert len(archive.asked) == 2
+    assert await service.fill_gaps(["#P"], 2, NOW + timedelta(minutes=2)) == 0
+    assert len(archive.asked) == 1
+
+
+async def test_a_hiccup_is_tried_again(db):
+    archive = Archive(
+        player("#P", ("2026-12-02", "#E", 1)),
+        group("#E", "2026-12", war("#E", {"#P": (3, 100, 18)})),
+        hiccups=2,
+    )
+    assert await lookup(db, archive).fill_gaps(["#P"], 2, NOW) == 0
+    assert (await history(db, "#P"))[0].cwl_attacks == 1
+
+
+async def test_a_dead_archive_isnt_asked_about_everybody(db):
+    archive = Archive(broken=True)
+    tags = [f"#P{i}" for i in range(40)]
+    assert await lookup(db, archive).fill_gaps(tags, 2, NOW) == 40
+    assert len(archive.asked) <= 3 * (cwl_lookup.AT_ONCE + cwl_lookup.MAX_FAILURES)
+
+
+async def test_a_season_the_archive_names_no_clan_for_is_skipped(db):
+    history_page = {"items": [{"season": "2026-12-02", "clan": None, "attacks": [{}], "missedAttacks": 0}]}
+    archive = Archive({"/v2/player/#P/cwl/history": history_page})
+    assert await lookup(db, archive).fill_gaps(["#P"], 2, NOW) == 0
 
 
 async def test_trouble_with_one_clan_keeps_what_was_found_in_the_others(db):
@@ -233,7 +266,7 @@ async def test_trouble_with_one_clan_keeps_what_was_found_in_the_others(db):
         group("#E", "2026-12", war("#E", {"#P": (3, 100, 18)})),
         {"/v2/cwl/#F/group&2026-12": 503},
     )
-    await lookup(db, archive).fill_gaps(["#P", "#Q"], 2, NOW)
+    assert await lookup(db, archive).fill_gaps(["#P", "#Q"], 2, NOW) == 1  # nobody answered for #Q
     assert (await history(db, "#P"))[0].cwl_attacks == 1
     assert (await history(db, "#Q"))[0].cwl_attacks == 0
 
@@ -295,7 +328,32 @@ async def test_a_suggestion_asks_only_when_cwl_counts(db, monkeypatch, weights, 
     class Lookup:
         async def fill_gaps(self, tags, count, now):
             calls.append((list(tags), count, now))
+            return 1
 
-    await views.look_up_cwl(type("Bot", (), {"cwl_lookup": Lookup()})(), ["#P"], 2, weights, NOW)
-    await views.look_up_cwl(object(), ["#P"], 2, weights, NOW)  # turned off: nothing to ask
+    bot = type("Bot", (), {"cwl_lookup": Lookup()})()
+    assert await views.look_up_cwl(bot, ["#P"], 2, weights, NOW) == asked
+    assert await views.look_up_cwl(object(), ["#P"], 2, weights, NOW) == 0  # turned off: nothing to ask
     assert calls == [(["#P"], 2, NOW)] * asked
+
+
+@pytest.mark.parametrize(
+    ("unanswered", "for_managers", "shown"), [(5, True, True), (0, True, False), (5, False, False)]
+)
+def test_managers_see_when_the_archive_didnt_answer(unanswered, for_managers, shown):
+    setting = weights_mod.ScoringSetting("cwl_first", weights_mod.PRESETS["cwl_first"][1])
+    embeds = views.render_suggestion_embeds(
+        {"name": "January CWL", "clan_tag": "#C"},
+        [scored()],
+        [],
+        size=15,
+        substitutes=5,
+        setting=setting,
+        counts=(0, 0),
+        seasons=[],
+        locked_confirmed=0,
+        color=None,
+        show_scoring=for_managers,
+        cwl_unanswered=unanswered,
+    )
+    note = "ClashKing didn't answer for 5 players. Suggest again in a minute to include their CWL."
+    assert (note in embeds[0].description) is shown
