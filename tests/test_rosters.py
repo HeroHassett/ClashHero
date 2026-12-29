@@ -504,8 +504,8 @@ def test_suggestion_footer_keeps_the_weights_for_managers():
         )  # fmt: skip
         return e[-1].fields[0].value
 
-    assert "Legends" in how(True) and describe(setting.weights) in how(True)
-    assert "Legends" not in how(False) and describe(setting.weights) not in how(False)
+    assert "Ranked first" in how(True) and describe(setting.weights) in how(True)
+    assert "Ranked first" not in how(False) and describe(setting.weights) not in how(False)
     assert "roster managers" in how(False)
 
 
@@ -829,7 +829,7 @@ async def test_scoring_is_stored_and_cloned(db):
     clone = await repo.get_roster(db, await repo.clone_roster(db, rid, "CWL 2"))
     assert scoring_setting(clone) == custom
     await repo.update_roster(db, rid, scoring_preset="legends", scoring_weights=None)
-    assert scoring_setting(await repo.get_roster(db, rid)).label == "Legends"
+    assert scoring_setting(await repo.get_roster(db, rid)).label == "Ranked first"
 
 
 async def test_set_locked(db):

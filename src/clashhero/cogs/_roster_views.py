@@ -69,7 +69,11 @@ from clashhero.utils.fmt import (
     shown_name,
     ts,
 )
-from clashhero.utils.ranked import LEGEND_ONE, current_name, is_legend_one, league_groups
+from clashhero.utils.ranked import (
+    current_name,
+    league_groups,
+    tier_number,
+)
 from clashhero.utils.resolve import ResolveError
 from clashhero.utils.seasons import cwl_season_id
 from clashhero.utils.style import FAILURE, ICONS, SEP, chip, fail_embed, ok_embed
@@ -1887,7 +1891,7 @@ FACTOR_HEADS = {
     "war": "WAR",
     "strength": "STR",
     "reliability": "REL",
-    "legend": "LGD",
+    "legend": "RNK",
     "home": "HOME",
     "activity": "ACT",
 }
@@ -1896,7 +1900,7 @@ FACTOR_ICONS = {  # utils.style.ICONS keys
     "war": "war",
     "strength": "heroes",
     "reliability": "done",
-    "legend": "legend",
+    "legend": "trophy",
     "home": "clan",
     "activity": "time",
 }
@@ -2156,10 +2160,11 @@ def scoring_text(
         else "The weights and each player's breakdown are shown to roster managers.",
         "PTS = each factor (0-100) times its weight. The table shows the three that count most.",
         f"CWL and WAR = stars and destruction of the average attack, in {cwl} and in wars of the last "
-        f"{scoring.WAR_LOOKBACK_DAYS} days. The lower the league, the less a CWL attack counts.",
-        f"LGD = the same for ranked attacks of the last {scoring.LEGEND_DAYS} days, without today.",
+        f"{scoring.WAR_LOOKBACK_DAYS} days.",
+        f"RNK = the same for ranked attacks of the last {scoring.LEGEND_DAYS} days, without today.",
+        "An attack counts less the lower the league (CWL, RNK) or the Town Hall it hit (WAR).",
         f"`{MISSING}` = nothing recorded, counts as average. In CWL: as average in the lowest league "
-        "one of the others played in.",
+        "one of the others played in. In RNK: as average in the player's league.",
     ]
     return "\n".join(lines)[:FIELD_LIMIT]
 
@@ -2312,9 +2317,6 @@ class PostButton(EphemeralView):
 WHY_CHUNK = 25  # options per select menu
 
 
-LEGEND_TWO = "Legend League II"  # where players move up to Legend League I from
-
-
 def _attacks_detail(attacks: int, triples: int, stars: float | None, destruction: float | None) -> str:
     average = MISSING if stars is None else f"average {stars:.2f}★ {destruction or 0:.0f}%"
     return SEP.join((_count(attacks, "attack"), _count(triples, "triple"), average))
@@ -2341,7 +2343,9 @@ def _factor_detail(factor: str, s: scoring.Scored) -> str:
         ]
         return SEP.join(filter(None, (attacks, _leagues_detail(made))))
     if factor == "war":
-        return _attacks_detail(h.war_attacks, h.war_triples, h.war_avg_stars, h.war_avg_destruction)
+        attacks = _attacks_detail(h.war_attacks, h.war_triples, h.war_avg_stars, h.war_avg_destruction)
+        level = h.war_avg_level
+        return f"{attacks} against TH{level:.1f}".removesuffix(".0") if level else attacks
     if factor == "strength":
         heroes = f"heroes {c.hero_pct:.0%} of max" if c.hero_pct is not None else "heroes not read yet"
         rushed = f"{c.rushed_pct:.0%} rushed" if c.rushed_pct is not None else "rushed not read yet"
@@ -2352,13 +2356,10 @@ def _factor_detail(factor: str, s: scoring.Scored) -> str:
         return SEP.join(parts) + " attacks used"
     if factor == "legend":
         a = h.legend_attacks
-        if not a.count:
-            return "not in a league whose attacks are recorded"
         attacks = _attacks_detail(a.count, a.triples, a.stars / a.count, a.destruction / a.count)
-        below = LEGEND_TWO if is_legend_one(c.league) else current_name(c.league or "a lower league")
         made = [
-            (LEGEND_ONE, h.legend_top.count, 1.0),
-            (below, h.legend_below.count, scoring.below_share(c.league)),
+            (league, made_there.count, s.ranked_shares.get(league, 1.0))
+            for league, made_there in scoring.ranked_attacks(c.league, h).items()
         ]
         return SEP.join((attacks, _leagues_detail(made)))
     if factor == "home":
@@ -2371,6 +2372,16 @@ def _factor_detail(factor: str, s: scoring.Scored) -> str:
     return ""
 
 
+def _no_data_detail(factor: str, s: scoring.Scored) -> str:
+    """What a player counts as in a factor nothing is recorded for."""
+    league = s.candidate.league
+    if factor == "legend" and tier_number(league) is not None:
+        return f"no data, so average in {current_name(league)}"
+    if factor == "legend" or (factor == "cwl" and s.league_shares):
+        return "no data, so average in the lowest league here"
+    return "no data, so average"
+
+
 def breakdown_lines(s: scoring.Scored) -> list[str]:
     """One line per factor that counts (weight > 0), then the factors that are off."""
     lines, off = [], []
@@ -2381,10 +2392,8 @@ def breakdown_lines(s: scoring.Scored) -> list[str]:
             off.append(label)
             continue
         head = f"{ICONS[FACTOR_ICONS[f]]} {label}{SEP}{w}%"
-        if f in s.no_data:
-            lines.append(f"{head}{SEP}no data{SEP}pool typical")
-        else:
-            lines.append(f"{head}{SEP}{round(100 * s.parts[f])}/100{SEP}{_factor_detail(f, s)}")
+        detail = _no_data_detail(f, s) if f in s.no_data else _factor_detail(f, s)
+        lines.append(f"{head}{SEP}{round(100 * s.parts[f])}/100{SEP}{detail}")
     if off:
         lines.append(f"-# Off: {', '.join(off)}")
     return lines
