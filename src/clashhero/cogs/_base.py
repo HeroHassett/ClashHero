@@ -18,7 +18,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from clashhero.services.collector import ClashNotSignedIn, key_refused, unreachable
-from clashhero.services.outbox import FAILURES, take_down
+from clashhero.services.outbox import FAILURES, SHORT_PATIENCE, send_to_channel, take_down
 from clashhero.utils.fmt import (
     MISSING,
     and_list,
@@ -516,6 +516,27 @@ async def picked_or_here(interaction: discord.Interaction, picked: Any) -> Any:
     if getattr(here, "type", None) == discord.ChannelType.private_thread:
         return await picked_channel(interaction.client, here)
     return here
+
+
+async def post_here(interaction: discord.Interaction, embeds: list[discord.Embed], *, what: str) -> None:
+    """Post for everyone in the channel that the pressed button's private message was opened in. It's a
+    message of the bot's own: an answer to the private one would show everyone else a reply to something
+    they can't see. ``what`` names it in the log."""
+    await picked_or_here(interaction, None)
+    check_can_post(interaction, None)
+    message = await send_to_channel(
+        interaction.client,
+        interaction.channel_id,
+        embeds=embeds,
+        what=what,
+        patience=SHORT_PATIENCE,
+        # Discord can take a message and still answer with an error: then a second try finds it there.
+        known_as=f"{what} {interaction.message.id}",
+    )
+    if message is None:
+        raise ResolveError(
+            "I couldn't post here. Check my permissions in this channel, then try again in a moment."
+        )
 
 
 class _ChannelOrThread(app_commands.Transformer):

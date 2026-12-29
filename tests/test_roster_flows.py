@@ -2326,9 +2326,9 @@ async def test_a_suggestion_is_applied_with_its_button(db, monkeypatch, still_ma
     await make(db, max_members=10, category="cwl")
     rid, cog, first = await suggested(db, monkeypatch)
     view, suggestion = first["view"], first["embeds"]
-    assert buttons(view) == ["Apply lineup"]
-    rows = [(type(c).__name__, c.row) for c in view.children if c.row is not None]
-    assert rows == [("Button", 3)]  # below up to three "Why?" menus
+    assert buttons(view) == ["Apply lineup", SHARE]
+    rows = {(type(c).__name__, c.row) for c in view.children if c.row is not None}
+    assert rows == {("Button", 3)}  # below up to three "Why?" menus
 
     asked = (await click(view, "Apply lineup", cog.bot)).response.last("edit")  # the same message
     assert asked["embeds"][:-1] == suggestion  # the question stands below it, next to the buttons
@@ -2337,7 +2337,7 @@ async def test_a_suggestion_is_applied_with_its_button(db, monkeypatch, still_ma
     assert set((await lineup(db, rid)).values()) == {"Available all 7 days"}  # not before the answer
 
     back = (await click(asked["view"], "Back", cog.bot)).response.last("edit")
-    assert back["embeds"] == suggestion and buttons(back["view"]) == ["Apply lineup"]
+    assert back["embeds"] == suggestion and buttons(back["view"]) == ["Apply lineup", SHARE]
 
     await click(back["view"], "Apply lineup", cog.bot)
     done = await click(back["view"], "Apply lineup", cog.bot)
@@ -2348,6 +2348,113 @@ async def test_a_suggestion_is_applied_with_its_button(db, monkeypatch, still_ma
     assert result["embeds"][:-1] == suggestion
     assert result["embeds"][-1].description.split("\n")[0] == "✅ Applied to **CWL**: **2** Confirmed."
     assert done.followup.sent == []  # one message, which says it once
+
+
+SHARE = "Post for everyone here"
+
+
+async def share(view, bot, here, *, user_id=7, rights=None):
+    """Press the button that posts the suggestion in the channel ``here``, where the command was run."""
+    bot.channels[here.id] = here
+    it = FakeInteraction(bot, user_id, channel=here, message=NS(id=1))
+    it.app_permissions = rights or it.app_permissions
+    await next(c for c in view.children if getattr(c, "label", None) == SHARE).callback(it)
+    return it
+
+
+def all_text(message) -> str:
+    return "\n".join(str(e.to_dict()) for e in message["embeds"])
+
+
+async def test_a_suggestion_can_be_posted_for_everyone(db, monkeypatch, still_manager):
+    """Only the leader sees it until they press the button. Everyone then gets what a member would see."""
+    await best_first(db, "Ace", "Bo")
+    await add_player(db, "#LOOSE", name="Loose")  # not linked to a Discord user
+    await make(db, max_members=10, category="cwl")
+    rid, cog, first = await suggested(db, monkeypatch)
+    before, here = await lineup(db, rid), FakeChannel(99)
+    assert first["ephemeral"] and buttons(first["view"]) == ["Apply lineup", SHARE]
+    it = await share(first["view"], cog.bot, here)
+    ((_, posted),) = here.sent
+    public, private = all_text(posted), all_text(first)
+    assert all(name in public for name in ("Ace", "Bo", "Loose", "Only a suggestion"))
+    for leaders_only in ("CWL first", "/roster scoring", LINK_HINT.split("\n")[0]):
+        assert leaders_only in private and leaders_only not in public
+    assert "view" not in posted and await lineup(db, rid) == before  # nothing to press, nothing applied
+    ((_, answer),) = it.followup.sent
+    assert answer["ephemeral"] and "everyone in this channel" in answer["embed"].description
+    left = it.original_edits[-1]["view"]  # the leader can still apply it, but not post it twice
+    assert [(c.label, c.disabled) for c in left.children if isinstance(c, discord.ui.Button)] == [
+        ("Apply lineup", False),
+        (SHARE, True),
+    ]
+    again = await share(left, cog.bot, here)
+    assert len(here.sent) == 1 and again.followup.sent == []
+
+
+async def test_a_member_cant_post_a_suggestion_for_everyone(db, monkeypatch, roster_managers):
+    await best_first(db, "Ace")
+    await make(db, max_members=10, category="cwl")
+    rid, cog, first = await suggested(db, monkeypatch)
+    monkeypatch.setattr(cog_mod, "has_permission", checks.has_permission)
+    member = FakeInteraction(cog.bot, 8)
+    await cog.suggest.callback(cog, member, str(rid))
+    ((_, reply),) = member.followup.sent
+    assert reply["ephemeral"] and "view" not in reply  # they see it alone, without buttons
+    here = FakeChannel(99)
+    with pytest.raises(MissingManagerRole):
+        await share(first["view"], cog.bot, here, user_id=8)
+    assert here.sent == []
+
+
+async def test_the_leader_sees_a_changed_suggestion_before_everyone_does(db, monkeypatch, still_manager):
+    """Ace opts out while it's open: nobody who isn't signed up is ever named in the post."""
+    await best_first(db, "Ace", "Bo", "Cy")
+    await make(db, max_members=10, category="cwl")
+    rid, cog, first = await suggested(db, monkeypatch, size=2, substitutes=0)
+    await repo.remove_member(db, rid, "#ACE")
+    here = FakeChannel(99)
+    it = await share(first["view"], cog.bot, here)
+    page = it.original_edits[-1]
+    text = all_text(page)
+    assert here.sent == [] and "Nothing was posted" in text and "Ace" not in text
+    assert buttons(page["view"]) == ["Apply lineup", SHARE]
+    await share(page["view"], cog.bot, here)
+    ((_, posted),) = here.sent
+    assert "Ace" not in all_text(posted) and "Bo" in all_text(posted) and "Cy" in all_text(posted)
+    await apply_lineup(page["view"], cog.bot)  # and it's the new one that can be applied
+    assert await lineup(db, rid) == {"#BO": "Confirmed", "#CY": "Confirmed"}
+
+
+async def test_a_suggestion_nobody_is_left_in_isnt_posted(db, monkeypatch, still_manager):
+    await best_first(db, "Ace")
+    await make(db, max_members=10, category="cwl")
+    rid, cog, first = await suggested(db, monkeypatch)
+    await repo.remove_member(db, rid, "#ACE")
+    here = FakeChannel(99)
+    page = (await share(first["view"], cog.bot, here)).original_edits[-1]
+    assert here.sent == [] and page["view"] is None and "Nobody has signed up yet." in all_text(page)
+
+
+async def test_a_suggestion_that_cant_be_posted_says_why(db, monkeypatch, still_manager):
+    await best_first(db, "Ace")
+    await make(db, max_members=10, category="cwl")
+    _, cog, first = await suggested(db, monkeypatch)
+    here = FakeChannel(99)
+    with pytest.raises(ResolveError, match="I can't post here"):
+        await share(first["view"], cog.bot, here, rights=discord.Permissions(view_channel=True))
+    assert here.sent == []
+    await share(first["view"], cog.bot, here)  # it can be pressed again
+    assert len(here.sent) == 1
+
+
+async def test_a_double_press_posts_a_suggestion_once(db, monkeypatch, still_manager):
+    await best_first(db, "Ace")
+    await make(db, max_members=10, category="cwl")
+    _, cog, first = await suggested(db, monkeypatch)
+    here = FakeChannel(99)
+    await asyncio.gather(share(first["view"], cog.bot, here), share(first["view"], cog.bot, here))
+    assert len(here.sent) == 1
 
 
 async def test_each_press_of_apply_needs_a_roster_manager(db, monkeypatch):

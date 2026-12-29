@@ -2120,7 +2120,10 @@ def render_suggestion_embeds(
 
     title = clip(f"Suggested lineup · {md_name(roster['name'])}", 256)
     room = EMBED_LIMIT - len(title) - sum(len(name) + len(value) for name, value in fields)
-    top = "\n".join(suggestion_head(scored, counts, size, locked_confirmed)) + "\n\n"
+    head = suggestion_head(scored, counts, size, locked_confirmed)
+    if scored and not show_scoring:
+        head.append("-# Only a suggestion. The roster's own post shows who is confirmed.")
+    top = "\n".join(head) + "\n\n"
     texts = ["Nobody eligible." if excluded else "Nobody has signed up yet."]
     rows = min(len(scored), SUGGEST_MAX_ROWS)
     icons = [(True, rows)] if rows and th_icons(s.candidate.town_hall for s in scored) else []

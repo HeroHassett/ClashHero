@@ -22,7 +22,7 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs import _push_embeds as posts
-from clashhero.cogs._base import check_can_post, picked_or_here, rights_in, send_error
+from clashhero.cogs._base import check_can_post, post_here, rights_in, send_error
 from clashhero.cogs._roster_views import ChannelPicker, EphemeralView, md_name, names_text
 from clashhero.repos import push_events as repo
 from clashhero.repos.push_rules import (
@@ -1057,23 +1057,7 @@ class ResultsView(EphemeralView):
         return None
 
     async def _post_here(self, interaction: discord.Interaction, r: Reading) -> None:
-        """Send them as a message of the bot's own: an answer to this private one would show everyone else
-        a reply to something they can't see."""
-        await picked_or_here(interaction, None)
-        check_can_post(interaction, None)
-        message = await send_to_channel(
-            interaction.client,
-            interaction.channel_id,
-            embeds=[_full_results(r)],
-            what=f"full results of push event {r.event.id}",
-            patience=SHORT_PATIENCE,
-            # Discord can take a message and still answer with an error: then a second try finds it there.
-            known_as=f"full results {interaction.message.id}",
-        )
-        if message is None:
-            raise ResolveError(
-                "I couldn't post here. Check my permissions in this channel, then try again in a moment."
-            )
+        await post_here(interaction, [_full_results(r)], what=f"full results of push event {r.event.id}")
         self.shared = self.share.disabled = True
 
     @discord.ui.button(label="Copy as text", style=discord.ButtonStyle.secondary)
