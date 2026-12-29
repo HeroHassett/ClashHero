@@ -32,6 +32,7 @@ from clashhero.cogs._base import (
     stayed_line,
 )
 from clashhero.cogs._options import ACCOUNT_OPTION, CHANNEL_OPTION, NEEDED_CLAN_OPTION
+from clashhero.cogs._roster_edit import open_form
 from clashhero.cogs._roster_views import md_name
 from clashhero.cogs._war_embeds import bold_count
 from clashhero.cogs.export import member_names, not_named_line
@@ -1204,6 +1205,15 @@ class Rosters(BaseCog):
         )
         await interaction.followup.send(embed=res.embed(row["name"]), ephemeral=True)
 
+    @manage.command(
+        name="players", description="Edit a roster's players as lists: remove, move or add many at once"
+    )
+    @app_commands.autocomplete(roster=roster_autocomplete)
+    @manager("roster")
+    @app_commands.describe(roster=ROSTER_OPTION)
+    async def manage_players(self, interaction: discord.Interaction, roster: str) -> None:
+        await open_form(interaction, (await get_roster_or_fail(interaction, roster))["id"])
+
     @manage.command(name="remove", description="Remove players from a roster")
     @app_commands.autocomplete(roster=roster_autocomplete)
     @manager("roster")
@@ -1444,13 +1454,25 @@ async def _post(bot, roster, channel) -> str:
 
 
 async def _answer_new(interaction: discord.Interaction, roster_id: int, embed: discord.Embed) -> None:
-    """Answer the command that made a roster, with a button to post it."""
-    view = views.PostButton(partial(_RosterPicker.open, roster_id))
+    """Answer the command that made a roster, with buttons to post it and to fill it."""
+    view = _NewRoster(roster_id)
     if interaction.response.is_done():
         await interaction.followup.send(embed=embed, view=view, ephemeral=True)
     else:
         await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
     view.origin = interaction
+
+
+class _NewRoster(views.PostButton):
+    """**Post** and **Edit players** below the answer to the command that made a roster."""
+
+    def __init__(self, roster_id: int) -> None:
+        super().__init__(partial(_RosterPicker.open, roster_id))
+        self.roster_id = roster_id
+
+    @discord.ui.button(label="Edit players", style=discord.ButtonStyle.secondary)
+    async def edit(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await open_form(interaction, self.roster_id)
 
 
 class _RosterPicker(views.ChannelPicker):

@@ -298,6 +298,7 @@ Signups for CWL and wars, suggested lineups, pings
 | `/roster manage add <roster> [tags] [user] [group]` | 🔒 Add players to a roster (tags in any format, or a user's accounts) |
 | `/roster manage lock <roster> <player>` | 🔒 Keep a signup in its group: suggestions and Apply won't move it |
 | `/roster manage move <roster> <tags> [to_roster] [group]` | 🔒 Move players to another roster and/or group |
+| `/roster manage players <roster>` | 🔒 Edit a roster's players as lists: remove, move or add many at once |
 | `/roster manage remove <roster> [tags] [user]` | 🔒 Remove players from a roster |
 | `/roster manage unlock <roster> <player>` | 🔒 Let suggestions and Apply move a locked signup again |
 | `/roster open <roster>` | 🔒 Open a closed roster for signups again |

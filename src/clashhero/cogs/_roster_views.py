@@ -86,7 +86,12 @@ NAME_WIDTH = 20  # columns of a player name in a roster row (game names are at m
 CATEGORY_LABELS = {"cwl": "CWL", "war": "War", "esports": "E-Sports", "trophy": "Trophy"}
 CATEGORY_ICONS = {"cwl": "cwl", "war": "war", "trophy": "trophy", "esports": "🎮"}  # ICONS keys or emoji
 # Persistent button icons: (app emoji, Unicode fallback until it's uploaded).
-BUTTON_EMOJIS = {"signup": ("ui_arrow_up", "➕"), "optout": ("ui_arrow_down", "➖"), "refresh": ("", "🔄")}
+BUTTON_EMOJIS = {
+    "signup": ("ui_arrow_up", "➕"),
+    "optout": ("ui_arrow_down", "➖"),
+    "refresh": ("", "🔄"),
+    "edit": ("", "⚙️"),
+}
 
 _BIDI = re.compile("[؜‎‏‪-‮⁦-⁩]")
 _BLANK = frozenset("\u115f\u1160\u2800\u3164\uffa0")  # letters that draw nothing
@@ -760,11 +765,13 @@ async def move_members(
     *,
     actor: discord.abc.User,
     group_id: int | None,
+    by_manager: bool = True,
 ) -> MoveResult:
     """A roster manager moves signups to another group and/or roster. Moving to another roster
     applies that roster's rules (size, Town Hall / heroes, linking, one roster per category) and
     swaps the roster roles; moving into or out of "Not participating" frees or takes a slot and
-    takes the roster role back or gives it."""
+    takes the roster role back or gives it. Within a roster, ``by_manager`` keeps the player from
+    changing the group themselves."""
     db = bot.db
     res = MoveResult()
     was_in: list[str | None] = []
@@ -801,7 +808,7 @@ async def move_members(
                 if was_out and not target_out and (other := await _plays_on(db, dst_now, tag)):
                     res.errors.append(Skipped(name, tag, _already_on(other)))
                     continue
-                await repo.set_member_group(db, src_now["id"], tag, target, by_manager=True)
+                await repo.set_member_group(db, src_now["id"], tag, target, by_manager=by_manager)
                 count += int(was_out and not target_out) - int(target_out and not was_out)
             else:
                 reason = await _move_blocker(db, src_now, dst_now, m, count, takes_slot=not target_out)
@@ -1790,6 +1797,7 @@ def roster_view(roster_id: int, *, closed: bool = False) -> discord.ui.View:
     view.add_item(SignupButton(roster_id, disabled=closed))
     view.add_item(OptOutButton(roster_id, disabled=closed))
     view.add_item(RefreshButton(roster_id))
+    view.add_item(EditButton(roster_id))
     return view
 
 
@@ -3175,7 +3183,7 @@ class _RosterButton:
     action = ""
 
     def __init__(
-        self, roster_id: int, *, label: str, style: discord.ButtonStyle, disabled: bool = False
+        self, roster_id: int, *, label: str | None, style: discord.ButtonStyle, disabled: bool = False
     ) -> None:
         super().__init__(
             discord.ui.Button(
@@ -3306,7 +3314,23 @@ class RefreshButton(
                 _state().signatures[roster["id"]] = sig
 
 
-DYNAMIC_ITEMS = (SignupButton, OptOutButton, RefreshButton)
+class EditButton(
+    _RosterButton, discord.ui.DynamicItem[discord.ui.Button], template=r"roster:edit:(?P<id>\d+)"
+):
+    """⚙️: the roster's players as lists, for roster managers."""
+
+    action = "edit"
+
+    def __init__(self, roster_id: int) -> None:
+        super().__init__(roster_id, label=None, style=discord.ButtonStyle.secondary)
+
+    async def run(self, interaction: discord.Interaction, roster) -> None:
+        from clashhero.cogs._roster_edit import open_form  # which builds on this module
+
+        await open_form(interaction, roster["id"])
+
+
+DYNAMIC_ITEMS = (SignupButton, OptOutButton, RefreshButton, EditButton)
 
 
 async def is_roster_manager(interaction: discord.Interaction) -> bool:
