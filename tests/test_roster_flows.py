@@ -2326,7 +2326,7 @@ async def test_a_suggestion_is_applied_with_its_button(db, monkeypatch, still_ma
     await make(db, max_members=10, category="cwl")
     rid, cog, first = await suggested(db, monkeypatch)
     view, suggestion = first["view"], first["embeds"]
-    assert buttons(view) == ["Apply lineup", SHARE]
+    assert buttons(view) == PAGE
     rows = {(type(c).__name__, c.row) for c in view.children if c.row is not None}
     assert rows == {("Button", 3)}  # below up to three "Why?" menus
 
@@ -2337,7 +2337,7 @@ async def test_a_suggestion_is_applied_with_its_button(db, monkeypatch, still_ma
     assert set((await lineup(db, rid)).values()) == {"Available all 7 days"}  # not before the answer
 
     back = (await click(asked["view"], "Back", cog.bot)).response.last("edit")
-    assert back["embeds"] == suggestion and buttons(back["view"]) == ["Apply lineup", SHARE]
+    assert back["embeds"] == suggestion and buttons(back["view"]) == PAGE
 
     await click(back["view"], "Apply lineup", cog.bot)
     done = await click(back["view"], "Apply lineup", cog.bot)
@@ -2350,7 +2350,8 @@ async def test_a_suggestion_is_applied_with_its_button(db, monkeypatch, still_ma
     assert done.followup.sent == []  # one message, which says it once
 
 
-SHARE = "Post for everyone here"
+SHARE, WEIGHTS = "Post for everyone here", "Change weights"
+PAGE = ["Apply lineup", SHARE, WEIGHTS]
 
 
 async def share(view, bot, here, *, user_id=7, rights=None):
@@ -2373,7 +2374,7 @@ async def test_a_suggestion_can_be_posted_for_everyone(db, monkeypatch, still_ma
     await make(db, max_members=10, category="cwl")
     rid, cog, first = await suggested(db, monkeypatch)
     before, here = await lineup(db, rid), FakeChannel(99)
-    assert first["ephemeral"] and buttons(first["view"]) == ["Apply lineup", SHARE]
+    assert first["ephemeral"] and buttons(first["view"]) == PAGE
     it = await share(first["view"], cog.bot, here)
     ((_, posted),) = here.sent
     public, private = all_text(posted), all_text(first)
@@ -2387,6 +2388,7 @@ async def test_a_suggestion_can_be_posted_for_everyone(db, monkeypatch, still_ma
     assert [(c.label, c.disabled) for c in left.children if isinstance(c, discord.ui.Button)] == [
         ("Apply lineup", False),
         (SHARE, True),
+        (WEIGHTS, False),
     ]
     again = await share(left, cog.bot, here)
     assert len(here.sent) == 1 and again.followup.sent == []
@@ -2418,7 +2420,7 @@ async def test_the_leader_sees_a_changed_suggestion_before_everyone_does(db, mon
     page = it.original_edits[-1]
     text = all_text(page)
     assert here.sent == [] and "Nothing was posted" in text and "Ace" not in text
-    assert buttons(page["view"]) == ["Apply lineup", SHARE]
+    assert buttons(page["view"]) == PAGE
     await share(page["view"], cog.bot, here)
     ((_, posted),) = here.sent
     assert "Ace" not in all_text(posted) and "Bo" in all_text(posted) and "Cy" in all_text(posted)
@@ -2455,6 +2457,72 @@ async def test_a_double_press_posts_a_suggestion_once(db, monkeypatch, still_man
     here = FakeChannel(99)
     await asyncio.gather(share(first["view"], cog.bot, here), share(first["view"], cog.bot, here))
     assert len(here.sent) == 1
+
+
+async def weigh(view, bot, text, label=WEIGHTS):
+    """Press the button that opens the form with all weights and send it with ``text``."""
+    form = (await click(view, label, bot)).response.last("modal")["modal"]
+    before, form.box._value = form.box.default, text
+    it = FakeInteraction(bot)
+    await form.on_submit(it)
+    return before, it
+
+
+async def test_all_weights_can_be_typed_on_the_suggestion(db, monkeypatch, still_manager):
+    """Ace has the higher Town Hall, Bo the trophies: with other weights they change places."""
+    await best_first(db, "Ace", "Bo")
+    await db.execute(
+        "UPDATE players SET trophies = 6000, league = 'Legend League I' WHERE player_tag = '#BO'"
+    )
+    await make(db, max_members=10, category="cwl")
+    rid, cog, first = await suggested(db, monkeypatch, size=1, substitutes=0)
+    assert [s.candidate.name for s in first["view"].suggestion.confirmed] == ["Ace"]
+    before, it = await weigh(first["view"], cog.bot, "Legend: 200\nStrength: 50")
+    assert before.split("\n")[:3] == ["CWL: 35", "War: 25", "Strength: 20"]  # the form starts as it is now
+    page = it.original_edits[-1]
+    assert [s.candidate.name for s in page["view"].suggestion.confirmed] == ["Bo"]
+    assert "Strength 20% · Legend 80%" in page["embeds"][-1].description and buttons(page["view"]) == PAGE
+    assert "Strength 20% · Legend 80%" in all_text({"embeds": page["embeds"][:-1]})  # how the score works
+    _, _, again = await suggested(db, monkeypatch, size=1, substitutes=0)  # the roster keeps them
+    assert [s.candidate.name for s in again["view"].suggestion.confirmed] == ["Bo"]
+    assert (await weigh(page["view"], cog.bot, "CWL: 100"))[0].split("\n")[4] == "Legend: 80"
+
+
+async def test_weights_that_cant_be_read_change_nothing(db, monkeypatch, still_manager):
+    await best_first(db, "Ace")
+    await make(db, max_members=10, category="cwl")
+    rid, cog, first = await suggested(db, monkeypatch)
+    with pytest.raises(ResolveError, match="Speed: 5.*Nothing was changed"):
+        await weigh(first["view"], cog.bot, "CWL: 95\nSpeed: 5")
+    assert (await repo.get_roster(db, rid))["scoring_weights"] is None
+
+
+async def test_only_roster_managers_can_change_the_weights(db, monkeypatch, roster_managers):
+    await best_first(db, "Ace")
+    await make(db, max_members=10, category="cwl")
+    rid, cog, first = await suggested(db, monkeypatch)
+    form = (await click(first["view"], WEIGHTS, cog.bot)).response.last("modal")["modal"]
+    roster_managers.clear()  # while the form is open
+    with pytest.raises(MissingManagerRole):
+        await click(first["view"], WEIGHTS, cog.bot)
+    form.box._value = "CWL: 100"
+    with pytest.raises(MissingManagerRole):
+        await form.on_submit(FakeInteraction(cog.bot))
+    assert (await repo.get_roster(db, rid))["scoring_weights"] is None
+
+
+async def test_the_scoring_panel_has_the_same_form(db, monkeypatch, roster_managers):
+    rid = await make(db, category="cwl")
+    cog = cog_mod.Rosters(FakeBot(db))
+    it = FakeInteraction(cog.bot)
+    await cog.scoring_panel.callback(cog, it, str(rid))
+    panel = it.response.last("send")["view"]
+    before, sent = await weigh(panel, cog.bot, "CWL: 50\nWar: 50", label="Set all")
+    assert before.startswith("CWL: 35\nWar: 25")
+    shown = sent.response.last("edit")["embed"].description
+    assert "Custom (from CWL first)" in shown and "50%" in shown
+    saved = await repo.get_roster(db, rid)
+    assert '"cwl": 50, "war": 50, "strength": 0' in saved["scoring_weights"]
 
 
 async def test_each_press_of_apply_needs_a_roster_manager(db, monkeypatch):
@@ -2788,6 +2856,7 @@ async def test_scoring_panel_saves_each_change_and_logs_it(db, monkeypatch):
         "Legend · 5%",
         "Home clan · 5%",
         "Activity · off",
+        "Set all",
         "Reset to preset",
         "Done",
     ]

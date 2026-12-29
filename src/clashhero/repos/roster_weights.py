@@ -5,6 +5,7 @@ weights a roster manager set. Weights are whole percentages that add up to 100, 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -67,6 +68,12 @@ class ScoringSetting:
 
 def preset_setting(preset: str) -> ScoringSetting:
     return ScoringSetting(preset, dict(PRESETS[preset][1]))
+
+
+def typed_setting(preset: str, weights: dict[str, int]) -> ScoringSetting:
+    """All weights as a manager typed them, starting from ``preset``. They can be those of a preset."""
+    same = next((key for key, (_, w) in PRESETS.items() if w == weights), preset)
+    return ScoringSetting(same, weights)
 
 
 def _valid(weights: Any) -> bool:
@@ -137,3 +144,29 @@ def set_factor(weights: Mapping[str, int], factor: str, value: int) -> dict[str,
 def describe(weights: Mapping[str, int]) -> str:
     """ "CWL 35% · War 25% · ..." (factors at 0 left out)."""
     return SEP.join(f"{LABELS[f]} {weights[f]}%" for f in FACTORS if weights.get(f))
+
+
+def as_text(weights: Mapping[str, int]) -> str:
+    """The weights for a form, a line for each factor: "CWL: 35"."""
+    return "\n".join(f"{LABELS[f]}: {weights[f]}" for f in FACTORS)
+
+
+_BY_NAME = {f: f for f in FACTORS} | {label.casefold(): f for f, label in LABELS.items()}
+
+
+def read_text(text: str) -> dict[str, int]:
+    """What was typed into that form. A factor that isn't listed doesn't count, and weights that don't add
+    up to 100 are scaled to it. ValueError says which line can't be read."""
+    typed: dict[str, int] = {}
+    for line in filter(None, (part.strip() for part in re.split(r"[\n,;]+", text))):
+        m = re.fullmatch(r"(.*[^\W\d_])\s*[:=]?\s*([0-9]{0,3})\s*%?", line)
+        factor = _BY_NAME.get(" ".join(m[1].casefold().split())) if m else None
+        if factor is None:
+            raise ValueError(f"I can't read `{line[:50].replace('`', '')}`. Write each line like `CWL: 35`.")
+        if factor in typed:
+            raise ValueError(f"{LABELS[factor]} is in there twice.")
+        typed[factor] = int(m[2] or 0)
+    if not any(typed.values()):
+        raise ValueError("At least one weight has to be above 0.")
+    weights = {f: typed.get(f, 0) for f in FACTORS}
+    return weights if sum(weights.values()) == 100 else _largest_remainder(100, weights)

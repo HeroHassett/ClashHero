@@ -10,7 +10,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Container, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
@@ -1634,17 +1634,17 @@ def _places(s: views.Suggestion) -> list[set[tuple]]:
 
 class _SuggestLineup(views.SuggestView):
     """A suggestion as roster managers see it (ephemeral, so only the invoker does): the "Why?" menus,
-    **Post for everyone here**, and **Apply lineup**, which asks first. The question and then the result
-    stand below the lineup, in the same message."""
+    **Apply lineup**, which asks first, **Post for everyone here**, and **Change weights**, which suggests
+    again. Questions and results stand below the lineup, in the same message."""
 
     def __init__(self, roster_id: int, asked: _Asked, suggestion: views.Suggestion, show: Show) -> None:
         super().__init__(suggestion, color=asked.color)
         self.roster_id, self.asked = roster_id, asked
         self.embeds, self.public = show(True), show(False)
-        self._show(self.ask, self.share)
+        self._show(self.ask, self.share, self.weigh)
 
     def _show(self, *buttons: discord.ui.Button) -> None:
-        for button in (self.ask, self.share, self.confirm, self.back):
+        for button in (self.ask, self.share, self.weigh, self.confirm, self.back):
             self.remove_item(button)
         for button in buttons:
             self.add_item(button)
@@ -1699,7 +1699,7 @@ class _SuggestLineup(views.SuggestView):
 
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=3)
     async def back(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        self._show(self.ask, self.share)
+        self._show(self.ask, self.share, self.weigh)
         await interaction.response.edit_message(embeds=self.embeds, view=self)
 
     @discord.ui.button(label=SHARE, style=discord.ButtonStyle.secondary, row=3)
@@ -1717,15 +1717,9 @@ class _SuggestLineup(views.SuggestView):
         now, show = await self.asked.look(interaction.client, roster)
         if _places(now) != _places(self.suggestion):
             text = f"{ICONS['warning']} Nothing was posted: the roster changed since you opened this."
-            page = _SuggestLineup(self.roster_id, self.asked, now, show) if now.ranked else None
-            if page is not None:
+            if now.ranked:
                 text += f" Look at the new suggestion, then press **{SHARE}** again."
-            notice = discord.Embed(description=text, color=self.color)
-            embeds = views.below_suggestion(show(True), notice)
-            await interaction.edit_original_response(embeds=embeds, view=page)
-            self.stop()
-            if page is not None:
-                page.origin = interaction
+            await self._replace(interaction, self.asked, now, show, text)
             return
         await post_here(interaction, self.public, what=f"suggested lineup of roster {self.roster_id}")
         self.share.disabled = True
@@ -1733,6 +1727,37 @@ class _SuggestLineup(views.SuggestView):
             await interaction.edit_original_response(view=self)
         text = "Posted for everyone in this channel, without the weights. It won't change with the roster."
         await interaction.followup.send(embed=ok_embed(text), ephemeral=True)
+
+    async def _replace(
+        self, interaction: discord.Interaction, asked: _Asked, now: views.Suggestion, show: Show, text: str
+    ) -> None:
+        """Show a new suggestion in place of this one, with ``text`` below it."""
+        page = _SuggestLineup(self.roster_id, asked, now, show) if now.ranked else None
+        embeds = views.below_suggestion(show(True), discord.Embed(description=text, color=self.color))
+        await interaction.edit_original_response(embeds=embeds, view=page)
+        self.stop()
+        if page is not None:
+            page.origin = interaction
+
+    @discord.ui.button(label="Change weights", style=discord.ButtonStyle.secondary, row=3)
+    async def weigh(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await require(interaction, "roster")
+        await interaction.response.send_modal(views.WeightsForm(self.asked.setting, self._weigh))
+
+    async def _weigh(self, interaction: discord.Interaction, setting: weights.ScoringSetting) -> None:
+        """Save the weights that were typed for the roster, and suggest again with them."""
+        roster = await self._roster(interaction)
+        if roster is None:
+            return
+        await interaction.response.defer()
+        bot, before = interaction.client, weights.scoring_setting(roster)
+        roster = await views.save_scoring(bot, self.roster_id, setting)
+        asked = replace(self.asked, setting=setting)
+        what = f"{setting.label}{SEP}{weights.describe(setting.weights)}"
+        text = f"✅ Saved for **{md_name(roster['name'])}**, and used for this suggestion:\n{what}"
+        await self._replace(interaction, asked, *await asked.look(bot, roster), text)
+        if setting != before:
+            await views.log_scoring(bot, interaction.guild, roster, setting, interaction.user)
 
 
 async def setup(bot) -> None:

@@ -2617,9 +2617,39 @@ class FactorModal(discord.ui.Modal):
         await send_error(interaction, error)
 
 
+class WeightsForm(discord.ui.Modal):
+    """All weights at once, a line for each: a form holds at most five boxes. ``save`` gets the new
+    setting."""
+
+    def __init__(
+        self,
+        setting: weights_mod.ScoringSetting,
+        save: Callable[[discord.Interaction, weights_mod.ScoringSetting], Awaitable[None]],
+    ) -> None:
+        super().__init__(title="Weights")
+        self.setting, self.save = setting, save
+        self.box = discord.ui.TextInput(
+            style=discord.TextStyle.paragraph, default=weights_mod.as_text(setting.weights), max_length=400
+        )
+        how = "0 = doesn't count. If they don't add up to 100, I scale them to 100%."
+        self.add_item(discord.ui.Label(text="How much each counts", description=how, component=self.box))
+        about = (f"**{weights_mod.LABELS[f]}**: {weights_mod.EXPLAIN[f]}" for f in weights_mod.FACTORS)
+        self.add_item(discord.ui.TextDisplay("\n".join(about)))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        try:
+            weights = weights_mod.read_text(self.box.value)
+        except ValueError as e:
+            raise ResolveError(f"{e} Nothing was changed.") from None
+        await self.save(interaction, weights_mod.typed_setting(self.setting.preset, weights))
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        await send_error(interaction, error)
+
+
 class ScoringPanel(EphemeralView):
-    """``/roster scoring``: a preset menu, a button per factor (a number in a modal), Reset and
-    Done. Every change is saved at once and written to the roster log."""
+    """``/roster scoring``: a preset menu, a button per factor (a number in a modal), a form for all of
+    them, Reset and Done. Every change is saved at once and written to the roster log."""
 
     def __init__(self, roster, setting: weights_mod.ScoringSetting, *, color: discord.Color | None) -> None:
         super().__init__(timeout=600)
@@ -2644,6 +2674,11 @@ class ScoringPanel(EphemeralView):
             button.refresh(setting.weights[button.factor])
         await interaction.response.edit_message(embed=self.embed(), view=self)  # first: the log can wait
         await log_scoring(interaction.client, interaction.guild, self.roster, setting, interaction.user)
+
+    @discord.ui.button(label="Set all", style=discord.ButtonStyle.secondary, row=3)
+    async def set_all(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await require(interaction, "roster")
+        await interaction.response.send_modal(WeightsForm(self.setting, self.apply))
 
     @discord.ui.button(label="Reset to preset", style=discord.ButtonStyle.secondary, row=3)
     async def reset(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
