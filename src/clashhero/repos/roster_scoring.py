@@ -117,7 +117,6 @@ class Candidate:
     last_seen: str | datetime | None = None
     user_id: int | None = None
     group: str | None = None  # current roster group when already signed up
-    signed_up: bool = False
     placed_by_manager: bool = False  # a roster manager chose that group, not the player
     group_id: int | None = None
     locked: bool = False  # a roster manager locked this signup in its group
@@ -147,7 +146,6 @@ class Candidate:
             last_seen=row["last_seen"],
             user_id=row["user_id"],
             group=row["group_name"],
-            signed_up=bool(row["signed_up"]),
             placed_by_manager=bool(get("placed_by_manager")),
             group_id=get("group_id"),
             locked=bool(get("locked")),
@@ -440,9 +438,9 @@ def split_eligible(
     excluded: list[tuple[Candidate, Reason]] = []
     for c in candidates:
         reason = check_eligibility(roster, c.town_hall, c.heroes)
-        if reason is None and c.signed_up and is_not_participating(c.group):
+        if reason is None and is_not_participating(c.group):
             reason = SITS_OUT
-        elif c.locked and c.signed_up and not is_not_participating(c.group):
+        elif c.locked and not is_not_participating(c.group):
             ok.append(c)
             continue
         if reason is None and not roster["allow_unlinked"] and c.tag not in linked:

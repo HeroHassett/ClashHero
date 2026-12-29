@@ -989,7 +989,9 @@ class Rosters(BaseCog):
         await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
         view.origin = interaction
 
-    @roster.command(name="suggest", description="Rank eligible players by war history, strength and more")
+    @roster.command(
+        name="suggest", description="Suggest a lineup from who signed up, by war history and strength"
+    )
     @app_commands.autocomplete(roster=roster_autocomplete)
     @app_commands.describe(
         roster=ROSTER_OPTION,

@@ -552,12 +552,12 @@ def test_a_suggestion_has_rows_like_the_roster_post(monkeypatch):
     from clashhero.repos import roster_scoring as S
 
     monkeypatch.setattr(EMOJIS, "_by_name", dict(GAME_ICONS))
-    signed = {"signed_up": True, "group": "Available all 7 days"}
+    signed = {"group": "Available all 7 days"}
     ranked = _scored([
         S.Candidate("#TOP", "Top", 17, 400, **signed),
         S.Candidate("#MID", "*Mid*", 16, 300, **signed),
         S.Candidate("#LOW", "Low", 15, 200, **signed),
-        S.Candidate("#LOCK", "Locked", 14, 100, signed_up=True, locked=True, group="Confirmed", group_id=1),
+        S.Candidate("#LOCK", "Locked", 14, 100, locked=True, group="Confirmed", group_id=1),
     ])  # fmt: skip
     (e,) = suggested(ranked, S.pick(ranked, 2, 1, confirmed_gid=1, substitute_gid=2), size=3)
 
@@ -627,7 +627,6 @@ def test_a_suggestion_marks_only_what_a_leader_has_to_weigh(monkeypatch):
     from clashhero.repos import roster_scoring as S
 
     monkeypatch.setattr(EMOJIS, "_by_name", dict(GAME_ICONS))
-    clock = GAME_ICONS["ui_stopwatch"]
 
     def shown(*cands):
         ranked = _scored(cands)
@@ -635,25 +634,21 @@ def test_a_suggestion_marks_only_what_a_leader_has_to_weigh(monkeypatch):
         notes = [x for x in e.description.split("\n") if x.startswith("-# ")]
         return [x.rsplit("` ", 1)[1] for x in table([e]) if x.startswith("<:th")], notes
 
-    all_days = S.Candidate("#A", "Ace", 17, 400, signed_up=True, group="Available all 7 days")
-    sub = S.Candidate("#B", "Bo", 16, 300, signed_up=True, group="available to sub ")  # as managers type it
-    unsigned = S.Candidate("#C", "Cy", 15, 200)
-    locked = S.Candidate("#D", "Dee", 14, 100, signed_up=True, locked=True, group="Confirmed")
+    all_days = S.Candidate("#A", "Ace", 17, 400, group="Available all 7 days")
+    sub = S.Candidate("#B", "Bo", 16, 300, group="available to sub ")  # as managers type it
+    locked = S.Candidate("#D", "Dee", 14, 100, locked=True, group="Confirmed")
     # a line for each mark, always in this order: on a phone one long line would tear a mark from its text
     explained = [
         '-# 🔁 said "Available to sub"',
-        f"-# {clock} hasn't signed up",
         "-# 🔒 locked by a roster manager",
     ]
-    assert shown(all_days, sub, unsigned, locked) == (["Ace", "Bo 🔁", f"Cy {clock}", "Dee 🔒"], explained)
-    locked.heroes_total, unsigned.heroes_total, sub.heroes_total = 400, 390, 380
-    locked.town_hall = unsigned.town_hall = sub.town_hall = 17
-    assert shown(locked, unsigned, sub)[1] == explained
+    assert shown(all_days, sub, locked) == (["Ace", "Bo 🔁", "Dee 🔒"], explained)
+    locked.heroes_total, sub.heroes_total = 400, 380
+    locked.town_hall = sub.town_hall = 17
+    assert shown(locked, sub)[1] == explained
     # only the marks that occur are explained
     assert shown(all_days, sub) == (["Ace", "Bo 🔁"], ['-# 🔁 said "Available to sub"'])
     assert shown(all_days) == (["Ace"], [])
-    # when none of them has signed up, a mark behind every name would say nothing
-    assert shown(unsigned) == (["Cy"], ["-# Nobody in this list has signed up yet."])
 
 
 @pytest.mark.parametrize("answers", ["Available all 7 days", "every mark", None])
@@ -664,9 +659,7 @@ def test_a_suggestion_lists_all_65_players(name, answers, icons):
     cands = []
     for i in range(65):
         group = ["Available to sub", None, "Confirmed"][i % 3] if answers == "every mark" else answers
-        c = S.Candidate(
-            f"#P{i:02}", name.format(i), 19 - i % 4, 400, signed_up=group is not None, group=group
-        )
+        c = S.Candidate(f"#P{i:02}", name.format(i), 19 - i % 4, 400, group=group)
         c.locked = group == "Confirmed"
         cands.append(c)
     ranked = _scored(cands)
@@ -786,11 +779,11 @@ def test_why_says_where_the_player_signed_up():
                                   elsewhere=[], seasons=[], color=None)  # fmt: skip
         return e.description.split("\n")[1]
 
-    assert second_line(signed_up=True, group="Available to sub") == "🔁 Signed up: **Available to sub**"
-    assert second_line(signed_up=True, group="Available *all*") == r"Signed up: **Available \*all\***"
-    placed = {"signed_up": True, "group": "Confirmed", "placed_by_manager": True}
+    assert second_line(group="Available to sub") == "🔁 Signed up: **Available to sub**"
+    assert second_line(group="Available *all*") == r"Signed up: **Available \*all\***"
+    placed = {"group": "Confirmed", "placed_by_manager": True}
     assert second_line(**placed) == "Put in **Confirmed** by a roster manager"
-    assert second_line() == f"{ICONS['time']} Hasn't signed up"
+    assert second_line() == "Signed up, in no group"
 
 
 @pytest.mark.parametrize(

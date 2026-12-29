@@ -361,7 +361,6 @@ class Applied:
 
     groups: tuple[str, str]  # what the roster calls Confirmed and Substitutes
     counts: dict[str, int] = field(default_factory=dict)  # group -> the picks for it that are in it now
-    added: list[str] = field(default_factory=list)  # new on the roster
     demoted: list[str] = field(default_factory=list)  # moved from Confirmed to Substitutes
     errors: list[str] = field(default_factory=list)  # why a pick isn't in its group
     changed: bool = False
@@ -373,14 +372,12 @@ def apply_embed(roster_name: str, done: Applied) -> discord.Embed:
     if done.changed:
         now = ", ".join(f"**{n}** {md_name(group)}" for group, n in done.counts.items())
         lines = [f"Applied to **{name}**: {now or 'nobody'}."]
-        if done.added:
-            lines.append(f"New on the roster: {names_text(done.added, 600)}")
         if done.demoted:
             way = " to ".join(map(md_name, done.groups))
             lines.append(f"{arrow('down')} From {way}: {names_text(done.demoted, 600)}")
-        return ok_embed(with_skipped("\n".join(lines), "Not added:", done.errors))
+        return ok_embed(with_skipped("\n".join(lines), "Not moved:", done.errors))
     if done.errors:
-        return fail_embed(with_skipped(f"Nothing changed on **{name}**.", "Not added:", done.errors))
+        return fail_embed(with_skipped(f"Nothing changed on **{name}**.", "Not moved:", done.errors))
     return ok_embed(f"**{name}** already has this lineup.")
 
 
@@ -901,13 +898,9 @@ async def apply_suggestion(
     """Make the Confirmed group exactly ``confirmed`` and put ``substitutes`` in Substitute(s), as
     a roster manager's placement (rules, roles and logs apply). Other signups in Confirmed move
     to Substitute(s); nobody is removed, locked signups stay where they are, and so does who is
-    ``held_back``."""
+    ``held_back``. And nobody is added: a pick who has left the roster since is left out."""
     db = bot.db
     now = now or datetime.now(UTC)
-    on_roster = {m["player_tag"] for m in await repo.list_members(db, roster["id"])}
-    infos = {  # before taking the lock: this may ask the API
-        t: await player_info(bot, t) for t in dict.fromkeys([*confirmed, *substitutes]) if t not in on_roster
-    }
     benched: list[str] = []  # were in Confirmed and aren't picked at all
     results: list[SignupResult] = []
     roles = RoleChanges()
@@ -924,6 +917,9 @@ async def apply_suggestion(
         picks = dict.fromkeys(confirmed, conf_gid) | dict.fromkeys(substitutes, sub_gid)
         held = held_back(current, {tag: groups[gid] for tag, gid in picks.items()})
         done.errors += held.values()
+        if gone := [tag for tag in picks if tag not in current]:
+            names, reason = await war_repo.player_names(db, gone), repo.Reason("no longer on the roster")
+            done.errors += [Skipped(safe_name(names.get(tag), tag), tag, reason) for tag in gone]
         # With one group for the whole lineup nobody can lose a place in Confirmed.
         was_confirmed = {t: m for t, m in current.items() if m["group_id"] == conf_gid != sub_gid}
         for tag, m in was_confirmed.items():
@@ -931,14 +927,14 @@ async def apply_suggestion(
                 await repo.set_member_group(db, roster["id"], tag, sub_gid, by_manager=True)
                 benched.append(safe_name(m["name"], tag))
         for tags, gid in ((confirmed, conf_gid), (substitutes, sub_gid)):
-            todo = [t for t in tags if t not in held and (t not in current or current[t]["group_id"] != gid)]
+            todo = [t for t in tags if t in current and t not in held and current[t]["group_id"] != gid]
             if not todo:
                 continue
             res, changes = await _signup_locked(
                 db,
                 current_roster,
                 todo,
-                infos,
+                {},  # they're all on the roster, so nobody has to be looked up
                 actor=actor,
                 group_id=gid,
                 as_manager=True,
@@ -949,7 +945,6 @@ async def apply_suggestion(
             roles.update(changes)
         placed = {m["player_tag"]: m["group_id"] for m in await repo.list_members(db, roster["id"])}
     merged = SignupResult(
-        added=[n for r in results for n in r.added],
         moved=[x for r in results for x in r.moved],
         moved_from=[x for r in results for x in r.moved_from],
     )
@@ -959,7 +954,6 @@ async def apply_suggestion(
         await _log_change(bot, guild, current_roster, actor, "moved", benched, groups=to, was_in=was_in)
         await refresh_post(bot, roster["id"])
     done.counts = Counter(groups[gid] for tag, gid in picks.items() if placed.get(tag) == gid)
-    done.added = [name for name, _ in merged.added]
     done.demoted = [safe_name(m["name"], t) for t, m in was_confirmed.items() if placed.get(t) == sub_gid]
     done.errors += [x for r in results for x in r.errors]
     done.changed = merged.changed or bool(benched)
@@ -1926,15 +1920,13 @@ def mark_meanings() -> dict[str, str]:
     confirming somebody."""
     return {
         SUB_ONLY: 'said "Available to sub"',
-        ICONS["time"]: "hasn't signed up",
         ICONS["lock"]: "locked by a roster manager",
     }
 
 
-def candidate_marks(c: scoring.Candidate, *, signups: bool) -> list[str]:
-    """A player's marks (see ``mark_meanings``). ``signups``: anyone in the list has signed up; if
-    nobody has, a mark behind every name would say nothing."""
-    applies = (repo.is_available_to_sub(c.group), signups and not c.signed_up, c.locked)
+def candidate_marks(c: scoring.Candidate) -> list[str]:
+    """A player's marks (see ``mark_meanings``)."""
+    applies = (repo.is_available_to_sub(c.group), c.locked)
     return [mark for mark, applied in zip(mark_meanings(), applies, strict=True) if applied]
 
 
@@ -1968,14 +1960,11 @@ def suggestion_sections(
         return [pad(value, width, right=True) for value, width in zip(values, widths, strict=True)]
 
     place = {id(s): i for i, s in enumerate(scored, 1)}
-    signups = any(s.candidate.signed_up for s in scored)
 
     def row(s: scoring.Scored) -> str:
         c = s.candidate
         numbers = cells([str(place[id(s)]), *(factor_cell(s, f) for f in factors), f"{s.score:.0f}"])
-        name = " ".join(
-            [escape_markdown(cell_text(c.name, NAME_WIDTH)), *candidate_marks(c, signups=signups)]
-        )
+        name = " ".join([escape_markdown(cell_text(c.name, NAME_WIDTH)), *candidate_marks(c)])
         return box_row(c.town_hall, numbers, name, icons=icons)
 
     rest = suggestion_order(scored, confirmed, subs)[len(confirmed) + len(subs) :]
@@ -2034,7 +2023,7 @@ async def build_suggestion(
     setting: weights_mod.ScoringSetting,
     now: datetime,
 ) -> Suggestion:
-    """Gather the pool, score it with ``setting``'s weights and pick the lineup (locked signups
+    """Score who signed up with ``setting``'s weights and pick the lineup from them (locked signups
     stay where they are). Reads stored data; live lookups only fill missing strength (capped)."""
     db = bot.db
     rows = await repo.suggestion_candidate_rows(db, roster)
@@ -2098,11 +2087,8 @@ def suggestion_head(
     ]
     if locked_confirmed > size:
         lines.append(f"-# {locked_confirmed} locked players are already in Confirmed (size {size})")
-    signups = any(s.candidate.signed_up for s in scored)
-    used = {mark for s in scored for mark in candidate_marks(s.candidate, signups=signups)}
+    used = {mark for s in scored for mark in candidate_marks(s.candidate)}
     lines += [f"-# {mark} {meaning}" for mark, meaning in mark_meanings().items() if mark in used]
-    if not signups:  # who can't be picked may have: they stand below, under "Not eligible"
-        lines.append("-# Nobody in this list has signed up yet.")
     return lines
 
 
@@ -2135,7 +2121,7 @@ def render_suggestion_embeds(
     title = clip(f"Suggested lineup · {md_name(roster['name'])}", 256)
     room = EMBED_LIMIT - len(title) - sum(len(name) + len(value) for name, value in fields)
     top = "\n".join(suggestion_head(scored, counts, size, locked_confirmed)) + "\n\n"
-    texts = ["Nobody eligible."]
+    texts = ["Nobody eligible." if excluded else "Nobody has signed up yet."]
     rows = min(len(scored), SUGGEST_MAX_ROWS)
     icons = [(True, rows)] if rows and th_icons(s.candidate.town_hall for s in scored) else []
     for with_icons, limit in [*icons, *((False, n) for n in range(rows, 0, -1))]:
@@ -2180,8 +2166,8 @@ async def apply_question(
     db, roster, confirmed: Sequence[scoring.Scored], substitutes: Sequence[scoring.Scored]
 ) -> str:
     """What is asked before a suggested lineup is applied, from the signups as they are now: where the
-    picks go and which of them stay where they are, who only offered to sub or never signed up, and who
-    leaves Confirmed. The groups have the names the roster gives them."""
+    picks go and which of them stay where they are, who only offered to sub, who isn't on the roster any
+    more, and who leaves Confirmed. The groups have the names the roster gives them."""
     signups = {m["player_tag"]: m for m in await repo.list_members(db, roster["id"])}
     first, second = await repo.suggestion_group_names(db, roster["id"])
     names = {
@@ -2189,8 +2175,8 @@ async def apply_question(
     }
     picks = {s.candidate.tag: first for s in confirmed} | {s.candidate.tag: second for s in substitutes}
     held = held_back(signups, picks)
-    goes = Counter(group for tag, group in picks.items() if tag not in held)
-    new = [name for tag, name in names.items() if tag not in signups]
+    goes = Counter(group for tag, group in picks.items() if tag in signups and tag not in held)
+    gone = [name for tag, name in names.items() if tag not in signups]
     stand_ins, leaving = [], []
     if first != second:  # else the whole lineup goes to Substitutes: nobody is confirmed or loses a place
         stand_ins = [
@@ -2216,16 +2202,8 @@ async def apply_question(
     if stand_ins:
         n = f"{SUB_ONLY} **{len(stand_ins)}** for {md_name(first)}"
         lines.append(f'{n} said "Available to sub": {names_text(stand_ins, 300)}')
-    if new:
-        n = f"{ICONS['time']} **{len(new)}** {'has' if len(new) == 1 else 'have'}n't"
-        lines.append(f"{n} signed up: {names_text(new, 300)}")
-        free = roster["max_members"] - await repo.signed_up_count(db, roster["id"])
-        if len(new) > free:
-            room = f"has room for only **{free}** of them" if free > 0 else "is full"
-            lines.append(
-                f"{ICONS['warning']} The roster {room}. Remove signups first, or raise `max_members` "
-                "with `/roster edit`."
-            )
+    if gone:
+        lines.append(f"No longer on the roster, so left out: {names_text(gone, 300)}")
     if leaving:
         n = f"{arrow('down')} **{len(leaving)}** move{'s' if len(leaving) == 1 else ''}"
         lines.append(f"{n} from {md_name(first)} to {md_name(second)}: {names_text(leaving, 300)}")
@@ -2396,8 +2374,6 @@ def breakdown_lines(s: scoring.Scored) -> list[str]:
 def signup_line(c: scoring.Candidate) -> str:
     """Where a player signed up, or where a manager put them since. Not "answered": an import signs
     players up too, and nothing that is stored tells the two apart."""
-    if not c.signed_up:
-        return f"{ICONS['time']} Hasn't signed up"
     if not c.group:
         return "Signed up, in no group"
     if c.placed_by_manager:

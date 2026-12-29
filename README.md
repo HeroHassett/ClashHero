@@ -57,8 +57,8 @@ ends, leaders get who finished where, who won what and who didn't qualify.
 post when a CWL round's preparation starts, standings with promotion, demotion and projected medals,
 target calling, hit rates by Town Hall difference, defense holds and every member's history.
 
-**CWL rosters.** Signup buttons, groups and eligibility rules, with lineups suggested from your
-members' real war and CWL hit rates. You decide what counts most, every suggestion says why, and
+**CWL rosters.** Signup buttons, groups and eligibility rules, with lineups suggested from who signed
+up, by their real war and CWL hit rates. You decide what counts most, every suggestion says why, and
 players you lock stay where they are. Automatic reminders for anyone who hasn't signed up.
 
 **Live logs.** Joins and leaves (and where members went next), donations, role changes, upgrades,
