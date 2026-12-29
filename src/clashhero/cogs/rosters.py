@@ -9,6 +9,8 @@ import io
 import logging
 import re
 from collections.abc import Awaitable, Callable, Container, Mapping
+from contextlib import suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any
@@ -28,6 +30,7 @@ from clashhero.cogs._base import (
     error_message,
     keep_running,
     picked_or_here,
+    post_here,
     send_embeds,
     stayed_line,
 )
@@ -1021,34 +1024,14 @@ class Rosters(BaseCog):
         size = min(size or DEFAULT_SUGGEST_SIZE, row["max_members"])
         substitutes = max(0, min(substitutes, row["max_members"] - size))
         setting = weights.preset_setting(preset.value) if preset else weights.scoring_setting(row)
-        result = await views.build_suggestion(
-            self.bot,
-            row,
-            size=size,
-            substitutes=substitutes,
-            cwl_seasons=cwl_seasons,
-            setting=setting,
-            now=datetime.now(UTC),
-        )
         color = (await make_embed(self.bot, interaction.guild_id)).color
-        embeds = views.render_suggestion_embeds(
-            row,
-            result.ranked,
-            result.excluded,
-            size=size,
-            substitutes=substitutes,
-            setting=setting,
-            counts=result.counts,
-            seasons=result.seasons,
-            locked_confirmed=result.locked_confirmed,
-            color=color,
-            picked=(result.confirmed, result.substitutes),
-            show_scoring=is_manager,
-        )
+        asked = _Asked(size, substitutes, cwl_seasons, setting, color)
+        result, show = await asked.look(self.bot, row)
+        embeds = show(is_manager)
         if not result.ranked or not (apply or is_manager):
             await interaction.followup.send(embeds=embeds, ephemeral=True)
             return
-        view = _SuggestLineup(row["id"], result, embeds, color=color)
+        view = _SuggestLineup(row["id"], asked, result, show)
         if apply:
             embeds = await view.question(self.db, row)
         await interaction.followup.send(embeds=embeds, view=view, ephemeral=True)
@@ -1597,26 +1580,71 @@ class _ConfirmPing(views.EphemeralView):
         await interaction.response.edit_message(content=None, embed=fail_embed("Cancelled."), view=None)
 
 
-class _SuggestLineup(views.SuggestView):
-    """A suggestion as roster managers see it (ephemeral, so only the invoker does): the "Why?" menus
-    and **Apply lineup**, which asks first. The question and then the result stand below the lineup,
-    in the same message."""
+SHARE = "Post for everyone here"
+Show = Callable[[bool], list[discord.Embed]]
 
-    def __init__(
-        self,
-        roster_id: int,
-        suggestion: views.Suggestion,
-        embeds: list[discord.Embed],
-        *,
-        color: discord.Color | None,
-    ) -> None:
-        super().__init__(suggestion, color=color)
-        self.roster_id = roster_id
-        self.embeds = embeds
-        self._show(self.ask)
+
+@dataclass(frozen=True)
+class _Asked:
+    """What ``/roster suggest`` was run with, to look again with the same options."""
+
+    size: int
+    substitutes: int
+    cwl_seasons: int
+    setting: weights.ScoringSetting
+    color: discord.Color | None
+
+    async def look(self, bot, roster) -> tuple[views.Suggestion, Show]:
+        """The suggestion as the roster is now, and what it looks like: for a roster manager (True), or
+        for everyone, without the scoring."""
+        s = await views.build_suggestion(
+            bot,
+            roster,
+            size=self.size,
+            substitutes=self.substitutes,
+            cwl_seasons=self.cwl_seasons,
+            setting=self.setting,
+            now=datetime.now(UTC),
+        )
+
+        def show(manager: bool) -> list[discord.Embed]:
+            return views.render_suggestion_embeds(
+                roster,
+                s.ranked,
+                s.excluded,
+                size=self.size,
+                substitutes=self.substitutes,
+                setting=self.setting,
+                counts=s.counts,
+                seasons=s.seasons,
+                locked_confirmed=s.locked_confirmed,
+                color=self.color,
+                picked=(s.confirmed, s.substitutes),
+                show_scoring=manager,
+            )
+
+        return s, show
+
+
+def _places(s: views.Suggestion) -> list[set[tuple]]:
+    """Who a suggestion names, and where. Not their points: those can change by one at any time."""
+    ranked = [[x.candidate for x in part] for part in (s.confirmed, s.substitutes, s.ranked)]
+    return [{(c.tag, c.group, c.locked) for c in part} for part in (*ranked, [c for c, _ in s.excluded])]
+
+
+class _SuggestLineup(views.SuggestView):
+    """A suggestion as roster managers see it (ephemeral, so only the invoker does): the "Why?" menus,
+    **Post for everyone here**, and **Apply lineup**, which asks first. The question and then the result
+    stand below the lineup, in the same message."""
+
+    def __init__(self, roster_id: int, asked: _Asked, suggestion: views.Suggestion, show: Show) -> None:
+        super().__init__(suggestion, color=asked.color)
+        self.roster_id, self.asked = roster_id, asked
+        self.embeds, self.public = show(True), show(False)
+        self._show(self.ask, self.share)
 
     def _show(self, *buttons: discord.ui.Button) -> None:
-        for button in (self.ask, self.confirm, self.back):
+        for button in (self.ask, self.share, self.confirm, self.back):
             self.remove_item(button)
         for button in buttons:
             self.add_item(button)
@@ -1671,8 +1699,40 @@ class _SuggestLineup(views.SuggestView):
 
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=3)
     async def back(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        self._show(self.ask)
+        self._show(self.ask, self.share)
         await interaction.response.edit_message(embeds=self.embeds, view=self)
+
+    @discord.ui.button(label=SHARE, style=discord.ButtonStyle.secondary, row=3)
+    async def share(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        roster = await self._roster(interaction)
+        if roster is not None:
+            await self.once(interaction, partial(self._share, interaction, roster))
+
+    async def _share(self, interaction: discord.Interaction, roster) -> None:
+        """Post what the leader saw. If it would name anybody else or put them elsewhere by now, they get
+        the new suggestion to look at first."""
+        await interaction.response.defer()
+        if self.share.disabled:  # pressed twice
+            return
+        now, show = await self.asked.look(interaction.client, roster)
+        if _places(now) != _places(self.suggestion):
+            text = f"{ICONS['warning']} Nothing was posted: the roster changed since you opened this."
+            page = _SuggestLineup(self.roster_id, self.asked, now, show) if now.ranked else None
+            if page is not None:
+                text += f" Look at the new suggestion, then press **{SHARE}** again."
+            notice = discord.Embed(description=text, color=self.color)
+            embeds = views.below_suggestion(show(True), notice)
+            await interaction.edit_original_response(embeds=embeds, view=page)
+            self.stop()
+            if page is not None:
+                page.origin = interaction
+            return
+        await post_here(interaction, self.public, what=f"suggested lineup of roster {self.roster_id}")
+        self.share.disabled = True
+        with suppress(discord.HTTPException):  # closed meanwhile
+            await interaction.edit_original_response(view=self)
+        text = "Posted for everyone in this channel, without the weights. It won't change with the roster."
+        await interaction.followup.send(embed=ok_embed(text), ephemeral=True)
 
 
 async def setup(bot) -> None:
