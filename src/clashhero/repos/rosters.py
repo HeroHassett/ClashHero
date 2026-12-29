@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -126,6 +127,32 @@ def parse_tags(text: str) -> list[str]:
         if is_valid_tag(tag) and len(tag) >= 4 and tag not in out:
             out.append(tag)
     return out
+
+
+@dataclass(frozen=True)
+class Edits:
+    """What a manager changed in the lists of a roster's groups: who was deleted, who goes where (tag →
+    group) and who stands in more than one list."""
+
+    removed: tuple[str, ...]
+    placed: Mapping[str, int]
+    twice: tuple[str, ...]
+
+
+def read_edits(start: Mapping[str, int], lists: Mapping[int, Iterable[str]]) -> Edits:
+    """Compare the ``lists`` a manager sent back (group → tags) with ``start``, who was in which group when
+    they opened them: whoever signed up since isn't in it, so nobody is removed unseen. A player in two
+    lists was copied rather than moved, so the one they weren't in before counts."""
+    wanted: dict[str, list[int]] = {}
+    for gid, tags in lists.items():
+        for tag in dict.fromkeys(tags):
+            wanted.setdefault(tag, []).append(gid)
+    goes = {tag: next((g for g in gids if g != start.get(tag)), gids[0]) for tag, gids in wanted.items()}
+    return Edits(
+        removed=tuple(tag for tag in start if tag not in goes),
+        placed={tag: gid for tag, gid in goes.items() if gid != start.get(tag)},
+        twice=tuple(tag for tag, gids in wanted.items() if len(gids) > 1),
+    )
 
 
 class Reason(str):

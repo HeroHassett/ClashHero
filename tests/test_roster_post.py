@@ -487,10 +487,12 @@ def test_pack_sections_keeps_headers_with_rows():
 def test_roster_buttons(monkeypatch):
     monkeypatch.setattr(EMOJIS, "_by_name", {})
     view = views.roster_view(7, closed=True)
-    signup, optout, refresh = (b.item for b in view.children)
-    assert [b.custom_id for b in view.children] == ["roster:signup:7", "roster:optout:7", "roster:refresh:7"]
-    assert signup.disabled and optout.disabled and not refresh.disabled
-    assert str(signup.emoji) == "➕" and str(refresh.emoji) == "🔄"
+    signup, optout, refresh, edit = (b.item for b in view.children)
+    assert [b.custom_id for b in view.children] == [
+        f"roster:{action}:7" for action in ("signup", "optout", "refresh", "edit")
+    ]
+    assert signup.disabled and optout.disabled and not refresh.disabled and not edit.disabled
+    assert str(signup.emoji) == "➕" and str(refresh.emoji) == "🔄" and str(edit.emoji) == "⚙️"
     up, down = "<:ui_arrow_up:1111111111111111111>", "<:ui_arrow_down:2222222222222222222>"
     monkeypatch.setattr(EMOJIS, "_by_name", {"ui_arrow_up": up, "ui_arrow_down": down})
     open_view = views.roster_view(10**18)

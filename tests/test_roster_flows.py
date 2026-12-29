@@ -729,7 +729,7 @@ async def test_refresh_button_edits_the_post(db):
     kw = it.original_edits[-1]
     assert kw["embed"].title == "CWL" and "-# Updated <t:" in kw["embed"].description
     assert [c.custom_id for c in kw["view"].children] == [
-        f"roster:{a}:{rid}" for a in ("signup", "optout", "refresh")
+        f"roster:{a}:{rid}" for a in ("signup", "optout", "refresh", "edit")
     ]
 
 
@@ -1010,7 +1010,7 @@ async def test_a_new_roster_can_be_posted_from_its_answer(db, settings, roster_m
     bot.channels[60] = here
     answer = await new_roster(settings, how)
     assert "Post it with `/roster post`." in answer["embed"].description  # the way for later
-    assert buttons(answer["view"]) == ["Post"]
+    assert buttons(answer["view"]) == ["Post", "Edit players"]
     asked = (await click(answer["view"], "Post", bot)).response.last("send")
     assert asked["ephemeral"] is True
     assert asked["embed"].description == "📨 Where should I post **New**?" and here.sent == []
