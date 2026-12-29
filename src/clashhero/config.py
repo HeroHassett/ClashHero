@@ -60,6 +60,7 @@ class Config:
     coc_key_count: int = 1  # keys the developer login creates (ignored with COC_API_TOKENS)
     api_concurrency: int = 10  # Clash API requests the collector keeps in flight
     quiet_warn_seconds: int = 600  # oldest player read before "falling behind"
+    cwl_archive_url: str = ""  # where signups' unrecorded CWL seasons are looked up; empty: nowhere
 
     @property
     def uses_api_tokens(self) -> bool:
@@ -105,4 +106,5 @@ class Config:
             coc_key_count=_int_setting("COC_KEY_COUNT", 1, 1, 10),
             api_concurrency=_int_setting("API_CONCURRENCY", min(10 * key_count, 100), 1, 100),
             quiet_warn_seconds=_int_setting("QUIET_WARN_SECONDS", 600, 60),
+            cwl_archive_url=os.getenv("CWL_ARCHIVE_URL", "https://api.clashk.ing").strip(),
         )

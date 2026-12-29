@@ -4,10 +4,10 @@ title: ClashHero Privacy Policy
 
 # ClashHero Privacy Policy
 
-**Effective date:** December 26, 2026
+**Effective date:** December 29, 2026
 
-**What changed:** we now say more exactly what ClashHero stores, who can see it, how long it is kept and
-what `/privacy delete` does.
+**What changed:** when a server's managers ask for a suggested roster lineup, the bot can now look up Clan
+War League results of the signups that it didn't record itself, in ClashKing's public archive.
 
 ClashHero ("the bot", "we", "us") is a Discord bot that helps people run Clash of Clans clans. It is
 operated by the ClashHero Team (Alex Hassett). This policy explains what data the bot collects, why, how long it is
@@ -56,6 +56,11 @@ the daily reset, it reads the trophies of the Legend League I players it knows, 
 leaderboards include players whom nobody linked and no server tracks. For those the bot keeps the player
 tag, country, league, ranks and trophies. It only has their name if it knows them from a battle or a
 clan it tracks.
+
+When managers ask for a suggested roster lineup, the bot looks up finished Clan War League seasons that
+players who signed up fought in clans it didn't follow at the time. These results come from
+[ClashKing](https://clashk.ing), a public archive of Clash of Clans wars: the clan they played for, its
+league, and the stars, destruction and Town Hall of each of their attacks.
 
 From this public data the bot also **works out** some information, for example:
 
@@ -150,6 +155,8 @@ at totals, such as the number of servers.
 - **Service providers** that host and run the bot, only as needed to operate it.
 - **Supercell** receives the requests the bot makes to the Clash of Clans API, such as player tags,
   and verification tokens you provide.
+- **ClashKing** receives the player tags of those signups, and the tags of the clans they played for. It
+  gets nothing from Discord: no names, no IDs and not which server asked.
 - **flagcdn.com** provides country flag pictures. It only learns which flag was needed.
 - **Discord** processes everything sent through its platform under
   [Discord's Privacy Policy](https://discord.com/privacy).
@@ -173,7 +180,7 @@ We never sell, rent or trade data.
 | Base images | Until the base is deleted or the bot is removed from the server |
 | Push events, with their players, decisions and posted winners | About 13 months, or until the server's managers delete them or the bot is removed from the server |
 | Hourly activity estimates | 90 days |
-| War, raid, legend, Clan Games, season, CWL star and membership history | About 13 months |
+| War, raid, legend, Clan Games, season, CWL star and membership history, and looked-up Clan War League results | About 13 months |
 | The game's top 200 at the end of each day | About 13 months |
 | ClashHero's daily Legend League I ranking | 62 days |
 | The game's leaderboards as last read | Until the next read replaces them. If the game stops publishing a country's leaderboard, the last one is deleted after about 30 days |

@@ -215,6 +215,7 @@ async def purge_old_data(db: Database, now: datetime | None = None) -> PurgeRepo
         ("push_events", "DELETE FROM push_events WHERE season_id < ?", (hist[:10],)),  # and their players
         ("clan_games_points", "DELETE FROM clan_games_points WHERE games_id < ?", (hist_month,)),
         ("cwl_star_marks", "DELETE FROM cwl_star_marks WHERE month < ?", (hist_month,)),
+        ("cwl_lookups", "DELETE FROM cwl_lookups WHERE season < ?", (hist_month,)),
         ("raid_members", "DELETE FROM raid_members WHERE start_time < ?", (hist,)),
         ("raid_seasons", "DELETE FROM raid_seasons WHERE start_time < ?", (hist,)),
         ("wars", "DELETE FROM wars WHERE preparation_start < ?", (hist,)),  # cascades to attacks

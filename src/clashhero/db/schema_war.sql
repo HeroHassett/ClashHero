@@ -54,3 +54,16 @@ CREATE TABLE IF NOT EXISTS cwl_season_leagues (
     recorded_at TEXT NOT NULL,
     PRIMARY KEY (clan_tag, season)
 );
+
+-- CWL seasons of signups that we have no rounds of, looked up in a public archive for a
+-- suggested lineup (repos/cwl_lookups.py). Without rounds: nothing was found.
+CREATE TABLE IF NOT EXISTS cwl_lookups (
+    player_tag   TEXT NOT NULL,
+    season       TEXT NOT NULL,  -- "2026-12"
+    clan_tag     TEXT,
+    clan_name    TEXT,
+    league       TEXT,
+    rounds       TEXT NOT NULL,  -- JSON: [stars, destruction, their TH, the TH hit] each, null: missed
+    looked_up_at TEXT NOT NULL,
+    PRIMARY KEY (player_tag, season)
+);

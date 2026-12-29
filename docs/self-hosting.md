@@ -59,6 +59,7 @@ Fill in `.env`. The main settings:
 | `DEV_GUILD_ID` | A test server's ID, so slash commands appear there instantly instead of syncing globally (up to an hour) |
 | `CLAN_POLL_SECONDS`, `PLAYER_POLL_SECONDS`, `WAR_POLL_SECONDS`, `RAID_POLL_SECONDS` | How often the API is checked. `PLAYER_POLL_SECONDS` decides how soon legend alerts arrive |
 | `COC_KEY_COUNT`, `API_CONCURRENCY`, `QUIET_WARN_SECONDS` | Only needed once the bot tracks thousands of accounts; see [Growing](#growing) |
+| `CWL_ARCHIVE_URL` | Where `/roster suggest` looks up signups' CWL seasons that the bot didn't record: ClashKing's public archive, which only gets player and clan tags. Set it to nothing to turn this off |
 | `TERMS_URL`, `PRIVACY_URL`, `SUPPORT_URL` | Links shown by `/about` |
 | `SEASON_ANCHOR` | Any known season start, only needed if Supercell shifts the season cycle |
 

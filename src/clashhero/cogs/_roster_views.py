@@ -45,6 +45,7 @@ from clashhero.repos import roster_weights as weights_mod
 from clashhero.repos import rosters as repo
 from clashhero.repos import war as war_repo
 from clashhero.repos.push_events import cwl_over
+from clashhero.services.cwl_lookup import CREDIT
 from clashhero.services.emojis import EMOJIS
 from clashhero.services.outbox import (
     FAILURES,
@@ -2017,6 +2018,20 @@ class Suggestion:
         return sum(s.candidate.locked for s in self.confirmed)
 
 
+async def look_up_cwl(
+    bot, tags: Sequence[str], cwl_seasons: int, weights: Mapping[str, int], now: datetime
+) -> None:
+    """Look up signups' CWL seasons that aren't on record here, if CWL counts for the score at all. The
+    suggestion goes on without them when that fails."""
+    lookup = getattr(bot, "cwl_lookup", None)
+    if lookup is None or not (weights.get("cwl") or weights.get("reliability")):
+        return
+    try:
+        await lookup.fill_gaps(tags, cwl_seasons, now)
+    except Exception:
+        log.exception("Couldn't look up CWL seasons that aren't on record")
+
+
 async def build_suggestion(
     bot,
     roster,
@@ -2040,6 +2055,7 @@ async def build_suggestion(
     joins = await scoring.clan_joins(db, roster["clan_tag"], tags)
     for c in eligible:
         c.joined_at = joins.get(c.tag)
+    await look_up_cwl(bot, tags, cwl_seasons, setting.weights, now)
     histories, seasons = await scoring.load_histories(db, tags, cwl_seasons=cwl_seasons, now=now)
     since = now - timedelta(days=scoring.WAR_LOOKBACK_DAYS)
     counts = await scoring.history_counts(db, tags, seasons, since)
@@ -2088,6 +2104,9 @@ def suggestion_head(
         f"**{len(scored)}** player{'' if len(scored) == 1 else 's'} to choose from",
         history_line(counts),
     ]
+    elsewhere = sum(bool(s.history.cwl_elsewhere) for s in scored)
+    if elsewhere:
+        lines.append(f"-# More CWL for {_count(elsewhere, 'player')} from {CREDIT}")
     if locked_confirmed > size:
         lines.append(f"-# {locked_confirmed} locked players are already in Confirmed (size {size})")
     used = {mark for s in scored for mark in candidate_marks(s.candidate)}
@@ -2430,6 +2449,11 @@ def breakdown_embed(
         "",
         *breakdown_lines(s),
     ]
+    if s.history.cwl_elsewhere:
+        played = [
+            f"{md_name(clan)} ({cwl_season_label(m)})" for m, clan in sorted(s.history.cwl_elsewhere.items())
+        ]
+        lines.append(f"-# CWL with {' and '.join(played)}, from {CREDIT}")
     if elsewhere:
         lines.append("")
         lines += [

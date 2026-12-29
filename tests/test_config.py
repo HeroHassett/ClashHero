@@ -12,6 +12,7 @@ ENV_KEYS = (
     "COC_KEY_COUNT",
     "API_CONCURRENCY",
     "QUIET_WARN_SECONDS",
+    "CWL_ARCHIVE_URL",
 )
 
 
@@ -116,3 +117,10 @@ def test_growth_settings_out_of_range_are_rejected(monkeypatch, name, value):
     monkeypatch.setenv(name, value)
     with pytest.raises(ConfigError, match=name):
         Config.from_env()
+
+
+def test_the_cwl_archive_can_be_turned_off(monkeypatch):
+    login(monkeypatch)
+    assert Config.from_env().cwl_archive_url == "https://api.clashk.ing"
+    monkeypatch.setenv("CWL_ARCHIVE_URL", "")
+    assert Config.from_env().cwl_archive_url == ""

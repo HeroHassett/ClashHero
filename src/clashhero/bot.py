@@ -20,6 +20,7 @@ from clashhero.db import Database
 from clashhero.events import MaintenanceChanged
 from clashhero.services import emojis
 from clashhero.services.collector import ClashNotSignedIn, Collector, unreachable
+from clashhero.services.cwl_lookup import CwlLookup
 from clashhero.utils import ranked
 
 log = logging.getLogger(__name__)
@@ -78,6 +79,8 @@ class ClashHeroBot(commands.AutoShardedBot):
             key_names=config.coc_key_name, key_count=config.coc_key_count, raw_attribute=True
         )
         self.collector = Collector(self)
+        url = config.cwl_archive_url
+        self.cwl_lookup = CwlLookup(self.db, url) if url else None
         self.command_ids: dict[str, int] = {}  # first word -> id at Discord, for commands to tap (/help)
         self.tree.on_error = command_error
 
