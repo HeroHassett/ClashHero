@@ -36,7 +36,7 @@ from clashhero.cogs._base import (
     picked_channel,
     send_error,
 )
-from clashhero.cogs._info_embeds import PHONE_POINTS, progress_bar, row_width, shorten_icons
+from clashhero.cogs._info_embeds import PHONE_POINTS, row_width, shorten_icons
 from clashhero.cogs._log_embeds import arrow, clan_author
 from clashhero.cogs._war_embeds import cwl_season_label
 from clashhero.repos import cwl_stars
@@ -2160,8 +2160,6 @@ def scoring_text(
         f"{scoring.WAR_LOOKBACK_DAYS} days.",
         f"`{MISSING}` = nothing recorded, counts as average.",
     ]
-    if show_scoring:
-        lines.append("Change the weights: `/roster scoring`.")
     return "\n".join(lines)[:FIELD_LIMIT]
 
 
@@ -2498,39 +2496,7 @@ class SuggestView(EphemeralView):
         )
 
 
-# ------------------------------------------------------------------ scoring panel
-
-WEIGHT_ERROR = "Enter a whole number from 0 to 100."
-
-
-def scoring_panel_embed(
-    roster, setting: weights_mod.ScoringSetting, color: discord.Color | None
-) -> discord.Embed:
-    """The ``/roster scoring`` panel: the preset (or custom weights) and one line per factor."""
-    lines = [f"{setting.label}{SEP}how `/roster suggest` ranks players for this roster", ""]
-    for f in weights_mod.FACTORS:
-        w = setting.weights[f]
-        head = f"{ICONS[FACTOR_ICONS[f]]} {weights_mod.LABELS[f]}"
-        lines.append(f"{head}{SEP}{progress_bar(w, 100, width=10)}{SEP}{w}%" if w else f"{head}{SEP}off")
-        lines.append(f"-# {weights_mod.EXPLAIN[f]}")
-    lines += [
-        "",
-        "-# Pick a preset, or change one factor: the others rescale so the total stays 100. "
-        "Each change is saved at once. Only roster managers see this.",
-    ]
-    return discord.Embed(
-        title=clip(f"Scoring · {md_name(roster['name'])}", 256),
-        description=clip_lines(lines, DESCRIPTION_LIMIT),
-        color=color,
-    )
-
-
-def parse_weight(text: str) -> int:
-    """A factor's weight as typed: "35", " 7 " or "35%"."""
-    raw = (text or "").strip().removesuffix("%").strip()
-    if not re.fullmatch(r"[0-9]{1,3}", raw) or int(raw) > 100:  # not isdigit: "²" passes that
-        raise ResolveError(WEIGHT_ERROR)
-    return int(raw)
+# ------------------------------------------------------------------ scoring weights
 
 
 async def save_scoring(bot, roster_id: int, setting: weights_mod.ScoringSetting) -> Any:
@@ -2544,77 +2510,6 @@ async def save_scoring(bot, roster_id: int, setting: weights_mod.ScoringSetting)
 async def log_scoring(bot, guild: discord.Guild, roster, setting: weights_mod.ScoringSetting, actor) -> None:
     label = setting.label + SEP + weights_mod.describe(setting.weights)
     await _log_change(bot, guild, roster, actor, "scoring changed", [label])
-
-
-class _PresetSelect(discord.ui.Select):
-    def __init__(self, setting: weights_mod.ScoringSetting) -> None:
-        super().__init__(placeholder="Preset")
-        self.refresh(setting)
-
-    def refresh(self, setting: weights_mod.ScoringSetting) -> None:
-        self.options = [
-            discord.SelectOption(
-                label=label,
-                value=key,
-                description=clip(weights_mod.describe(w), 100),
-                default=key == setting.preset and not setting.custom,
-            )
-            for key, (label, w) in weights_mod.PRESETS.items()
-        ]
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        panel: ScoringPanel = self.view  # type: ignore[assignment]
-        await panel.apply(interaction, weights_mod.preset_setting(self.values[0]))
-
-
-FACTOR_BUTTONS_PER_ROW = 5
-
-
-class _FactorButton(discord.ui.Button):
-    """One factor and its weight; opens the weight pop-up. A button rather than a menu: Discord
-    sends nothing when a menu's current pick is picked again (after closing the pop-up unsaved)."""
-
-    def __init__(self, factor: str, weight: int, index: int) -> None:
-        super().__init__(
-            style=discord.ButtonStyle.secondary,
-            emoji=discord.PartialEmoji.from_str(ICONS[FACTOR_ICONS[factor]]),
-            row=1 + index // FACTOR_BUTTONS_PER_ROW,
-        )
-        self.factor = factor
-        self.refresh(weight)
-
-    def refresh(self, weight: int) -> None:
-        self.label = f"{weights_mod.LABELS[self.factor]}{SEP}{f'{weight}%' if weight else 'off'}"
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        panel: ScoringPanel = self.view  # type: ignore[assignment]
-        await require(interaction, "roster")
-        await interaction.response.send_modal(FactorModal(panel, self.factor))
-
-
-class FactorModal(discord.ui.Modal):
-    """One number for one factor; the other factors rescale to keep the total at 100."""
-
-    def __init__(self, panel: ScoringPanel, factor: str) -> None:
-        super().__init__(title=clip(f"{weights_mod.LABELS[factor]} weight", 45))
-        self.panel, self.factor = panel, factor
-        self.value = discord.ui.TextInput(
-            label="Percent (0-100)",
-            default=str(panel.setting.weights[factor]),
-            max_length=4,
-        )
-        self.add_item(self.value)
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        weight = parse_weight(self.value.value)
-        current = self.panel.setting
-        setting = weights_mod.ScoringSetting(
-            current.preset, weights_mod.set_factor(current.weights, self.factor, weight)
-        )
-        await self.panel.apply(interaction, setting)
-
-    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
-        await send_error(interaction, error)
 
 
 class WeightsForm(discord.ui.Modal):
@@ -2645,52 +2540,6 @@ class WeightsForm(discord.ui.Modal):
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         await send_error(interaction, error)
-
-
-class ScoringPanel(EphemeralView):
-    """``/roster scoring``: a preset menu, a button per factor (a number in a modal), a form for all of
-    them, Reset and Done. Every change is saved at once and written to the roster log."""
-
-    def __init__(self, roster, setting: weights_mod.ScoringSetting, *, color: discord.Color | None) -> None:
-        super().__init__(timeout=600)
-        self.roster_id, self.roster, self.setting, self.color = roster["id"], roster, setting, color
-        self.presets = _PresetSelect(setting)
-        self.factors = [_FactorButton(f, setting.weights[f], i) for i, f in enumerate(weights_mod.FACTORS)]
-        # Added before the decorated Reset and Done buttons so the factors read first.
-        children = [self.presets, *self.factors, *self.children]
-        self.clear_items()
-        for item in children:
-            self.add_item(item)
-
-    def embed(self) -> discord.Embed:
-        return scoring_panel_embed(self.roster, self.setting, self.color)
-
-    async def apply(self, interaction: discord.Interaction, setting: weights_mod.ScoringSetting) -> None:
-        await require(interaction, "roster")
-        self.roster = await save_scoring(interaction.client, self.roster_id, setting)
-        self.setting = setting
-        self.presets.refresh(setting)
-        for button in self.factors:
-            button.refresh(setting.weights[button.factor])
-        await interaction.response.edit_message(embed=self.embed(), view=self)  # first: the log can wait
-        await log_scoring(interaction.client, interaction.guild, self.roster, setting, interaction.user)
-
-    @discord.ui.button(label="Set all", style=discord.ButtonStyle.secondary, row=3)
-    async def set_all(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await require(interaction, "roster")
-        await interaction.response.send_modal(WeightsForm(self.setting, self.apply))
-
-    @discord.ui.button(label="Reset to preset", style=discord.ButtonStyle.secondary, row=3)
-    async def reset(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        await self.apply(interaction, weights_mod.preset_setting(self.setting.preset))
-
-    @discord.ui.button(label="Done", style=discord.ButtonStyle.primary, row=3)
-    async def done(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        for item in self.children:
-            if hasattr(item, "disabled"):
-                item.disabled = True
-        self.stop()
-        await interaction.response.edit_message(embed=self.embed(), view=self)
 
 
 def signup_choices(

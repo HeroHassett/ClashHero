@@ -2138,12 +2138,12 @@ async def test_fill_missing_strength_survives_api_errors(db):  # Review Focus 5
 
 
 async def test_suggest_with_a_scoring_choice_does_not_save_it(db, monkeypatch):
-    from clashhero.repos.roster_weights import PRESETS, ScoringSetting, encode, set_factor
+    from clashhero.repos.roster_weights import ScoringSetting, encode, read_text
 
     for tag in ("#A", "#B"):
         await add_player(db, tag, link=7)
     rid = await make(db, max_members=10)
-    custom = ScoringSetting("cwl_first", set_factor(PRESETS["cwl_first"][1], "cwl", 50))
+    custom = ScoringSetting("cwl_first", read_text("CWL: 50\nWar: 50"))
     await repo.set_scoring(db, rid, custom)
     before = (await repo.get_roster(db, rid))["scoring_weights"]
     cog = cog_mod.Rosters(FakeBot(db))
@@ -2267,7 +2267,8 @@ async def test_an_empty_roster_has_nobody_to_suggest(db, monkeypatch):
     await make(db)
     await best_first(db, "Ace")
     _, _, reply = await suggested(db, monkeypatch, everyone=False)
-    assert "Nobody has signed up yet." in text_of(reply["embeds"][0]) and "view" not in reply
+    assert "Nobody has signed up yet." in text_of(reply["embeds"][0])
+    assert buttons(reply["view"]) == [WEIGHTS]  # nothing to apply or to post
 
 
 async def test_applying_a_lineup_never_adds_anybody(db, monkeypatch, still_manager):
@@ -2379,7 +2380,7 @@ async def test_a_suggestion_can_be_posted_for_everyone(db, monkeypatch, still_ma
     ((_, posted),) = here.sent
     public, private = all_text(posted), all_text(first)
     assert all(name in public for name in ("Ace", "Bo", "Loose", "Only a suggestion"))
-    for leaders_only in ("CWL first", "/roster scoring", LINK_HINT.split("\n")[0]):
+    for leaders_only in ("CWL first", LINK_HINT.split("\n")[0]):
         assert leaders_only in private and leaders_only not in public
     assert "view" not in posted and await lineup(db, rid) == before  # nothing to press, nothing applied
     ((_, answer),) = it.followup.sent
@@ -2435,7 +2436,8 @@ async def test_a_suggestion_nobody_is_left_in_isnt_posted(db, monkeypatch, still
     await repo.remove_member(db, rid, "#ACE")
     here = FakeChannel(99)
     page = (await share(first["view"], cog.bot, here)).original_edits[-1]
-    assert here.sent == [] and page["view"] is None and "Nobody has signed up yet." in all_text(page)
+    assert here.sent == [] and "Nobody has signed up yet." in all_text(page)
+    assert buttons(page["view"]) == [WEIGHTS]
 
 
 async def test_a_suggestion_that_cant_be_posted_says_why(db, monkeypatch, still_manager):
@@ -2488,6 +2490,34 @@ async def test_all_weights_can_be_typed_on_the_suggestion(db, monkeypatch, still
     assert (await weigh(page["view"], cog.bot, "CWL: 100"))[0].split("\n")[4] == "Legend: 80"
 
 
+async def test_the_weights_can_be_set_before_anybody_signs_up(db, monkeypatch, still_manager):
+    await make(db, max_members=10, category="cwl")
+    rid, cog, first = await suggested(db, monkeypatch)
+    assert "Nobody has signed up yet." in all_text(first) and buttons(first["view"]) == [WEIGHTS]
+    page = (await weigh(first["view"], cog.bot, "CWL: 60\nWar: 40"))[1].original_edits[-1]
+    assert page["embeds"][-1].description.startswith("✅ Saved for **CWL**:")
+    assert '"cwl": 60, "war": 40' in (await repo.get_roster(db, rid))["scoring_weights"]
+    _, _, asked = await suggested(db, monkeypatch, apply=True)  # there's nothing to apply
+    assert buttons(asked["view"]) == [WEIGHTS]
+
+
+async def test_changed_weights_are_in_the_roster_log(db, monkeypatch, still_manager):
+    logged = []
+
+    async def log_change(bot, guild, roster, actor, verb, names):
+        logged.append((roster["name"], actor.id, verb, names))
+
+    monkeypatch.setattr(views, "_log_change", log_change)
+    await best_first(db, "Ace")
+    await make(db, max_members=10, category="cwl")
+    _, cog, first = await suggested(db, monkeypatch)
+    _, it = await weigh(first["view"], cog.bot, "CWL: 60\nWar: 40")
+    entry = ("CWL", 7, "scoring changed", ["Custom (from CWL first) · CWL 60% · War 40%"])
+    assert logged == [entry]
+    await weigh(it.original_edits[-1]["view"], cog.bot, "War: 40\nCWL: 60")  # the same again
+    assert logged == [entry]
+
+
 async def test_weights_that_cant_be_read_change_nothing(db, monkeypatch, still_manager):
     await best_first(db, "Ace")
     await make(db, max_members=10, category="cwl")
@@ -2509,20 +2539,6 @@ async def test_only_roster_managers_can_change_the_weights(db, monkeypatch, rost
     with pytest.raises(MissingManagerRole):
         await form.on_submit(FakeInteraction(cog.bot))
     assert (await repo.get_roster(db, rid))["scoring_weights"] is None
-
-
-async def test_the_scoring_panel_has_the_same_form(db, monkeypatch, roster_managers):
-    rid = await make(db, category="cwl")
-    cog = cog_mod.Rosters(FakeBot(db))
-    it = FakeInteraction(cog.bot)
-    await cog.scoring_panel.callback(cog, it, str(rid))
-    panel = it.response.last("send")["view"]
-    before, sent = await weigh(panel, cog.bot, "CWL: 50\nWar: 50", label="Set all")
-    assert before.startswith("CWL: 35\nWar: 25")
-    shown = sent.response.last("edit")["embed"].description
-    assert "Custom (from CWL first)" in shown and "50%" in shown
-    saved = await repo.get_roster(db, rid)
-    assert '"cwl": 50, "war": 50, "strength": 0' in saved["scoring_weights"]
 
 
 async def test_each_press_of_apply_needs_a_roster_manager(db, monkeypatch):
@@ -2819,90 +2835,6 @@ async def test_a_roster_role_the_bot_cant_give_is_refused(db):
     with pytest.raises(ResolveError, match="above my own role"):
         await cog.edit.callback(cog, FakeInteraction(cog.bot, guild=server), str(rid), roster_role=leader)
     assert (await repo.get_roster(db, rid))["role_id"] is None
-
-
-async def test_scoring_panel_saves_each_change_and_logs_it(db, monkeypatch):
-    from clashhero.repos.roster_weights import scoring_setting
-
-    logs, active = [], []
-
-    async def fake_log(bot, guild, roster, actor, verb, names):
-        answered = [kind for kind, *_ in active[-1].response.calls] if active else []
-        assert "edit" in answered  # the panel is updated before the (maybe slow) server log
-        logs.append((verb, list(names)))
-
-    async def allowed(interaction, scope="bot"):
-        return None
-
-    monkeypatch.setattr(views, "_log_change", fake_log)
-    monkeypatch.setattr(views, "require", allowed)
-    rid = await make(db, category="cwl")
-    cog = cog_mod.Rosters(FakeBot(db))
-    it = FakeInteraction(cog.bot)
-    await cog.scoring_panel.callback(cog, it, str(rid))
-    kw = it.response.last("send")
-    assert kw["ephemeral"] is True and kw["embed"].description.startswith("CWL first")
-    panel = kw["view"]
-    (preset,) = [c for c in panel.children if isinstance(c, discord.ui.Select)]  # factors are buttons
-
-    def labels():
-        return [c.label for c in panel.children if isinstance(c, discord.ui.Button)]
-
-    assert labels() == [
-        "CWL · 35%",
-        "War · 25%",
-        "Strength · 20%",
-        "Reliability · 10%",
-        "Legend · 5%",
-        "Home clan · 5%",
-        "Activity · off",
-        "Set all",
-        "Reset to preset",
-        "Done",
-    ]
-
-    pick = FakeInteraction(cog.bot)
-    active.append(pick)
-    preset._values = ["legends"]
-    await preset.callback(pick)
-    assert scoring_setting(await repo.get_roster(db, rid)).label == "Legends"
-    assert pick.response.last("edit")["embed"].description.startswith("Legends")
-    assert logs[-1][0] == "scoring changed" and logs[-1][1][0].startswith("Legends · CWL 25%")
-    assert "Legend · 30%" in labels() and "Activity · off" in labels()  # refreshed in place
-
-    opened = []
-
-    async def send_modal(modal):
-        opened.append(modal)
-
-    legend = next(c for c in panel.children if getattr(c, "label", "").startswith("Legend ·"))
-    for _ in range(2):  # opens every time, even after the pop-up was closed without saving
-        opener = FakeInteraction(cog.bot)
-        opener.response.send_modal = send_modal
-        await legend.callback(opener)
-    assert len(opened) == 2
-    modal = opened[-1]
-    assert modal.value.default == "30"
-    modal.value._value = "50"
-    submit = FakeInteraction(cog.bot)
-    active.append(submit)
-    await modal.on_submit(submit)
-    stored = scoring_setting(await repo.get_roster(db, rid))
-    assert stored.weights["legend"] == 50 and stored.label == "Custom (from Legends)"
-    assert submit.response.last("edit")["embed"].description.startswith("Custom (from Legends)")
-    assert "Legend · 50%" in labels()
-
-    reset = next(c for c in panel.children if getattr(c, "label", None) == "Reset to preset")
-    again = FakeInteraction(cog.bot)
-    active.append(again)
-    await reset.callback(again)
-    assert scoring_setting(await repo.get_roster(db, rid)).label == "Legends"
-    assert len(logs) == 3
-
-    done = next(c for c in panel.children if getattr(c, "label", None) == "Done")
-    end = FakeInteraction(cog.bot)
-    await done.callback(end)
-    assert all(c.disabled for c in panel.children)
 
 
 async def test_manage_lock_and_unlock(db, monkeypatch):

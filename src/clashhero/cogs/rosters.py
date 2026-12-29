@@ -76,7 +76,8 @@ SCORING_CHOICES = [app_commands.Choice(name=label, value=key) for key, (label, _
 
 def scoring_line(roster) -> str:
     """The roster's scoring for manager-only replies (never on the public post)."""
-    return f"Scoring{SEP}{weights.scoring_setting(roster).label}{SEP}change it with `/roster scoring`"
+    label = weights.scoring_setting(roster).label
+    return f"Scoring{SEP}{label}{SEP}change it with **Change weights** under `/roster suggest`"
 
 
 SORT_CHOICES = [app_commands.Choice(name=label, value=key) for key, label in repo.SORT_OPTIONS.items()]
@@ -440,7 +441,7 @@ class Rosters(BaseCog):
         end_time="When signups close, in UTC, e.g. 2027-01-02 18:00 (default: when you close the roster)",
         color="Hex color like #FF8800 (default: the server's color)",
         import_members="Sign up the clan's current eligible members (default: no)",
-        preset="How /roster suggest ranks players (default: by category; fine-tune with /roster scoring)",
+        preset="How /roster suggest ranks players (default: by category; you can change the weights there)",
     )
     @app_commands.rename(preset="scoring")
     @app_commands.choices(category=CATEGORY_CHOICES, sort_by=SORT_CHOICES, preset=SCORING_CHOICES)
@@ -557,7 +558,7 @@ class Rosters(BaseCog):
         ),
         end_time="When signups close, in UTC, e.g. 2027-01-02 18:00; 'none' clears it (default: no change)",
         color="Hex color like #FF8800, or 'none' for the server's color (default: no change)",
-        preset="How /roster suggest ranks players; fine-tune with /roster scoring (default: no change)",
+        preset="How /roster suggest ranks players; you can type your own weights there (default: no change)",
     )
     @app_commands.rename(preset="scoring")
     @app_commands.choices(preset=SCORING_CHOICES)
@@ -980,19 +981,6 @@ class Rosters(BaseCog):
     # ------------------------------------------------------------------ suggestions
 
     @roster.command(
-        name="scoring", description="Choose how /roster suggest weighs CWL, war, strength and more"
-    )
-    @app_commands.autocomplete(roster=roster_autocomplete)
-    @manager("roster")
-    @app_commands.describe(roster=ROSTER_OPTION)
-    async def scoring_panel(self, interaction: discord.Interaction, roster: str) -> None:
-        row = await get_roster_or_fail(interaction, roster)
-        color = (await make_embed(self.bot, interaction.guild_id)).color
-        view = views.ScoringPanel(row, weights.scoring_setting(row), color=color)
-        await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
-        view.origin = interaction
-
-    @roster.command(
         name="suggest", description="Suggest a lineup from who signed up, by war history and strength"
     )
     @app_commands.autocomplete(roster=roster_autocomplete)
@@ -1001,7 +989,7 @@ class Rosters(BaseCog):
         size=f"How many to confirm (default: {DEFAULT_SUGGEST_SIZE}, at most the roster's size)",
         substitutes="How many substitutes after the top picks (default: 5)",
         cwl_seasons=f"How many recent CWL seasons to look at (default: {scoring.DEFAULT_CWL_SEASONS})",
-        preset="Try a preset for this run only (default: the roster's scoring, see /roster scoring)",
+        preset="Try a preset for this run only (default: the roster's own weights)",
         apply="Put the picks into Confirmed and Substitutes; asks first (Roster Managers only; default: no)",
     )
     @app_commands.rename(preset="scoring")
@@ -1028,11 +1016,11 @@ class Rosters(BaseCog):
         asked = _Asked(size, substitutes, cwl_seasons, setting, color)
         result, show = await asked.look(self.bot, row)
         embeds = show(is_manager)
-        if not result.ranked or not (apply or is_manager):
+        if not (apply or is_manager):
             await interaction.followup.send(embeds=embeds, ephemeral=True)
             return
         view = _SuggestLineup(row["id"], asked, result, show)
-        if apply:
+        if apply and result.ranked:
             embeds = await view.question(self.db, row)
         await interaction.followup.send(embeds=embeds, view=view, ephemeral=True)
         view.origin = interaction
@@ -1641,7 +1629,9 @@ class _SuggestLineup(views.SuggestView):
         super().__init__(suggestion, color=asked.color)
         self.roster_id, self.asked = roster_id, asked
         self.embeds, self.public = show(True), show(False)
-        self._show(self.ask, self.share, self.weigh)
+        # With nobody to choose from, there are still the weights.
+        self.start = (self.ask, self.share, self.weigh) if suggestion.ranked else (self.weigh,)
+        self._show(*self.start)
 
     def _show(self, *buttons: discord.ui.Button) -> None:
         for button in (self.ask, self.share, self.weigh, self.confirm, self.back):
@@ -1699,7 +1689,7 @@ class _SuggestLineup(views.SuggestView):
 
     @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=3)
     async def back(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        self._show(self.ask, self.share, self.weigh)
+        self._show(*self.start)
         await interaction.response.edit_message(embeds=self.embeds, view=self)
 
     @discord.ui.button(label=SHARE, style=discord.ButtonStyle.secondary, row=3)
@@ -1732,12 +1722,11 @@ class _SuggestLineup(views.SuggestView):
         self, interaction: discord.Interaction, asked: _Asked, now: views.Suggestion, show: Show, text: str
     ) -> None:
         """Show a new suggestion in place of this one, with ``text`` below it."""
-        page = _SuggestLineup(self.roster_id, asked, now, show) if now.ranked else None
+        page = _SuggestLineup(self.roster_id, asked, now, show)
         embeds = views.below_suggestion(show(True), discord.Embed(description=text, color=self.color))
         await interaction.edit_original_response(embeds=embeds, view=page)
         self.stop()
-        if page is not None:
-            page.origin = interaction
+        page.origin = interaction
 
     @discord.ui.button(label="Change weights", style=discord.ButtonStyle.secondary, row=3)
     async def weigh(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -1754,8 +1743,10 @@ class _SuggestLineup(views.SuggestView):
         roster = await views.save_scoring(bot, self.roster_id, setting)
         asked = replace(self.asked, setting=setting)
         what = f"{setting.label}{SEP}{weights.describe(setting.weights)}"
-        text = f"✅ Saved for **{md_name(roster['name'])}**, and used for this suggestion:\n{what}"
-        await self._replace(interaction, asked, *await asked.look(bot, roster), text)
+        now, show = await asked.look(bot, roster)
+        used = ", and used for this suggestion" if now.ranked else ""
+        text = f"✅ Saved for **{md_name(roster['name'])}**{used}:\n{what}"
+        await self._replace(interaction, asked, now, show, text)
         if setting != before:
             await views.log_scoring(bot, interaction.guild, roster, setting, interaction.user)
 

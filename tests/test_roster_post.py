@@ -714,8 +714,7 @@ def test_a_suggestion_explains_its_points():
 
     assert "in CWL Nov and Dec 2026 and in wars of the last 180 days" in how()
     assert "CWL (none recorded yet)" in how(seasons=[])
-    assert "`/roster scoring`" in how()
-    assert "/roster scoring" not in how(manager=False)  # the command refuses them
+    assert "/roster scoring" not in how()  # there's a button for the weights
 
 
 def _breakdown_subject(**cand):
@@ -829,20 +828,6 @@ def test_why_menu_titles_name_their_players():
     assert views.why_placeholders([]) == []
 
 
-def test_scoring_panel_embed():
-    from clashhero.cogs._info_embeds import progress_bar
-    from clashhero.repos.roster_weights import EXPLAIN, preset_setting
-    from clashhero.utils.style import ICONS
-
-    e = views.scoring_panel_embed({"name": "Main CWL"}, preset_setting("cwl_first"), None)
-    assert e.title == "Scoring · Main CWL"
-    assert e.description.startswith("CWL first")
-    assert f"{ICONS['cwl']} CWL · {progress_bar(35, 100, 10)} · 35%" in e.description
-    assert progress_bar(35, 100, 10) == "▰▰▰▱▱▱▱▱▱▱"
-    assert f"{ICONS['time']} Activity · off" in e.description
-    assert f"-# {EXPLAIN['reliability']}" in e.description
-
-
 TYPED = "**Boom** [gems](https://x.y) [more](https://x.y)"
 AS_TYPED = r"\*\*Boom\*\* [gems]\(https://x.y) [more]\(https://x.y)"
 
@@ -859,7 +844,6 @@ def _roster_titles():
         "log": views.change_embed(roster(name=TYPED), "joined", ["Alice"], "<@7>"),
         "suggestion": suggested([], ([], []), name=TYPED)[0],
         "why": views.breakdown_embed(why, rank=3, setting=setting, elsewhere=[], seasons=[], color=None),
-        "scoring": views.scoring_panel_embed({"name": TYPED}, setting, None),
     }
 
 
@@ -870,7 +854,6 @@ def _roster_titles():
         ("log", AS_TYPED),
         ("suggestion", f"Suggested lineup · {AS_TYPED}"),
         ("why", f"Why #3 · {AS_TYPED}"),
-        ("scoring", f"Scoring · {AS_TYPED}"),
     ],
 )
 def test_a_title_shows_the_name_as_it_was_typed(where, title):
@@ -880,19 +863,6 @@ def test_a_title_shows_the_name_as_it_was_typed(where, title):
 
 def test_a_name_in_a_text_hides_no_link_either():
     assert views.md_name(TYPED) == AS_TYPED
-
-
-@pytest.mark.parametrize(("text", "value"), [("35", 35), (" 7 ", 7), ("35%", 35), ("0", 0), ("100", 100)])
-def test_parse_weight(text, value):
-    assert views.parse_weight(text) == value
-
-
-@pytest.mark.parametrize("text", ["101", "abc", "-1", "", "3.5", "²", "٣٥", "3²"])
-def test_parse_weight_rejects(text):
-    from clashhero.utils.resolve import ResolveError
-
-    with pytest.raises(ResolveError, match="Enter a whole number from 0 to 100."):
-        views.parse_weight(text)
 
 
 def test_members_csv_is_safe_in_spreadsheets():
