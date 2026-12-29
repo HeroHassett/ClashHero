@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from clashhero.repos import roster_scoring as S
+from clashhero.repos import roster_weights as W
 from clashhero.repos.roster_weights import FACTORS, PRESETS
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
@@ -486,3 +487,56 @@ def test_locked_signups_stay_eligible():
     ok, excluded = S.split_eligible(roster, [pinned, sitting], linked=set(), other_rosters={})
     assert [c.tag for c in ok] == ["#PIN"]  # a manager's lock beats the rules
     assert [c.tag for c, _ in excluded] == ["#SIT"]  # sitting out stays out
+
+
+# ------------------------------------------------------------------ all weights in one form
+
+
+@pytest.mark.parametrize("preset", W.PRESETS)
+def test_the_weights_in_the_form_read_back_as_they_were(preset):
+    weights = W.PRESETS[preset][1]
+    text = W.as_text(weights)
+    assert text.split("\n")[0] == f"CWL: {weights['cwl']}" and len(text.split("\n")) == len(W.FACTORS)
+    assert W.read_text(text) == weights
+
+
+@pytest.mark.parametrize(
+    "text, counted",
+    [
+        ("CWL: 60\nWar: 40", {"cwl": 60, "war": 40}),  # what isn't listed doesn't count
+        ("  cwl 60%\n\nWAR = 40 %\nActivity:", {"cwl": 60, "war": 40}),
+        ("home clan: 10, Home clan", None),
+        ("home: 10; legend: 90", {"home": 10, "legend": 90}),
+        ("CWL: 50\nWar: 50\nStrength: 50", {"cwl": 34, "war": 33, "strength": 33}),  # scaled to 100
+        ("CWL: 4\nWar: 1", {"cwl": 80, "war": 20}),
+    ],
+)
+def test_typed_weights_are_read_and_add_up_to_100(text, counted):
+    if counted is None:
+        with pytest.raises(ValueError, match="twice"):
+            W.read_text(text)
+        return
+    weights = W.read_text(text)
+    assert weights == dict.fromkeys(W.FACTORS, 0) | counted and sum(weights.values()) == 100
+
+
+@pytest.mark.parametrize(
+    "text, says",
+    [
+        ("CWL: 50\nSpeed: 50", "Speed: 50"),
+        ("CWL: 12.5", "CWL: 12.5"),
+        ("CWL: -5", "CWL: -5"),
+        ("CWL: many", "CWL: many"),
+        ("CWL: 0\nWar: 0", "above 0"),
+        ("", "above 0"),
+    ],
+)
+def test_weights_that_cant_be_read_are_refused(text, says):
+    with pytest.raises(ValueError) as e:
+        W.read_text(text)
+    assert says in str(e.value)
+
+
+def test_typed_weights_that_are_a_preset_have_its_name():
+    assert W.typed_setting("cwl_first", dict(W.PRESETS["legends"][1])).label == "Legends"
+    assert W.typed_setting("legends", W.read_text("CWL: 100")).label == "Custom (from Legends)"
