@@ -591,15 +591,22 @@ async def get_member(db: Database, roster_id: int, player_tag: str) -> Row | Non
 
 
 async def move_member(
-    db: Database, roster_id: int, player_tag: str, *, to_roster_id: int, group_id: int | None
+    db: Database,
+    roster_id: int,
+    player_tag: str,
+    *,
+    to_roster_id: int,
+    group_id: int | None,
+    by_manager: bool = True,
 ) -> bool:
-    """Move a signup to another roster and/or group (a manager's placement). Returns False if it
-    isn't on ``roster_id``."""
+    """Move a signup to another roster and/or group, as a manager's placement. Without ``by_manager``
+    it stays the player's own: when they signed up, and whether they can change the group. Returns
+    False if it isn't on ``roster_id``."""
     row = await get_member(db, roster_id, player_tag)
     if row is None:
         return False
     if to_roster_id == roster_id:
-        return await set_member_group(db, roster_id, player_tag, group_id, by_manager=True)
+        return await set_member_group(db, roster_id, player_tag, group_id, by_manager=by_manager)
     async with db.batch():
         await remove_member(db, roster_id, player_tag)
         await remove_member(db, to_roster_id, player_tag)
@@ -612,8 +619,13 @@ async def move_member(
             name=row["name"],
             town_hall=row["town_hall"],
             heroes_total=row["heroes_total"],
-            placed_by_manager=True,
+            placed_by_manager=by_manager or bool(row["placed_by_manager"]),
         )
+        if not by_manager:
+            await db.execute(
+                "UPDATE roster_members SET signed_up_at = ? WHERE roster_id = ? AND player_tag = ?",
+                (row["signed_up_at"], to_roster_id, player_tag),
+            )
     return True
 
 

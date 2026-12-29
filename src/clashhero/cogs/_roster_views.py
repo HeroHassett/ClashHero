@@ -336,6 +336,7 @@ class SignupResult:
 @dataclass
 class MoveResult:
     moved: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list)  # of those who moved
     unchanged: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -772,8 +773,8 @@ async def move_members(
     """A roster manager moves signups to another group and/or roster. Moving to another roster
     applies that roster's rules (size, Town Hall / heroes, linking, one roster per category) and
     swaps the roster roles; moving into or out of "Not participating" frees or takes a slot and
-    takes the roster role back or gives it. Within a roster, ``by_manager`` keeps the player from
-    changing the group themselves."""
+    takes the roster role back or gives it. ``by_manager`` keeps the player from changing the group
+    themselves."""
     db = bot.db
     res = MoveResult()
     was_in: list[str | None] = []
@@ -817,12 +818,15 @@ async def move_members(
                 if reason:
                     res.errors.append(Skipped(name, tag, reason))
                     continue
-                await repo.move_member(db, src_now["id"], tag, to_roster_id=dst_now["id"], group_id=target)
+                await repo.move_member(
+                    db, src_now["id"], tag, to_roster_id=dst_now["id"], group_id=target, by_manager=by_manager
+                )
                 if not target_out:
                     count += 1
                 if m["user_id"]:
                     left_src.add(m["user_id"])
             res.moved.append(name)
+            res.tags.append(tag)
             was_in.append(m["group_name"])
             if m["user_id"]:
                 (roles.check if target_out else roles.give).add(m["user_id"])
@@ -869,6 +873,20 @@ async def _move_blocker(db, src, dst, member, count: int, *, takes_slot: bool = 
     if other := await _plays_on(db, dst, member["player_tag"], src["id"]):
         return _already_on(other)
     return None
+
+
+async def cannot_move(db, src, dst, members: Sequence[Mapping[str, Any]]) -> dict[str, Skipped]:
+    """Whom of these signups the rules of ``dst`` keep out, by tag, with the reason: what
+    ``move_members`` would say, before anybody is moved."""
+    out: dict[str, Skipped] = {}
+    count = await repo.signed_up_count(db, dst["id"])
+    for m in members:
+        tag = m["player_tag"]
+        if reason := await _move_blocker(db, src, dst, m, count):
+            out[tag] = Skipped(safe_name(m["name"], tag), tag, reason)
+        else:
+            count += 1
+    return out
 
 
 def held_back(signups: Mapping[str, Any], picks: Mapping[str, str]) -> dict[str, Skipped]:
