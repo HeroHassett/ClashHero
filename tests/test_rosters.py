@@ -293,9 +293,8 @@ async def test_suggestion_candidates_and_other_rosters(db):
     rows = {
         r["player_tag"]: r for r in await repo.suggestion_candidate_rows(db, await repo.get_roster(db, rid))
     }
-    assert set(rows) == {"#IN", "#SIGNED", "#GHOST"}
-    assert not rows["#IN"]["signed_up"] and rows["#IN"]["user_id"] == 1
-    assert rows["#SIGNED"]["signed_up"] and rows["#SIGNED"]["group_name"] == "Confirmed"
+    assert set(rows) == {"#SIGNED", "#GHOST"}  # not #IN: in the clan, but they didn't sign up
+    assert (rows["#SIGNED"]["group_name"], rows["#SIGNED"]["user_id"]) == ("Confirmed", 2)
     assert (rows["#GHOST"]["name"], rows["#GHOST"]["town_hall"], rows["#GHOST"]["user_id"]) == (
         "Ghost",
         14,
@@ -384,6 +383,7 @@ async def test_apply_suggestion_end_to_end(db):
     )
     await repo.add_member(db, rid, "#B", user_id=11, group_id=sub, name="B", town_hall=16, heroes_total=1)
     await repo.add_member(db, rid, "#A", user_id=10, group_id=conf, name="A", town_hall=16, heroes_total=1)
+    await repo.add_member(db, rid, "#C1", user_id=12, group_id=None, name="C1", town_hall=16, heroes_total=1)
     roster = await repo.get_roster(db, rid)
     actor = NS(id=1, mention="<@1>")
 
@@ -394,14 +394,13 @@ async def test_apply_suggestion_end_to_end(db):
     assert groups == {
         "#A": "Confirmed",  # already there: untouched
         "#B": "Confirmed",  # promoted
-        "#C1": "Confirmed",  # signed up
-        "#D": "Substitutes",
+        "#C1": "Confirmed",
         "#OLD": "Substitutes",  # demoted, not removed
     }
     placed = {m["player_tag"]: m["placed_by_manager"] for m in await repo.list_members(db, rid)}
-    assert placed == {"#A": 0, "#B": 1, "#C1": 1, "#D": 1, "#OLD": 1}  # #A was left as it was
-    assert done.counts == {"Confirmed": 3, "Substitutes": 1}
-    assert done.added == ["C1", "D"] and done.demoted == ["OLD"] and not done.errors
+    assert placed == {"#A": 0, "#B": 1, "#C1": 1, "#OLD": 1}  # #A was left as it was
+    assert done.counts == {"Confirmed": 3} and done.demoted == ["OLD"]
+    assert done.errors == ["**D** (`#D`): no longer on the roster."]  # nobody is ever added
     again = await views.apply_suggestion(
         fake_bot(db), fake_guild(), roster, ["#A", "#B", "#C1"], ["#D"], actor=actor
     )
@@ -417,7 +416,7 @@ async def test_apply_suggestion_never_moves_locked_players(db):
         await add_player(db, tag, th=16, link=10 + i)
     rid = await make(db, max_members=10)
     conf, sub = await repo.suggestion_groups(db, rid)
-    for tag, gid in (("#KEEP", conf), ("#SUB", sub), ("#A", sub)):
+    for tag, gid in (("#KEEP", conf), ("#SUB", sub), ("#A", sub), ("#OUT", None)):
         await repo.add_member(
             db, rid, tag, user_id=1, group_id=gid, name=tag[1:], town_hall=16, heroes_total=1
         )
@@ -442,7 +441,6 @@ def test_render_suggestion_embeds():
 
     now = datetime(2026, 11, 7, tzinfo=UTC)
     cands = [S.Candidate(f"#P{i}", f"Player`{i}", 17 - i % 3, 400, now.isoformat()) for i in range(8)]
-    cands[0].signed_up = True
     hist = {
         "#P0": S.History(
             cwl_attacks=4, cwl_value=3.5, cwl_triples=3, cwl_stars=11, cwl_used=4, cwl_available=4
@@ -484,7 +482,7 @@ def test_render_suggestion_embeds():
         roster, [], [], size=5, substitutes=0, setting=setting, counts=(0, 0), seasons=[],
         locked_confirmed=0, color=discord.Color.blue(),
     )  # fmt: skip
-    assert empty[0].description == "Nobody eligible."
+    assert empty[0].description == "Nobody has signed up yet."
 
 
 def test_suggestion_footer_keeps_the_weights_for_managers():

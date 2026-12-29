@@ -735,6 +735,9 @@ async def test_last_months_roster_keeps_nobody_off(db, january):
     await put(db, old, "#PQL", SEVEN)
     me = Member(db, january)
     assert await me.asked_again()
+    await me.sign_up()
+    await me.press(SEVEN)
+    assert await me.where() == {"#PQL": SEVEN}
     suggested = await views.build_suggestion(
         me.bot,
         await repo.get_roster(db, january),
@@ -745,9 +748,6 @@ async def test_last_months_roster_keeps_nobody_off(db, january):
         now=datetime(2098, 12, 20, tzinfo=UTC),
     )
     assert [s.candidate.tag for s in suggested.confirmed] == ["#PQL"]
-    await me.sign_up()
-    await me.press(SEVEN)
-    assert await me.where() == {"#PQL": SEVEN}
 
 
 # ------------------------------------------------------------------ without a linked account

@@ -401,16 +401,14 @@ def test_candidate_from_row():
         "last_seen": None,
         "user_id": 5,
         "group_name": "Confirmed",
-        "signed_up": 1,
     }
     c = S.Candidate.from_row(row)
-    assert (c.name, c.town_hall, c.heroes, c.user_id, c.group, c.signed_up) == (
+    assert (c.name, c.town_hall, c.heroes, c.user_id, c.group) == (
         "#A",
         16,
         320,
         5,
         "Confirmed",
-        True,
     )
     assert (c.locked, c.group_id, c.hero_pct, c.league) == (False, None, None, None)
     full = S.Candidate.from_row(
@@ -483,8 +481,8 @@ async def test_wars_in_preparation_arent_history(db):
 
 def test_locked_signups_stay_eligible():
     roster = {"min_th": 14, "max_th": None, "min_heroes": None, "allow_unlinked": 0, "allow_multi_signup": 0}
-    pinned = cand("#PIN", th=12, signed_up=True, locked=True, group_id=1, group="Confirmed")
-    sitting = cand("#SIT", signed_up=True, locked=True, group_id=5, group="Not participating")
+    pinned = cand("#PIN", th=12, locked=True, group_id=1, group="Confirmed")
+    sitting = cand("#SIT", locked=True, group_id=5, group="Not participating")
     ok, excluded = S.split_eligible(roster, [pinned, sitting], linked=set(), other_rosters={})
     assert [c.tag for c in ok] == ["#PIN"]  # a manager's lock beats the rules
     assert [c.tag for c, _ in excluded] == ["#SIT"]  # sitting out stays out

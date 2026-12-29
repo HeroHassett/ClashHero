@@ -719,25 +719,23 @@ async def signed_up_count(db: Database, roster_id: int) -> int:
 
 
 async def suggestion_candidate_rows(db: Database, roster: Mapping[str, Any]) -> list[Row]:
-    """Everyone a roster suggestion considers: the roster clan's current members plus anyone
-    already signed up, with live player data (falling back to the signup snapshot), last_seen,
-    the scoring inputs (trophies, league, hero and rushed shares), the Discord link, the current
-    group, whether a manager put them there, and its lock."""
+    """Everyone who signed up for a roster, the only players a suggestion may name, with live player
+    data (falling back to the signup snapshot), last_seen, the scoring inputs (trophies, league, hero
+    and rushed shares), the Discord link, the current group, whether a manager put them there, and its
+    lock."""
     return await db.fetchall(
-        "SELECT t.player_tag, COALESCE(p.name, m.name, t.player_tag) AS name, "
+        "SELECT m.player_tag, COALESCE(p.name, m.name, m.player_tag) AS name, "
         "COALESCE(p.town_hall, m.town_hall) AS town_hall, "
         "COALESCE(p.heroes_total, m.heroes_total) AS heroes_total, p.last_seen, p.clan_tag, "
-        "p.trophies, p.league, p.hero_pct, p.rushed_pct, COALESCE(m.locked, 0) AS locked, "
-        "COALESCE(m.placed_by_manager, 0) AS placed_by_manager, "
-        "m.group_id, g.name AS group_name, m.player_tag IS NOT NULL AS signed_up, "
+        "p.trophies, p.league, p.hero_pct, p.rushed_pct, m.locked, m.placed_by_manager, "
+        "m.group_id, g.name AS group_name, "
         "COALESCE(m.user_id, l.discord_user_id) AS user_id "
-        "FROM (SELECT player_tag FROM players WHERE clan_tag = ? "
-        "      UNION SELECT player_tag FROM roster_members WHERE roster_id = ?) t "
-        "LEFT JOIN players p ON p.player_tag = t.player_tag "
-        "LEFT JOIN roster_members m ON m.roster_id = ? AND m.player_tag = t.player_tag "
+        "FROM roster_members m "
+        "LEFT JOIN players p ON p.player_tag = m.player_tag "
         "LEFT JOIN roster_groups g ON g.id = m.group_id "
-        "LEFT JOIN player_links l ON l.player_tag = t.player_tag",
-        (roster["clan_tag"], roster["id"], roster["id"]),
+        "LEFT JOIN player_links l ON l.player_tag = m.player_tag "
+        "WHERE m.roster_id = ?",
+        (roster["id"],),
     )
 
 
