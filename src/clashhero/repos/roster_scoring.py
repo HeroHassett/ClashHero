@@ -35,6 +35,7 @@ from statistics import median
 from typing import Any
 
 from clashhero.db import Database
+from clashhero.repos import cwl_lookups
 from clashhero.repos.roster_weights import FACTORS
 from clashhero.repos.rosters import (
     NOT_LINKED,
@@ -110,6 +111,7 @@ class History:
     legend_below: Attacks = field(default_factory=Attacks)  # ... and in the tiers below it
     cwl_used: int = 0  # attacks used / available in ended CWL wars of the window
     cwl_available: int = 0
+    cwl_elsewhere: dict[str, str] = field(default_factory=dict)  # season -> clan, for looked-up ones
     war_used: int = 0  # ... and in ended regular wars of the lookback
     war_available: int = 0
 
@@ -629,7 +631,8 @@ async def load_histories(
     now: datetime | None = None,
     lookback_days: int = WAR_LOOKBACK_DAYS,
 ) -> tuple[dict[str, History], list[str]]:
-    """(tag -> History, CWL seasons used) for the given players, from recorded wars."""
+    """(tag -> History, CWL seasons used) for the given players, from recorded wars and, for CWL seasons
+    without one, from what was looked up of other clans."""
     now = now or datetime.now(UTC)
     since = now - timedelta(days=lookback_days)
     tags = sorted(set(tags))
@@ -637,7 +640,10 @@ async def load_histories(
     found: set[str] = set()
     for chunk in _chunks(tags):
         found.update(await recent_cwl_seasons(db, cwl_seasons, chunk))
+    elsewhere = await cwl_lookups.seasons_elsewhere(db, tags)
+    found.update(s.season for s in elsewhere)
     seasons = sorted(found, reverse=True)[:cwl_seasons]
+    elsewhere = [s for s in elsewhere if s.season in seasons]
     attacks: list[Any] = []
     participations: list[Any] = []
     window, window_params = _window_sql(seasons, since)
@@ -660,7 +666,12 @@ async def load_histories(
             f"AND m.player_tag IN ({marks}) AND {window}",
             params,
         )
+    for s in elsewhere:
+        attacks += s.attacks()
+        participations += s.participations()
     histories = build_histories(attacks, participations, cwl_seasons=seasons, since=since)
+    for s in elsewhere:
+        histories[s.player_tag].cwl_elsewhere[s.season] = s.clan_name or s.clan_tag or "another clan"
     await _add_legend_attacks(db, tags, histories, now)
     return histories, seasons
 
