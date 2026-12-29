@@ -129,18 +129,6 @@ def _largest_remainder(total: int, shares: Mapping[str, float]) -> dict[str, int
     return out
 
 
-def set_factor(weights: Mapping[str, int], factor: str, value: int) -> dict[str, int]:
-    """``factor`` set to ``value`` (clamped to 0..100); the others are rescaled in proportion so
-    the total stays 100. When the others are all 0, the rest is split evenly."""
-    value = max(0, min(100, int(value)))
-    others = [f for f in FACTORS if f != factor]
-    shares = {f: float(weights.get(f, 0)) for f in others}
-    if sum(shares.values()) <= 0:
-        shares = dict.fromkeys(others, 1.0)
-    rest = _largest_remainder(100 - value, shares)
-    return {f: (value if f == factor else rest[f]) for f in FACTORS}
-
-
 def describe(weights: Mapping[str, int]) -> str:
     """ "CWL 35% · War 25% · ..." (factors at 0 left out)."""
     return SEP.join(f"{LABELS[f]} {weights[f]}%" for f in FACTORS if weights.get(f))

@@ -303,7 +303,6 @@ Signups for CWL and wars, suggested lineups, pings
 | `/roster manage unlock <roster> <player>` | 🔒 Let suggestions and Apply move a locked signup again |
 | `/roster open <roster>` | 🔒 Open a closed roster for signups again |
 | `/roster optout <roster> <account>` | Remove one of your accounts from a roster |
-| `/roster scoring <roster>` | 🔒 Choose how /roster suggest weighs CWL, war, strength and more |
 | `/roster signup <roster> <account> [group]` | Sign one of your linked accounts up for a roster |
 
 ## Bases

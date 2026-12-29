@@ -437,7 +437,7 @@ def test_render_suggestion_embeds():
 
     from clashhero.cogs._roster_views import render_suggestion_embeds
     from clashhero.repos import roster_scoring as S
-    from clashhero.repos.roster_weights import ScoringSetting, describe, preset_setting, set_factor
+    from clashhero.repos.roster_weights import ScoringSetting, describe, read_text
 
     now = datetime(2026, 11, 7, tzinfo=UTC)
     cands = [S.Candidate(f"#P{i}", f"Player`{i}", 17 - i % 3, 400, now.isoformat()) for i in range(8)]
@@ -446,7 +446,10 @@ def test_render_suggestion_embeds():
             cwl_attacks=4, cwl_value=3.5, cwl_triples=3, cwl_stars=11, cwl_used=4, cwl_available=4
         )
     }
-    setting = ScoringSetting("cwl_first", set_factor(preset_setting("cwl_first").weights, "cwl", 50))
+    setting = ScoringSetting(
+        "cwl_first",
+        read_text("CWL: 50\nWar: 50"),
+    )
     ranked = S.score_candidates(cands, hist, now, setting.weights, roster_clan_tag="#C", clan_tracked=True)
     conf, subs = S.pick(ranked, 5, 2, confirmed_gid=1, substitute_gid=2)
     roster = {"name": "CWL", "clan_tag": "#C"}
@@ -812,11 +815,14 @@ def test_roster_change_embed():
 
 
 async def test_scoring_is_stored_and_cloned(db):
-    from clashhero.repos.roster_weights import PRESETS, ScoringSetting, scoring_setting, set_factor
+    from clashhero.repos.roster_weights import ScoringSetting, read_text, scoring_setting
 
     rid = await make(db, category="cwl")
     assert scoring_setting(await repo.get_roster(db, rid)).label == "CWL first"
-    custom = ScoringSetting("cwl_first", set_factor(PRESETS["cwl_first"][1], "cwl", 50))
+    custom = ScoringSetting(
+        "cwl_first",
+        read_text("CWL: 50\nWar: 50"),
+    )
     await repo.set_scoring(db, rid, custom)
     stored = scoring_setting(await repo.get_roster(db, rid))
     assert stored == custom and stored.label == "Custom (from CWL first)"

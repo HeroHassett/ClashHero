@@ -10,7 +10,6 @@ from clashhero.repos.roster_weights import (
     describe,
     encode,
     scoring_setting,
-    set_factor,
 )
 
 CWL_FIRST = {"cwl": 35, "war": 25, "strength": 20, "reliability": 10, "legend": 5, "home": 5, "activity": 0}
@@ -32,26 +31,6 @@ def test_default_preset_per_category():
     ]  # fmt: skip
 
 
-def test_set_factor_rescales_others_with_largest_remainder():
-    assert set_factor(CWL_FIRST, "cwl", 50) == {
-        "cwl": 50, "war": 19, "strength": 15, "reliability": 8, "legend": 4, "home": 4, "activity": 0,
-    }  # fmt: skip
-
-
-def test_set_factor_from_all_on_one_splits_evenly():  # Review Focus 2
-    one = {f: (100 if f == "cwl" else 0) for f in FACTORS}
-    assert set_factor(one, "cwl", 40) == {"cwl": 40, **{f: 10 for f in FACTORS if f != "cwl"}}
-    uneven = set_factor(one, "cwl", 0)
-    assert uneven["cwl"] == 0 and sum(uneven.values()) == 100
-    assert {v for f, v in uneven.items() if f != "cwl"} == {16, 17}
-
-
-def test_set_factor_clamps():
-    assert set_factor(CWL_FIRST, "war", 150)["war"] == 100
-    assert set_factor(CWL_FIRST, "war", -5)["war"] == 0
-    assert sum(set_factor(CWL_FIRST, "war", -5).values()) == 100
-
-
 def test_setting_labels_and_defaults():
     assert (
         scoring_setting({"category": "trophy", "scoring_preset": None, "scoring_weights": None}).label
@@ -65,7 +44,7 @@ def test_setting_labels_and_defaults():
         {
             "category": "cwl",
             "scoring_preset": "cwl_first",
-            "scoring_weights": encode(set_factor(CWL_FIRST, "cwl", 50)),
+            "scoring_weights": encode(CWL_FIRST | {"cwl": 50, "war": 10}),
         }
     )
     assert changed.custom and changed.label == "Custom (from CWL first)"
