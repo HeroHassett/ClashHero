@@ -27,8 +27,9 @@ CREDIT = "[ClashKing](https://clashk.ing)"  # they ask for credit where their da
 AT_ONCE = 6  # requests in flight
 REQUEST_SECONDS = 10
 TOTAL_SECONDS = 25  # a suggestion waits this long at most; what was found by then stays
-MAX_FAILURES = 3  # then the rest isn't asked for
-REST = timedelta(minutes=10)  # before asking again after trouble
+RETRY_AFTER = (1, 2, 4)  # seconds before asking again for what failed
+MAX_FAILURES = 3  # requests that failed every time; then the rest isn't asked for
+REST = timedelta(minutes=1)  # before asking again after trouble
 MAX_BYTES = 8_000_000  # a whole CWL group is under 1 MB
 
 
@@ -55,15 +56,15 @@ class CwlLookup:
         self._trouble: list[BaseException] = []
         self._rest_until: datetime | None = None
 
-    async def fill_gaps(self, tags: Iterable[str], count: int, now: datetime) -> None:
+    async def fill_gaps(self, tags: Iterable[str], count: int, now: datetime) -> int:
         """Look up the last ``count`` finished CWL seasons of these players that the bot has no round of
-        its own of. What isn't found, or not in time, stays unknown."""
+        its own of. Returns how many players the archive didn't answer for (or not in
+        time)."""
         async with self._one_at_a_time:
-            if self._rest_until and now < self._rest_until:
-                return
-            gaps = await repo.gaps(self.db, tags, finished_seasons(now, count), now)
-            if not gaps:
-                return
+            seasons = finished_seasons(now, count)
+            gaps = await repo.gaps(self.db, tags, seasons, now)
+            if not gaps or (self._rest_until and now < self._rest_until):
+                return len(gaps)
             self._failed, self._trouble = 0, []
             try:
                 async with asyncio.timeout(TOTAL_SECONDS), self._new_session() as session:
@@ -77,6 +78,7 @@ class CwlLookup:
                     len(self._trouble),
                     self._trouble[0],
                 )
+            return len(await repo.gaps(self.db, gaps, seasons, now))
 
     async def _look_up(self, session: Any, gaps: Mapping[str, set[str]], count: int, now: datetime) -> None:
         clans: dict[tuple[str, str], list[str]] = {}  # (clan, season) -> who played there
@@ -109,22 +111,31 @@ class CwlLookup:
                 raise e
 
     async def _get(self, session: Any, path: str, **params: str) -> dict[str, Any] | None:
-        """The archive's answer; None when it has nothing there."""
+        """The archive's answer; None when it has nothing there. A hiccup is waited out."""
+        async with self._slots:
+            for wait in (*RETRY_AFTER, None):
+                if self._failed >= MAX_FAILURES:
+                    raise ArchiveError("not asked after others failed")
+                try:
+                    return await self._ask(session, path, params)
+                except (ArchiveError, OSError, ValueError) as e:
+                    if wait is None:
+                        self._failed += 1
+                        raise ArchiveError(repr(e)) from e
+                await asyncio.sleep(wait)
+
+    async def _ask(self, session: Any, path: str, params: dict[str, str]) -> dict[str, Any] | None:
         import aiohttp
 
-        async with self._slots:
-            if self._failed >= MAX_FAILURES:
-                raise ArchiveError("not asked after others failed")
-            try:
-                async with session.get(self.base_url + path, params=params, allow_redirects=False) as resp:
-                    if resp.status == 404:
-                        return None
-                    if resp.status != 200:
-                        raise ArchiveError(f"status {resp.status}")
-                    return json.loads(await _body(resp))
-            except (ArchiveError, aiohttp.ClientError, OSError, ValueError) as e:
-                self._failed += 1
-                raise ArchiveError(repr(e)) from e
+        try:
+            async with session.get(self.base_url + path, params=params, allow_redirects=False) as resp:
+                if resp.status == 404:
+                    return None
+                if resp.status != 200:
+                    raise ArchiveError(f"status {resp.status}")
+                return json.loads(await _body(resp))
+        except aiohttp.ClientError as e:
+            raise ArchiveError(repr(e)) from e
 
 
 async def _body(resp: Any) -> bytes:
@@ -152,10 +163,10 @@ def clans_played_for(answer: Mapping[str, Any] | None) -> dict[str, str]:
     """season -> the clan a player was in a CWL lineup of, from their history in the archive."""
     most: dict[str | None, tuple[int, str]] = {}
     for item in answer["items"] if answer else ():
-        season = cwl_season_key(item["season"])
+        season, clan = cwl_season_key(item["season"]), item["clan"]
         rounds = len(item.get("attacks") or ()) + (item.get("missedAttacks") or 0)
-        if rounds > most.get(season, (0, ""))[0]:
-            most[season] = (rounds, item["clan"]["tag"])
+        if clan and rounds > most.get(season, (0, ""))[0]:
+            most[season] = (rounds, clan["tag"])
     return {season: clan for season, (_, clan) in most.items() if season}
 
 

@@ -1609,6 +1609,7 @@ class _Asked:
                 color=self.color,
                 picked=(s.confirmed, s.substitutes),
                 show_scoring=manager,
+                cwl_unanswered=s.cwl_unanswered,
             )
 
         return s, show

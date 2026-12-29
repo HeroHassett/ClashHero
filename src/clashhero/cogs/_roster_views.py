@@ -2012,6 +2012,7 @@ class Suggestion:
     seasons: list[str]
     counts: tuple[int, int]  # (CWL wars, regular wars) on record for the pool
     elsewhere: dict[str, list[tuple[str, int]]] = field(default_factory=dict)  # tag -> CWL stars by month
+    cwl_unanswered: int = 0  # players whose CWL in other clans couldn't be looked up just now
 
     @property
     def locked_confirmed(self) -> int:
@@ -2020,16 +2021,17 @@ class Suggestion:
 
 async def look_up_cwl(
     bot, tags: Sequence[str], cwl_seasons: int, weights: Mapping[str, int], now: datetime
-) -> None:
+) -> int:
     """Look up signups' CWL seasons that aren't on record here, if CWL counts for the score at all. The
-    suggestion goes on without them when that fails."""
+    suggestion goes on without them when that fails. Returns how many players nobody answered for."""
     lookup = getattr(bot, "cwl_lookup", None)
     if lookup is None or not (weights.get("cwl") or weights.get("reliability")):
-        return
+        return 0
     try:
-        await lookup.fill_gaps(tags, cwl_seasons, now)
+        return await lookup.fill_gaps(tags, cwl_seasons, now)
     except Exception:
         log.exception("Couldn't look up CWL seasons that aren't on record")
+        return 0
 
 
 async def build_suggestion(
@@ -2055,7 +2057,7 @@ async def build_suggestion(
     joins = await scoring.clan_joins(db, roster["clan_tag"], tags)
     for c in eligible:
         c.joined_at = joins.get(c.tag)
-    await look_up_cwl(bot, tags, cwl_seasons, setting.weights, now)
+    unanswered = await look_up_cwl(bot, tags, cwl_seasons, setting.weights, now)
     histories, seasons = await scoring.load_histories(db, tags, cwl_seasons=cwl_seasons, now=now)
     since = now - timedelta(days=scoring.WAR_LOOKBACK_DAYS)
     counts = await scoring.history_counts(db, tags, seasons, since)
@@ -2074,7 +2076,7 @@ async def build_suggestion(
     elsewhere = await cwl_stars.season_stars(db, [s.candidate.tag for s in shown], months)
     if playing:
         elsewhere = {t: [(m, n) for m, n in stars if n or m != month] for t, stars in elsewhere.items()}
-    return Suggestion(ranked, excluded, confirmed, subs, setting, seasons, counts, elsewhere)
+    return Suggestion(ranked, excluded, confirmed, subs, setting, seasons, counts, elsewhere, unanswered)
 
 
 def recent_months(now: datetime, count: int) -> list[str]:
@@ -2128,12 +2130,14 @@ def render_suggestion_embeds(
     color: discord.Color | None,
     picked: tuple[Sequence[scoring.Scored], Sequence[scoring.Scored]] | None = None,
     show_scoring: bool = True,
+    cwl_unanswered: int = 0,
 ) -> list[discord.Embed]:
     """Pure: the ranked suggestion table plus how the score works and who was left out.
     ``picked``: (Confirmed, Substitutes) from ``scoring.pick``; by score when not given.
     ``locked_confirmed``: locked players already in Confirmed (a note when more than ``size``).
     ``show_scoring``: for a roster manager, so with the preset and weights (a clan's priorities
-    aren't shown to members) and what to do about players who aren't eligible."""
+    aren't shown to members) and what to do about players who aren't eligible, or whose CWL couldn't be
+    looked up (``cwl_unanswered``)."""
     confirmed, subs = picked or (scored[:size], scored[size : size + substitutes])
     fields = [("How the score works", scoring_text(setting, seasons, show_scoring=show_scoring))]
     if excluded:
@@ -2143,6 +2147,11 @@ def render_suggestion_embeds(
     title = clip(f"Suggested lineup · {md_name(roster['name'])}", 256)
     room = EMBED_LIMIT - len(title) - sum(len(name) + len(value) for name, value in fields)
     head = suggestion_head(scored, counts, size, locked_confirmed)
+    if cwl_unanswered and show_scoring:
+        head.append(
+            f"{ICONS['warning']} ClashKing didn't answer for {_count(cwl_unanswered, 'player')}. "
+            "Suggest again in a minute to include their CWL."
+        )
     if scored and not show_scoring:
         head.append("-# Only a suggestion. The roster's own post shows who is confirmed.")
     top = "\n".join(head) + "\n\n"
