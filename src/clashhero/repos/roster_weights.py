@@ -18,17 +18,17 @@ LABELS = {
     "war": "War",
     "strength": "Strength",
     "reliability": "Reliability",
-    "legend": "Legend",
+    "legend": "Ranked",  # saved weights have it under its first name
     "home": "Home clan",
     "activity": "Activity",
 }
 # What each factor measures, for the scoring panel and the breakdown.
 EXPLAIN = {
     "cwl": "Average attack in recent CWLs: stars, destruction, and how high the league was",
-    "war": "Average attack in regular wars of the last 180 days: stars and destruction",
+    "war": "Average attack in regular wars of the last 180 days: stars, destruction, and the Town Hall hit",
     "strength": "Town Hall, hero levels against the max, and not rushed",
     "reliability": "Attacks used out of attacks available (a missed CWL hit counts double)",
-    "legend": "Average ranked attack of the last 30 days: stars, destruction, and the tier",
+    "legend": "Average ranked attack of the last 30 days: stars, destruction, and how high the league was",
     "home": "In the roster's clan now, and for how long",
     "activity": "Days since last seen",
 }
@@ -42,7 +42,7 @@ PRESETS: dict[str, tuple[str, dict[str, int]]] = {
     "cwl_first": ("CWL first", _w(35, 25, 20, 10, 5, 5, 0)),
     "balanced": ("Balanced", _w(25, 25, 20, 15, 0, 5, 10)),
     "strength_first": ("Strength first", _w(15, 15, 50, 10, 0, 0, 10)),
-    "legends": ("Legends", _w(25, 15, 20, 10, 30, 0, 0)),
+    "legends": ("Ranked first", _w(25, 15, 20, 10, 30, 0, 0)),
 }
 _CATEGORY_DEFAULTS = {"cwl": "cwl_first", "esports": "cwl_first", "war": "balanced", "trophy": "legends"}
 

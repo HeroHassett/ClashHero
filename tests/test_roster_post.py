@@ -602,7 +602,7 @@ def test_suggestion_columns_follow_the_weights():
     assert boxes(strength_only)[0].split() == ["TH", "#", "STR", "PTS"]
     # highest weight first, ties in factor order
     assert boxes(table(suggested(ranked, (ranked, []), preset="legends")))[0].split()[2:5] == [
-        "LGD",
+        "RNK",
         "CWL",
         "STR",
     ]
@@ -750,10 +750,10 @@ def test_breakdown_embed_lines():
     assert "Ace" in e.title and "#3" in e.title
     cwl = "9 attacks · 6 triples · average 2.56★ 92% · Legend League x7, Titan League II x2 at 88%"
     assert f"{ICONS['cwl']} CWL · 35% · 72/100 · {cwl}\n" in text
-    assert f"{ICONS['war']} War · 25% · no data · pool typical" in text
+    assert f"{ICONS['war']} War · 25% · 50/100 · no data, so average" in text
     assert "Strength · 20% · 90/100 · TH16 · heroes 90% of max · 5% rushed" in text
     assert "Reliability · 10% · 86/100 · 8/10 war · 9/9 CWL attacks used" in text
-    assert "Legend · 5% · no data · pool typical" in text
+    assert "Ranked · 5% · 50/100 · no data, so average in Legend League II" in text
     assert "-# Off: Activity" in text and "Activity ·" not in text
     assert "CWL stars, any clan · Nov 2026 · 15★" in text
     assert "CWL seasons: Nov and Dec 2026 · regular wars" in text
@@ -765,13 +765,29 @@ def test_breakdown_shows_the_legend_attacks():
     s.no_data = frozenset()
     s.history.legend_top.add(3, 100, 1.0)
     s.history.legend_below.add(2, 81, 0.7)
-    line = next(x for x in views.breakdown_lines(s) if "Legend" in x)
-    tiers = "Legend League I x1, Legend League II x1 at 90%"  # as they're called now
+    s.ranked_shares = {"Legend League I": 1.0, "Legend League II": 0.75}
+    line = next(x for x in views.breakdown_lines(s) if "Ranked" in x)
+    tiers = "Legend League I x1, Legend League II x1 at 75%"  # as they're called now
     assert line.endswith(f"2 attacks · 1 triple · average 2.50★ 90% · {tiers}")
     s.history.legend_below = Attacks()
     assert views.breakdown_lines(s)[4].endswith("average 3.00★ 100% · Legend League I")
-    s.history.legend_top = Attacks()
-    assert views.breakdown_lines(s)[4].endswith("0/100 · not in a league whose attacks are recorded")
+    s.no_data = frozenset({"legend"})
+    assert views.breakdown_lines(s)[4].endswith("/100 · no data, so average in Legend League II")
+    s.candidate.league = None
+    assert views.breakdown_lines(s)[4].endswith("/100 · no data, so average in the lowest league here")
+
+
+def test_breakdown_shows_the_town_halls_hit_in_wars():
+    from clashhero.repos import roster_scoring as S
+
+    s = _breakdown_subject()
+    s.no_data = frozenset({"legend"})
+    s.history = S.History(war_attacks=3, war_triples=1, war_stars=7, war_destruction=270)
+    s.history.war_levels = {19: Attacks(2), 18: Attacks(1)}
+    line = next(x for x in views.breakdown_lines(s) if "War" in x)
+    assert line.endswith("3 attacks · 1 triple · average 2.33★ 90% against TH18.7")
+    s.history.war_levels = {19: Attacks(3)}
+    assert next(x for x in views.breakdown_lines(s) if "War" in x).endswith("90% against TH19")
 
 
 def test_breakdown_embed_unread_strength():

@@ -1,10 +1,12 @@
 from types import SimpleNamespace as NS
 
+import pytest
 from test_legend_phone_tables import week_totals
 
 from clashhero.cogs._legend_embeds import count, week_embed
 from clashhero.repos.legends import DayStats, WeekDay, board_entries, day_stats, legend_members
 from clashhero.services.snapshots import MemberSnap
+from clashhero.utils import ranked
 from clashhero.utils.ranked import (
     LEAGUE_TIERS,
     daily_attack_cap,
@@ -96,3 +98,33 @@ async def test_day_caps_follow_tier(db):
     entries = {e.player_tag: e.stats.cap for e in await board_entries(db, ["#L1", "#L2"], "2026-11-07")}
     assert entries == {"#L1": 8, "#L2": None}
     assert sorted(await legend_members(db, ["#C"])) == ["#L1", "#L2"]
+
+
+def test_what_a_ranked_attack_counts_in_each_league():
+    """Less the lower the league, by more the fewer players of a group move up."""
+    names = ["Legend League I", "Legend League II", "Legend League III", "Electro League 33",
+             "Electro League 32", "Electro League 31", "Dragon League 30", "Dragon League 29",
+             "Dragon League 28"]  # fmt: skip
+    shares = [ranked.attack_share(name) for name in names]
+    assert [round(s, 2) for s in shares] == [1, 0.75, 0.64, 0.61, 0.58, 0.56, 0.54, 0.52, 0.5]
+    steps = [1 - lower / upper for upper, lower in zip(shares, shares[1:], strict=False)]
+    assert [round(s, 4) for s in steps[:4]] == [0.25, 0.15, 0.05, 0.0375]  # 3, 5, 15 and 20 of 100 move up
+    assert ranked.attack_share("Legend II") == shares[1]  # as it was called before
+    below = [ranked.attack_share(name) for name in reversed(ranked.LEAGUE_TIERS[:28])]
+    assert below == sorted(below, reverse=True) and below[0] == pytest.approx(0.97 * shares[-1])
+    assert below[-1] > 0.2  # Unranked
+    assert ranked.attack_share(None) is None and ranked.attack_share("Diamond League") is None
+
+
+def test_a_league_supercell_adds_gets_a_usual_step():
+    live = [t for t in ranked.LEAGUE_TIERS if t != "Legend League I"] + [
+        "Legend League Zero",
+        "Legend League I",
+    ]
+    before = ranked.LEAGUE_TIERS
+    try:
+        ranked.set_tiers(live)
+        assert ranked.attack_share("Legend League Zero") == pytest.approx(1 - 0.0375)
+        assert ranked.attack_share("Legend League II") == pytest.approx(0.75 * (1 - 0.0375))
+    finally:
+        ranked.set_tiers(before)

@@ -5,6 +5,7 @@ import pytest
 from clashhero.repos import roster_scoring as S
 from clashhero.repos import roster_weights as W
 from clashhero.repos.roster_weights import FACTORS, PRESETS
+from clashhero.utils import ranked
 from clashhero.utils.cwl_leagues import RULES
 
 NOW = datetime(2026, 11, 7, 12, tzinfo=UTC)
@@ -43,9 +44,9 @@ def test_attack_value_properties():
 def test_history_rates():
     h = S.History(war_used=2, war_available=2, cwl_used=0, cwl_available=1)
     assert h.reliability == 0.5  # a missed CWL attack counts as two misses
-    assert S.History().reliability is None and S.History().cwl_quality is None
+    assert S.History().reliability is None and S.History().cwl_avg_stars is None
     h = S.History(cwl_attacks=4, cwl_value=3.0, cwl_stars=10, war_attacks=2, war_value=1.0)
-    assert (h.cwl_quality, h.war_quality, h.cwl_avg_stars) == (0.75, 0.5, 2.5)
+    assert h.cwl_avg_stars == 2.5
     assert S.History().empty and not h.empty
 
 
@@ -160,6 +161,7 @@ async def test_load_histories_from_seeded_wars(db):
     # regular wars: only the random war in the window (no CWL, friendly, old or opponent attacks)
     assert (ace.war_attacks, ace.war_triples, ace.war_stars) == (2, 2, 6)
     assert ace.war_value == pytest.approx(2 * av(3, 100, 16, 16))
+    assert ace.war_levels == {16: S.Attacks(2, 2, 6, 200, ace.war_value)} and ace.war_avg_level == 16
     assert (ace.war_used, ace.war_available) == (2, 2)
     miss = hist["#MISS"]
     assert (miss.cwl_attacks, miss.cwl_used, miss.cwl_available) == (0, 0, 1)
@@ -340,6 +342,57 @@ def test_a_league_nobody_knows_counts_as_a_usual_one():
     assert parts["#X"] == parts["#Y"] == pytest.approx(parts["#A"])
 
 
+def war_parts(*without, **players):
+    """The War factor of each player, from (stars, destruction, own Town Hall, Town Hall hit) per attack."""
+    rows = [
+        {"attacker_tag": f"#{tag}", "stars": stars, "destruction": destruction, "attacker_th": own,
+         "defender_th": hit, "war_type": "random", "cwl_season": None, "preparation_start": NOW,
+         "league": None}
+        for tag, attacks in players.items() for stars, destruction, own, hit in attacks
+    ]  # fmt: skip
+    pool = [cand(f"#{tag}") for tag in (*players, *without)]
+    return by_tag(score(pool, S.build_histories(rows, [], cwl_seasons=[], since=NOW)), "war")
+
+
+def test_a_war_attack_counts_less_the_lower_the_town_hall_it_hit():
+    same = [(3, 100), (2, 85), (2, 78), (3, 100)]
+    parts = war_parts(**{f"TH{th}": [(*a, th, th) for a in same] for th in (19, 18, 17)})
+    assert parts["#TH18"] == pytest.approx(0.85 * parts["#TH19"])
+    assert parts["#TH17"] == pytest.approx(0.85 * parts["#TH18"])
+
+
+def test_somewhat_better_wars_against_a_lower_town_hall_dont_win():
+    parts = war_parts(
+        LOWER=[(3, 100, 18, 18)] * 5 + [(2, 90, 18, 18)] * 3,
+        TOP=[(3, 100, 19, 19)] * 4 + [(2, 85, 19, 19)] * 4,
+    )
+    assert parts["#TOP"] > parts["#LOWER"]
+
+
+def test_the_town_hall_hit_makes_no_difference_when_all_hit_the_same():
+    good, fair = [(3, 100, 16, 16)] * 8, [(3, 100, 16, 16)] * 4 + [(2, 80, 16, 16)] * 4
+    parts = war_parts(GOOD=good, FAIR=fair)
+    value = S.attack_value(3, 100, 16, 16)
+    assert parts["#GOOD"] > parts["#FAIR"] and parts["#GOOD"] == pytest.approx(value, abs=0.06)
+
+
+def test_more_destruction_wins_in_wars_at_the_same_stars():
+    parts = war_parts(HIGH=[(2, 95, 19, 19)] * 8, LOW=[(2, 60, 19, 19)] * 8)
+    assert parts["#HIGH"] > parts["#LOW"]
+
+
+def test_few_war_attacks_dont_hide_that_they_hit_low_town_halls():
+    top = {f"T{n}": [(3, 100, 19, 19)] * 4 + [(2, 80, 19, 19)] * 4 for n in range(3)}
+    parts = war_parts(ONE=[(3, 100, 15, 15)], **top)
+    assert parts["#ONE"] < 0.65 * parts["#T0"]
+
+
+def test_no_war_attacks_count_as_the_usual_ones_here():
+    top = {f"T{n}": [(3, 100, 19, 19)] * 4 + [(2, 80, 19, 19)] * 4 for n in range(3)}
+    parts = war_parts("NONE", LOW=[(3, 100, 15, 15)] * 8, **top)
+    assert parts["#NONE"] == pytest.approx(parts["#T0"])  # not pulled down by the one who hits TH15
+
+
 def legend_attacks(*attacks):
     out = S.Attacks()
     for stars, destruction in attacks:
@@ -368,7 +421,7 @@ def test_the_same_legend_attacks_count_less_in_a_lower_league():
     hist["#0"] = S.History(legend_top=legend_attacks(*FAIR))
     parts = [by_tag(score(pool, hist), "legend")[c.tag] for c in pool]
     assert parts == sorted(parts, reverse=True) and len(set(parts)) == 5 and parts[-1] > 0
-    assert parts[1] == pytest.approx(0.9 * parts[0])
+    assert parts[1] == pytest.approx(0.75 * parts[0])
 
 
 def test_legend_attacks_before_a_promotion_count_as_the_league_below():
@@ -378,21 +431,50 @@ def test_legend_attacks_before_a_promotion_count_as_the_league_below():
     assert parts["#UP"] == pytest.approx(parts["#TWO"])
 
 
+def test_recorded_attacks_still_count_after_a_drop_to_a_league_that_is_not_recorded():
+    pool = [
+        cand("#TOP", league="Legend League I"),
+        cand("#LOW", league="Titan League 27"),
+        cand("#NO", league=None),
+    ]
+    hist = {c.tag: S.History(legend_below=legend_attacks(*FAIR)) for c in pool[1:]}
+    hist["#TOP"] = S.History(legend_top=legend_attacks(*FAIR))
+    parts = by_tag(score(pool, hist), "legend")
+    lowest = ranked.attack_share("Dragon League 28")
+    assert parts["#LOW"] == parts["#NO"] == pytest.approx(lowest * parts["#TOP"])
+
+
 def test_legend_without_attacks():
     pool = [
         cand("#A", league="Legend League I"),
         cand("#NEW", league="Legend League I"),  # none recorded: the usual attacks in their league
-        cand("#LOW", league="Titan League 27"),
-        cand("#UNREAD", league=None),  # like the lowest tier the others attacked in
+        cand("#LOW", league="Titan League 27"),  # its battles aren't recorded
+        cand("#UNREAD", league=None),  # like the lowest league the others attacked in
     ]
     out = {s.candidate.tag: s for s in score(pool, {"#A": S.History(legend_top=legend_attacks(*FAIR))})}
     assert out["#NEW"].parts["legend"] == pytest.approx(out["#A"].parts["legend"])
     assert "legend" in out["#NEW"].no_data and "legend" not in out["#A"].no_data
-    assert out["#LOW"].parts["legend"] == 0 and "legend" not in out["#LOW"].no_data
+    low = ranked.attack_share("Titan League 27")
+    assert out["#LOW"].parts["legend"] == pytest.approx(low * out["#NEW"].parts["legend"])
+    assert "legend" in out["#LOW"].no_data
     assert out["#UNREAD"].parts["legend"] == out["#NEW"].parts["legend"]
     assert "legend" in out["#UNREAD"].no_data
-    everyone = score(pool)  # nobody has attacks on record: it decides nothing
-    assert all(s.parts["legend"] == 0.5 and "legend" in s.no_data for s in everyone)
+    nobody = {s.candidate.tag: s for s in score(pool)}  # no attacks at all: only the league counts
+    assert all("legend" in s.no_data for s in nobody.values())
+    assert nobody["#A"].parts["legend"] == 0.5
+    assert nobody["#LOW"].parts["legend"] == nobody["#UNREAD"].parts["legend"] == pytest.approx(0.5 * low)
+
+
+def test_the_highest_ranked_league_among_the_players_counts_in_full():
+    pool = [cand("#D30", league="Dragon League 30"), cand("#D28", league="Dragon League 28")]
+    parts = by_tag(
+        score(pool, {c.tag: S.History(legend_below=legend_attacks(*FAIR)) for c in pool}), "legend"
+    )
+    legend = [cand("#D30", league="Legend League I")]
+    full = by_tag(score(legend, {"#D30": S.History(legend_top=legend_attacks(*FAIR))}), "legend")
+    assert parts["#D30"] == pytest.approx(full["#D30"]) and parts["#D28"] == pytest.approx(
+        0.9625 * 0.97 * parts["#D30"]
+    )
 
 
 def test_home_clan_credit():
@@ -684,5 +766,5 @@ def test_weights_that_cant_be_read_are_refused(text, says):
 
 
 def test_typed_weights_that_are_a_preset_have_its_name():
-    assert W.typed_setting("cwl_first", dict(W.PRESETS["legends"][1])).label == "Legends"
-    assert W.typed_setting("legends", W.read_text("CWL: 100")).label == "Custom (from Legends)"
+    assert W.typed_setting("cwl_first", dict(W.PRESETS["legends"][1])).label == "Ranked first"
+    assert W.typed_setting("legends", W.read_text("CWL: 100")).label == "Custom (from Ranked first)"

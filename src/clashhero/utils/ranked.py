@@ -68,6 +68,7 @@ _TIER_INDEX = _index(LEAGUE_TIERS)
 tier_key = _key  # for matching a stored tier name against a live one
 
 LEGEND_ONE = "Legend League I"
+LEGEND_TWO = "Legend League II"  # where players move up to it from
 LEGEND_RESET_TROPHIES = 5000  # Legend I's season reset, and its weekly floor
 # The least a week in Legend I can end with: every one of its 7 x 8 defenses lost by 40. The weekly
 # counts of the leagues below start at 0 and stay under it, so a day's trophies tell the two apart.
@@ -121,6 +122,31 @@ def is_tracked_ranked(name: str | None) -> bool:
     """Tiers where per-battle tracking is meaningful (Dragon League 28 and up)."""
     n = tier_number(name)
     return n is not None and n >= MIN_TRACKED_TIER
+
+
+# How many of a group's 100 players move up at the end of a week, as of the update of November 2026.
+# Legend League's numbers are Supercell's, the others a fan site's:
+# https://supercell.com/en/games/clashofclans/blog/news/big-changes-are-coming-to-ranked-this-april
+# https://igitems.com/clashofclans/leagues
+PROMOTED = {"legend ii": 3, "legend iii": 5, "electro league 33": 15}
+PROMOTED_HIGH = 20  # from Dragon League 29 to Electro League 32
+PROMOTED_LOW = 25  # in Dragon League 28, and at least as many below it
+# How much less a ranked attack says about a player than one made a league higher: this, divided by that
+# number. So 25% between Legend League I and II, 15% between II and III, and 3 to 5% further down.
+RANKED_STEP = 0.75
+
+
+def attack_share(league: str | None) -> float | None:
+    """What a ranked attack counts in this league next to the same one in Legend League I (1); None when
+    the league isn't known."""
+    tier = tier_number(league)
+    if tier is None:
+        return None
+    share = 1.0
+    for n, name in enumerate(LEAGUE_TIERS[tier : tier_number(LEGEND_ONE)], tier):
+        usual = PROMOTED_HIGH if n > MIN_TRACKED_TIER else PROMOTED_LOW
+        share *= 1 - RANKED_STEP / PROMOTED.get(_key(name), usual)
+    return share
 
 
 def is_legend_tier(name: str | None) -> bool:

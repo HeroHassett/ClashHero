@@ -926,7 +926,7 @@ async def test_edit_lists_what_changed_old_and_new(db, settings):
         ({"role_id": 500}, {"remove_role": True}, "Role: **<@&500>** → **none**"),
         ({}, {"color": "#0f8800"}, "Color: **the server's** → **#0f8800**"),
         ({"start_time": FUTURE}, {"start_time": "none"}, f"Starts: **{ts(FUTURE, 'f')}**\n→ **none**"),
-        ({}, {"preset": NS(value="legends")}, "Scoring: **CWL first** → **Legends**"),
+        ({}, {"preset": NS(value="legends")}, "Scoring: **CWL first** → **Ranked first**"),
     ],
 )
 async def test_edit_reads_back_every_setting(db, settings, monkeypatch, before, typed, line):
@@ -2152,11 +2152,11 @@ async def test_suggest_with_a_scoring_choice_does_not_save_it(db, monkeypatch):
     cog = cog_mod.Rosters(FakeBot(db))
     monkeypatch.setattr(cog_mod, "has_permission", manager_permission)
     it = FakeInteraction(cog.bot)
-    choice = discord.app_commands.Choice(name="Legends", value="legends")
+    choice = discord.app_commands.Choice(name="Ranked first", value="legends")
     await cog.suggest.callback(cog, it, str(rid), preset=choice)
     (content, kw) = it.followup.sent[-1]
     how = kw["embeds"][-1].fields[0].value
-    assert "Legends" in how and "Custom" not in how
+    assert "Ranked first" in how and "Custom" not in how
     assert (await repo.get_roster(db, rid))["scoring_weights"] == before == encode(custom.weights)
     await cog.suggest.callback(cog, it, str(rid))
     assert "Custom (from CWL first)" in it.followup.sent[-1][1]["embeds"][-1].fields[0].value
@@ -2491,11 +2491,11 @@ async def test_all_weights_can_be_typed_on_the_suggestion(db, monkeypatch, still
     assert before.split("\n")[:3] == ["CWL: 35", "War: 25", "Strength: 20"]  # the form starts as it is now
     page = it.original_edits[-1]
     assert [s.candidate.name for s in page["view"].suggestion.confirmed] == ["Bo"]
-    assert "Strength 20% · Legend 80%" in page["embeds"][-1].description and buttons(page["view"]) == PAGE
-    assert "Strength 20% · Legend 80%" in all_text({"embeds": page["embeds"][:-1]})  # how the score works
+    assert "Strength 20% · Ranked 80%" in page["embeds"][-1].description and buttons(page["view"]) == PAGE
+    assert "Strength 20% · Ranked 80%" in all_text({"embeds": page["embeds"][:-1]})  # how the score works
     _, _, again = await suggested(db, monkeypatch, size=1, substitutes=0)  # the roster keeps them
     assert [s.candidate.name for s in again["view"].suggestion.confirmed] == ["Bo"]
-    assert (await weigh(page["view"], cog.bot, "CWL: 100"))[0].split("\n")[4] == "Legend: 80"
+    assert (await weigh(page["view"], cog.bot, "CWL: 100"))[0].split("\n")[4] == "Ranked: 80"
 
 
 async def test_the_weights_can_be_set_before_anybody_signs_up(db, monkeypatch, still_manager):
@@ -2812,9 +2812,9 @@ async def test_create_and_edit_take_a_scoring_preset(db):
     await db.add_guild_clan(1, "#2PP")
     cog = cog_mod.Rosters(FakeBot(db))
     it = FakeInteraction(cog.bot)
-    legends = discord.app_commands.Choice(name="Legends", value="legends")
+    legends = discord.app_commands.Choice(name="Ranked first", value="legends")
     await cog.create.callback(cog, it, "#2PP", "Top", preset=legends)
-    assert "Scoring · Legends" in it.response.last("send")["embed"].description
+    assert "Scoring · Ranked first" in it.response.last("send")["embed"].description
     top = await repo.get_roster_by_name(db, 1, "Top")
     assert scoring_setting(top).preset == "legends"
     it = FakeInteraction(cog.bot)
@@ -2824,7 +2824,7 @@ async def test_create_and_edit_take_a_scoring_preset(db):
     it = FakeInteraction(cog.bot)
     strength = discord.app_commands.Choice(name="Strength first", value="strength_first")
     await cog.edit.callback(cog, it, str(top["id"]), preset=strength)
-    assert "Scoring: **Legends** → **Strength first**" in it.followup.sent[-1][1]["embed"].description
+    assert "Scoring: **Ranked first** → **Strength first**" in it.followup.sent[-1][1]["embed"].description
     assert scoring_setting(await repo.get_roster(db, top["id"])).label == "Strength first"
 
 

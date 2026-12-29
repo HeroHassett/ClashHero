@@ -21,7 +21,12 @@ def test_presets_sum_to_100_in_factor_order():
     for _, w in PRESETS.values():
         assert list(w) == list(FACTORS) and sum(w.values()) == 100
     assert PRESETS["cwl_first"] == ("CWL first", CWL_FIRST)
-    assert [label for label, _ in PRESETS.values()] == ["CWL first", "Balanced", "Strength first", "Legends"]
+    assert [label for label, _ in PRESETS.values()] == [
+        "CWL first",
+        "Balanced",
+        "Strength first",
+        "Ranked first",
+    ]
     assert PRESETS["legends"][1]["legend"] == 30 and PRESETS["strength_first"][1]["strength"] == 50
 
 
@@ -34,7 +39,7 @@ def test_default_preset_per_category():
 def test_setting_labels_and_defaults():
     assert (
         scoring_setting({"category": "trophy", "scoring_preset": None, "scoring_weights": None}).label
-        == "Legends"
+        == "Ranked first"
     )
     same = scoring_setting(
         {"category": "cwl", "scoring_preset": "cwl_first", "scoring_weights": encode(CWL_FIRST)}
@@ -71,5 +76,5 @@ def test_encode_is_json_in_factor_order():
 
 def test_describe():
     assert (
-        describe(CWL_FIRST) == "CWL 35% · War 25% · Strength 20% · Reliability 10% · Legend 5% · Home clan 5%"
+        describe(CWL_FIRST) == "CWL 35% · War 25% · Strength 20% · Reliability 10% · Ranked 5% · Home clan 5%"
     )
