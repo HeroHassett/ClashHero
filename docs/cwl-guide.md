@@ -260,7 +260,8 @@ Good to know:
 - **A ranked attack counts by the league the player was in that week.** Moving up doesn't make older
   attacks worth more, and moving down doesn't make them worth less.
 - **Players who are new to the bot** may have fewer ranked attacks here than they made. The game only tells
-  the bot about their running and their last tournament, whatever number of weeks you choose.
+  the bot about their running and their last tournament, whatever number of weeks you choose. It keeps no
+  log of Legend League I, so attacks there only count when the bot has recorded them itself.
 - **CWLs in other clans count too.** If a player was in a clan that isn't linked here, the bot looks
   that CWL up in the public archive of [ClashKing](https://clashk.ing). This can make the first
   suggestion of a new roster a few seconds slower.

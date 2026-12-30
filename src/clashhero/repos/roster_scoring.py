@@ -456,7 +456,9 @@ def ranked_attacks(league: str | None, h: History) -> dict[str, Attacks]:
 
 def _ranked_factor(candidates: Sequence[Candidate], histories: Mapping[str, History]) -> _Placed:
     made = {c.tag: a for c in candidates if (a := ranked_attacks(c.league, histories[c.tag]))}
-    leagues = {c.league for c in candidates} | {league for places in made.values() for league in places}
+    # The league they're in now only counts for those without an attack: moving up alone changes nothing.
+    leagues = {c.league for c in candidates if c.tag not in made}
+    leagues |= {league for places in made.values() for league in places}
     return _by_place(made, {league: ranked.attack_share(league) for league in leagues})
 
 
@@ -495,11 +497,13 @@ def score_candidates(
     out = []
     for c in candidates:
         h = hist[c.tag]
-        own_league = rank.lowest if ranked.attack_share(c.league) is None else rank.counts[c.league]
+        if (attacks := rank.parts.get(c.tag)) is None:  # the usual ones, made in their own league
+            unknown = ranked.attack_share(c.league) is None
+            attacks = rank.typical * (rank.lowest if unknown else rank.counts[c.league])
         parts = {
             "cwl": cwl.parts.get(c.tag, cwl.typical * cwl.lowest),
             "war": war.parts.get(c.tag, war.typical * war.usual),
-            "legend": rank.parts.get(c.tag, rank.typical * own_league),
+            "legend": attacks,
             "reliability": shrink(h.reliability, h.reliability_samples, typical_reliability),
         }
         no_data = {f for f, made in (("cwl", cwl), ("war", war), ("legend", rank)) if c.tag not in made.parts}

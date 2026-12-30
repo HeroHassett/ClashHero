@@ -450,6 +450,18 @@ def test_ranked_attacks_count_at_the_league_they_were_made_in():
     assert parts["#BOTH"] == pytest.approx((parts["#TOP"] + parts["#UP"]) / 2)
 
 
+def test_somebody_moving_up_changes_nobodys_points():
+    """Until they attack there: what counts in full is the highest league with attacks."""
+    pool = [cand("#UP", league=LEGEND_TWO), cand("#TWO", league=LEGEND_TWO), cand("#3", league=LEGEND_THREE)]
+    hist = {c.tag: S.History(ranked=in_league(c.league, *FAIR)) for c in pool}
+    before = by_tag(score(pool, hist), "legend")
+    moved_up = [cand("#UP", league=LEGEND_ONE), *pool[1:]]
+    assert by_tag(score(moved_up, hist), "legend") == before
+    newcomer = [*pool, cand("#NEW", league=LEGEND_ONE)]  # an average attack in their own league
+    after = by_tag(score(newcomer, hist), "legend")
+    assert after["#TWO"] == pytest.approx(0.75 * before["#TWO"]) and after["#NEW"] > after["#TWO"]
+
+
 def test_ranked_attacks_of_an_unknown_league_count_as_the_current_one():
     pool = [cand("#UP", league=LEGEND_ONE), cand("#TWO", league=LEGEND_TWO), cand("#3", league=LEGEND_THREE)]
     hist = {c.tag: S.History(ranked=in_league(None, *FAIR)) for c in pool}
