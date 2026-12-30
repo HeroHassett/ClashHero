@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
@@ -29,22 +29,17 @@ from clashhero.utils.seasons import battle_day_id, monday_of, ranked_week
 
 log = logging.getLogger(__name__)
 
-AT_ONCE = 6  # requests in flight
-TOTAL_SECONDS = 15  # a suggestion waits this long at most; what was found by then stays
-MAX_FAILURES = 3  # requests; then the rest isn't asked for
-REST = timedelta(minutes=1)  # before asking again after trouble, or about a player it failed for
+AT_ONCE = 6  # players, each with one request after the other
+ANSWER_SECONDS = 5  # for one request. After a server error coc.py tries again for up to half a minute
+TOTAL_SECONDS = 15  # a suggestion waits this long at most; who was read by then stays
+MAX_FAILURES = 6  # requests in a row; then the rest isn't asked about
+REST = timedelta(minutes=1)  # before asking again after that, or about a player it failed for
 LONG_REST = timedelta(hours=1)  # ... about such a player when nobody waits for it
 WEEK = timedelta(weeks=1)  # how long a tournament takes
 LONGEST = timedelta(weeks=4)  # ... in Legend League I
 NO_GROUP = "#0"
 
-
-class NotAskedError(Exception):
-    """The game had failed to answer too often already."""
-
-
 TROUBLE = (
-    NotAskedError,
     coc.ClashOfClansException,
     aiohttp.ClientError,
     OSError,  # also a timeout
@@ -60,9 +55,7 @@ class RankedLookup:
         self.db = db
         self.client = client
         self._one_at_a_time = asyncio.Lock()
-        self._slots = asyncio.Semaphore(AT_ONCE)
-        self._failed = 0  # requests, in this look-up
-        self._trouble: list[BaseException] = []
+        self._failed = 0  # requests since the last one the game answered
         self._rest_until: datetime | None = None
         self._in_vain: dict[str, datetime] = {}  # player -> when they were asked about without an answer
 
@@ -80,10 +73,9 @@ class RankedLookup:
                 rest = REST if limit is None else LONG_REST
                 self._in_vain = {t: at for t, at in self._in_vain.items() if now - at < LONG_REST}
                 lately = {t for t, at in self._in_vain.items() if now - at < rest}
-                todo = [t for t in tags if (t in leagues or t in attacks) and t not in lately][:limit]
-                if todo:
-                    await self._look_up(todo, leagues, attacks, now)
-                    self._in_vain |= dict.fromkeys(await self._missing(todo, weeks, now), now)
+                todo = [t for t in tags if (t in leagues or t in attacks) and t not in lately]
+                todo.sort(key=self._in_vain.__contains__)  # who it failed for comes last
+                await self._look_up(todo[:limit], leagues, attacks, now)
             return len(await self._missing(tags, weeks, now))
 
     async def _missing(self, tags: Sequence[str], weeks: int, now: datetime) -> set[str]:
@@ -93,31 +85,36 @@ class RankedLookup:
     async def _look_up(
         self, tags: Sequence[str], leagues: Mapping[str, Iterable[str]], attacks: set[str], now: datetime
     ) -> None:
-        self._failed, self._trouble, in_time = 0, [], True
+        """Some players at a time, and each to the end: what was read of them stays, whatever comes later."""
+        self._failed, trouble, waiting = 0, [], iter(tags)
+
+        async def work() -> None:
+            for tag in waiting:
+                if self._failed >= MAX_FAILURES:
+                    self._rest_until = now + REST
+                    return
+                try:
+                    if tag in attacks:
+                        await self._read_attacks(tag, leagues.get(tag, ()), now)
+                    else:
+                        await self._read_leagues(tag, leagues[tag], now)
+                except TROUBLE as e:
+                    trouble.append(e)
+                    self._in_vain[tag] = now
+
         try:
-            async with asyncio.timeout(TOTAL_SECONDS):
-                await self._all(self._read_leagues(t, leagues[t], now) for t in tags if t in leagues)
-                await self._all(self._read_attacks(t, now) for t in tags if t in attacks)
+            async with asyncio.timeout(TOTAL_SECONDS), asyncio.TaskGroup() as group:
+                for _ in range(AT_ONCE):
+                    group.create_task(work())
         except TimeoutError as e:
-            in_time = False
-            self._trouble.append(e)
-        if not in_time or self._failed >= MAX_FAILURES:
-            self._rest_until = now + REST
-        if self._trouble:
+            trouble.append(e)
+        if trouble:
             log.warning(
                 "Looking up ranked weeks of %d players: %d failures, the first %r",
                 len(tags),
-                len(self._trouble),
-                self._trouble[0],
+                len(trouble),
+                trouble[0],
             )
-
-    async def _all(self, work: Iterable[Awaitable[Any]]) -> None:
-        """Do all of it. A player whose answers fail, or aren't as expected, doesn't stop the others."""
-        for e in await asyncio.gather(*work, return_exceptions=True):
-            if isinstance(e, TROUBLE):
-                self._trouble.append(e)
-            elif isinstance(e, BaseException):
-                raise e
 
     async def _read_leagues(self, tag: str, wanted: Iterable[str], now: datetime) -> dict[str, str]:
         """The leagues of a player's past weeks: those ``wanted``, and what else may be needed soon."""
@@ -127,33 +124,37 @@ class RankedLookup:
         await repo.save_leagues(self.db, tag, dict.fromkeys(wanted) | found, now)
         return found
 
-    async def _read_attacks(self, tag: str, now: datetime) -> None:
-        """The attacks of a player's running tournament, and of the last one: that once in every week, some
-        minutes after it began, when the last one has them all. All attacks are saved, or none."""
+    async def _read_attacks(self, tag: str, wanted: Iterable[str], now: datetime) -> None:
+        """The attacks of a player's running tournament, and of the last one until last week is all there.
+        With the leagues of the weeks ``wanted``. All attacks are saved, or none."""
         player = await self._get(f"/players/{quote(tag, safe='')}") or {}
         league, running = (player.get("leagueTier") or {}).get("name"), ranked_week(now)
         known = (await repo.load(self.db, [tag])).get(tag, {})
-        this_week = known.get(running.id, repo.Week())
         leagues = {week: there.league for week, there in known.items() if there.league}
-        tournaments = [tournament(player, "current")]
-        last, asked = tournament(player, "previous"), this_week.attacks_asked_at
-        settled = running.start + BATTLE_LAG
+        current, last = tournament(player, "current"), tournament(player, "previous")
         oldest = date.fromisoformat(repo.window(now, repo.MOST_WEEKS)[0])
-        if (asked is None or asked < settled) and (
-            last and date.fromisoformat(week_of(last[1])) + LONGEST > oldest
+        if last and (
+            repo.whole(known, (running.start - WEEK).date().isoformat())
+            or date.fromisoformat(week_of(last[1])) + LONGEST <= oldest
         ):
-            tournaments.append(last)
-            leagues |= await self._read_leagues(tag, (), now)
+            last = None
+        if last:
+            wanted = {*wanted, week_of(last[1])}
+        if wanted:
+            leagues |= await self._read_leagues(tag, wanted, now)
         if league:
             leagues[running.id] = league
-        if tournaments[0] and is_legend_one(league) and now >= settled:
-            # It may have begun in an earlier week. Nobody else's tournament runs that long.
-            leagues.setdefault(week_of(tournaments[0][1]), LEGEND_ONE)
         # Also without an attack: it says when the player was asked about.
-        weeks = {running.id: repo.Week(league, this_week.attacks or ())}
-        for group, season in filter(None, tournaments):
+        weeks = {running.id: repo.Week(league, known.get(running.id, repo.Week()).attacks or ())}
+        for which in filter(None, (current, last)):
+            group, season = which
+            its_league = leagues.get(week_of(season))
+            if not its_league and which == current and is_legend_one(league):
+                # Begun in an earlier week, and not over by the history: only its tournaments take that long.
+                # But early in a week last week's may still be in the profile, and not yet in the history.
+                its_league = LEGEND_ONE if now >= running.start + repo.HISTORY_LAG else None
             answer = await self._get(f"/leaguegroup/{quote(group, safe='')}/{season}", playerTag=tag)
-            its_league, made = attacks_in(answer, season, leagues.get(week_of(season)))
+            its_league, made = attacks_in(answer, season, its_league)
             for week, attacks in made.items():
                 there = weeks.get(week) or known.get(week, repo.Week())
                 # A log only grows. With fewer than before it isn't all of it, or another tournament's.
@@ -163,20 +164,20 @@ class RankedLookup:
 
     async def _get(self, path: str, **params: str) -> Any:
         """The game's answer; None when it has nothing there."""
-        async with self._slots:
-            if self._failed >= MAX_FAILURES:
-                raise NotAskedError("not asked after others failed")
-            http = self.client.http
-            try:
-                return await http.request(coc.http.Route("GET", http.base_url, path, **params))
-            except coc.NotFound:
-                return None
-            except coc.InvalidArgument as e:
-                log.info("The game refused %s: %s", path, e)
-                return None
-            except TROUBLE:
-                self._failed += 1
-                raise
+        http = self.client.http
+        try:
+            async with asyncio.timeout(ANSWER_SECONDS):
+                answer = await http.request(coc.http.Route("GET", http.base_url, path, **params))
+        except coc.NotFound:
+            answer = None
+        except coc.InvalidArgument as e:
+            log.info("The game refused %s: %s", path, e)
+            answer = None
+        except TROUBLE:
+            self._failed += 1
+            raise
+        self._failed = 0
+        return answer
 
 
 def week_of(season_id: int) -> str:

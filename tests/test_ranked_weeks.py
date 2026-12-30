@@ -2,6 +2,7 @@
 reading players, and looked up in the game's own history and tournament logs."""
 
 import asyncio
+import math
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace as NS
 from urllib.parse import unquote
@@ -65,13 +66,17 @@ def log_of(*attacks):
     return {"members": [], "attackLogs": [battle(*a) for a in attacks], "defenseLogs": [defense]}
 
 
+NEVER = object()  # comes as an answer
+
+
 class Game:
-    """The Clash API: answers from ``pages`` (path -> data, or an error to raise), notes what it's asked."""
+    """The Clash API: answers from ``pages`` (path -> data, an error to raise, or NEVER), for ``patience``
+    requests. Notes what it's asked."""
 
     base_url = "https://game.test/v1"
 
-    def __init__(self, pages=(), *, down=False):
-        self.pages, self.down, self.asked = dict(pages), down, []
+    def __init__(self, pages=(), *, down=False, patience=math.inf):
+        self.pages, self.down, self.patience, self.asked = dict(pages), down, patience, []
 
     @property
     def http(self):
@@ -83,6 +88,8 @@ class Game:
         if self.down:
             raise coc.Maintenance(503, {"reason": "inMaintenance"})
         answer = self.pages.get(path)
+        if answer is NEVER or len(self.asked) > self.patience:
+            await asyncio.Event().wait()
         if answer is None:
             raise coc.NotFound(404, {"reason": "notFound"})
         if isinstance(answer, Exception):
@@ -151,6 +158,10 @@ async def test_reading_a_player_notes_the_weeks_league(db):
     assert await leagues(db, "#A") == {"2026-12-14": TWO, "2026-12-21": THREE}
     await read(THREE, monday + timedelta(days=8))  # nothing about them changed, but the week did
     assert (await leagues(db, "#A"))["2026-12-28"] == THREE
+    # A look-up saved an older answer of the game after that: the next day's first read puts it right.
+    await repo.note_league(db, "#A", "2026-12-28", TWO)
+    await read(THREE, monday + timedelta(days=9))
+    assert (await leagues(db, "#A"))["2026-12-28"] == THREE
 
 
 # ------------------------------------------------------------------ what an attack counts as
@@ -187,15 +198,11 @@ async def test_a_week_nobody_knows_the_league_of_counts_as_the_nearest_known_one
 
 
 async def test_the_games_log_fills_the_days_the_bots_own_record_lacks(db):
-    await repo.save_attacks(
-        db,
-        "#P",
-        {
-            "2026-12-21": repo.Week(TWO, (("2026-12-22", 3, 100), ("2026-12-23", 2, 80))),
-            "2026-12-28": repo.Week(THREE, (("2026-12-29", 3, 100), ("2026-12-30", 0, 20))),
-        },
-        NOW,
-    )
+    friday = datetime(2026, 12, 25, 12, tzinfo=UTC)
+    log = (("2026-12-22", 3, 100), ("2026-12-23", 2, 80))
+    await repo.save_attacks(db, "#P", {"2026-12-21": repo.Week(TWO, log)}, friday)
+    log = (("2026-12-29", 3, 100), ("2026-12-30", 0, 20))
+    await repo.save_attacks(db, "#P", {"2026-12-28": repo.Week(THREE, log)}, NOW)
     assert await made(db) == {TWO: (2, 5), THREE: (1, 3)}  # today's isn't counted here either
     assert await made(db, weeks=1) == {TWO: (1, 2), THREE: (1, 3)}
     await attack(db, "2026-12-24", stars=1, destruction=60)
@@ -204,7 +211,7 @@ async def test_the_games_log_fills_the_days_the_bots_own_record_lacks(db):
     await attack(db, "2026-12-22", stars=1, destruction=60)
     assert await made(db) == {TWO: (3, 4), THREE: (1, 3)}
     log = tuple(("2026-12-24", 3, 100) for _ in range(2))
-    await repo.save_attacks(db, "#P", {"2026-12-21": repo.Week(TWO, log)}, NOW)
+    await repo.save_attacks(db, "#P", {"2026-12-21": repo.Week(TWO, log)}, friday)
     assert await made(db) == {TWO: (3, 7), THREE: (1, 3)}
 
 
@@ -284,14 +291,62 @@ def test_a_league_added_to_the_game_later_is_skipped():
 async def test_the_games_log_is_read_daily_or_once_a_week(db, on_record, looks):
     for day in on_record:
         await attack(db, day, "legend")
-    game = Game({"/players/#P": profile()})
+    game = Game(
+        {
+            "/players/#P": profile(league=ONE, previous="2026-11-30"),
+            **history_page(n30=ONE),
+            **log_page("previous", "2026-11-30", ("2026-12-26T10:00:00Z", 3, 100)),
+        }
+    )
     look = lookup(db, game)
     for days in (0, 1, 2, 3, 5):  # Wednesday to Saturday, and Monday
         if days == 5 and looks == 2:
             await attack(db, "2027-01-02", "legend")
         for weeks in (1, 4, 12):
             assert await look.fill_gaps(["#P"], weeks, NOW + timedelta(days=days)) == 0
-    assert game.asked == ["/players/#P"] * looks
+    assert game.asked.count("/players/#P") == looks
+    assert len(game.asked) == looks + 4  # the last tournament, with its league: this week and the next
+
+
+@pytest.mark.parametrize("followed", [True, False])
+@pytest.mark.parametrize("wrong", ["no log", "an empty log", "a part of it", "an older tournament", "a mix"])
+async def test_last_weeks_log_is_asked_for_until_it_is_there(db, wrong, followed):
+    """The game may need a while after a week's end, and only names a player's last tournament for a week."""
+    if followed:
+        for day in ("2026-12-26", "2026-12-27", "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31"):
+            await attack(db, day, stars=1)
+    days = [f"2026-12-{day}T10:00:00Z" for day in range(21, 28)]
+    right = {
+        "/players/#P": profile(previous="2026-12-21"),
+        **history_page("#P", ("2026-11-30", TWO), ("2026-12-21", TWO)),
+        **log_page("previous", "2026-12-21", *((day, 3, 100) for day in days)),
+    }
+    last, before = f"/leaguegroup/#Gprevious/{season_id('2026-12-21')}?playerTag=#P", "2026-11-30"
+    older = {
+        "/players/#P": profile(previous=before),
+        **log_page("previous", before, (f"{before}T10:00:00Z", 3, 9)),
+    }
+    game = Game(
+        right
+        | {
+            "no log": {last: None},
+            "an empty log": {last: log_of()},
+            "a part of it": {last: log_of((days[0], 3, 100))},
+            "an older tournament": older,
+            "a mix": older | {"/players/#P": profile(league=ONE, current="2026-12-21"), last: None},
+        }[wrong]
+    )
+    look = lookup(db, game)
+    monday = datetime(2026, 12, 28, 6, 5, tzinfo=UTC)
+    assert await look.fill_gaps(["#P"], 4, monday) == 0  # the game did answer
+    game.pages = right
+    for n in range(1, 4):
+        game.asked.clear()
+        now = monday + timedelta(days=n)
+        assert await look.fill_gaps(["#P"], 4, now) == 0
+        week = (await repo.load(db, ["#P"]))["#P"]["2026-12-21"]
+        assert week.league == TWO and len(week.attacks) == 7
+        assert len(game.asked) == (3 if n == 1 else 0 if followed else 1)
 
 
 async def test_somebody_the_bot_follows_since_this_week_gets_the_rest_from_the_game(db):
@@ -323,8 +378,9 @@ async def test_somebody_the_bot_follows_since_this_week_gets_the_rest_from_the_g
     assert await look.fill_gaps(["#P"], 4, monday - timedelta(hours=2)) == 0 and game.asked == []
     assert await look.fill_gaps(["#P"], 4, monday) == 0  # once more: they came during the week
     assert await made(db, now=monday) == {TWO: (6, 18), THREE: (9, 15)}
-    game.asked.clear()
     await attack(db, "2027-01-05")
+    assert await look.fill_gaps(["#P"], 4, monday + timedelta(days=1)) == 0  # to be sure it was all there
+    game.asked.clear()
     assert await look.fill_gaps(["#P"], 4, monday + timedelta(days=3)) == 0 and game.asked == []
 
 
@@ -465,21 +521,44 @@ async def test_right_after_a_reset_last_week_keeps_its_league(db):
     assert await made(db, now=monday + timedelta(minutes=3)) == {THREE: (1, 3)}
 
 
-async def test_a_week_the_history_doesnt_have_yet_is_asked_about_again(db):
+@pytest.mark.parametrize("late", [timedelta(minutes=30), timedelta(hours=3)])
+@pytest.mark.parametrize("already", ["everything", "the league"])
+async def test_moving_up_right_after_a_reset_leaves_last_weeks_attacks_alone(db, season_of, late, already):
+    """They moved up to Legend League I on the season's second Monday. The profile shows that before the
+    history has last week's league, and maybe before it shows the new tournament."""
+    monday, week, log = datetime(2026, 12, 7, 5, tzinfo=UTC), "2026-11-30", [("2026-12-01T10:00:00Z", 3, 100)]
+    before = profile(league=ONE, current=week)
+    after = profile(league=ONE, current=season_of("2026-12-07"), previous=week)
+    logs = {**log_page("current", week, *log), **log_page("previous", week, *log)}
+    look = lookup(db, game := Game())
+    for at in (timedelta(minutes=20), timedelta(hours=1, minutes=5), timedelta(days=1, hours=2)):
+        now_named = after if already == "everything" or at > timedelta(hours=1) else before
+        game.pages = {"/players/#P": now_named, **history_page(**{} if at < late else {"n30": TWO})}
+        if now_named is before or season_of("other") != week:
+            game.pages |= logs
+        else:  # both tournaments have the same date, in different groups
+            game.pages |= log_page("previous", week, *log)
+        await look.fill_gaps(["#P"], 4, monday + at)
+        await look.fill_gaps(["#P"], 4, monday + at + timedelta(minutes=5))
+        assert (await leagues(db))[week] == (None if at < late else TWO)
+    assert await made(db, now=monday + timedelta(days=2)) == {TWO: (1, 3)}
+
+
+async def test_a_league_the_history_doesnt_have_yet_isnt_trouble(db):
     game = Game(
         {
             "/players/#P": profile(league=TWO, previous="2026-12-21"),
             **log_page("previous", "2026-12-21", ("2026-12-22T10:00:00Z", 3, 100)),
         }
     )
-    look, monday = lookup(db, game), datetime(2026, 12, 28, 5, tzinfo=UTC)
-    assert await look.fill_gaps(["#P"], 4, monday + timedelta(minutes=15)) == 0
+    look, monday = lookup(db, game), datetime(2026, 12, 28, 6, 5, tzinfo=UTC)
+    assert await look.fill_gaps(["#P"], 4, monday) == 0
     assert await made(db) == {TWO: (1, 3)}  # until then the league they're in now decides
     game.asked.clear()
     game.pages |= history_page(d21=THREE)
-    assert await look.fill_gaps(["#P"], 4, monday + timedelta(minutes=30)) == 0 and game.asked == []
-    assert await look.fill_gaps(["#P"], 4, monday + timedelta(hours=2)) == 0
-    assert game.asked == ["/players/#P/leaguehistory"] and await made(db) == {THREE: (1, 3)}
+    assert await look.fill_gaps(["#P"], 4, monday + timedelta(hours=1)) == 0 and game.asked == []
+    assert await look.fill_gaps(["#P"], 4, monday + timedelta(days=1)) == 0
+    assert await made(db) == {THREE: (1, 3)}
 
 
 @pytest.mark.parametrize("answer", [None, log_of()])
@@ -567,6 +646,51 @@ async def test_a_player_the_game_fails_for_doesnt_hold_up_the_others(db):
     assert game.asked == ["/players/#P"] * 2
 
 
+def signups(count, bad=(), answer=None):
+    """So many new players in a tournament with one attack each; ``bad``: whose profile gives ``answer``."""
+    tags, pages = [f"#P{n:02}" for n in range(count)], {}
+    for tag in tags:
+        pages[f"/players/{tag}"] = profile(tag, current="2026-12-28")
+        pages |= log_page("current", "2026-12-28", ("2026-12-29T10:00:00Z", 3, 100), tag=tag)
+    return tags, pages | {f"/players/{tag}": answer for tag in bad}
+
+
+async def test_who_was_read_when_the_time_is_up_stays(db, quick_clock):
+    """Many new signups at once: a few at a time are read to their end, not all of them a bit."""
+    tags, pages = signups(30)
+    game = Game(pages, patience=40)  # answers: two for each player
+    look, began = lookup(db, game), quick_clock()
+    left = await look.fill_gaps(tags, 4, NOW)
+    assert 10 <= left <= 13 and quick_clock() - began < 16
+    assert sum([bool(await made(db, tag)) for tag in tags]) == 30 - left
+    game.patience = math.inf
+    assert await look.fill_gaps(tags, 4, NOW + timedelta(minutes=2)) == 0
+
+
+@pytest.mark.parametrize("page", ["/players/#P01", "/players/#P01/leaguehistory"])
+async def test_a_player_the_game_never_answers_for_doesnt_use_up_the_time(db, quick_clock, page):
+    tags, pages = signups(30)
+    for tag in tags:
+        await attack(db, "2026-12-08", tag=tag)  # from before: its league has to be looked up as well
+        pages |= history_page(tag, d07=TWO)
+    game = Game(pages | {page: NEVER})
+    look, began = lookup(db, game), quick_clock()
+    assert await look.fill_gaps(tags, 4, NOW) == 1
+    assert quick_clock() - began < 10 and await made(db, "#P02") == {TWO: (1, 3), THREE: (1, 3)}
+    assert await look.fill_gaps(tags, 4, NOW + timedelta(minutes=2)) == 1
+
+
+@pytest.mark.parametrize("count", [3, 8])
+async def test_players_the_game_fails_for_come_last_the_next_time(db, count):
+    """However many: the others' turn comes."""
+    tags, pages = signups(20, [f"#P{n:02}" for n in range(count)], coc.GatewayError(504, "late"))
+    look = lookup(db, game := Game(pages))
+    first = await look.fill_gaps(tags, 4, NOW)
+    assert first == (3 if count == 3 else 20)  # with so many in a row the rest isn't asked about
+    assert len(game.asked) <= (3 + 2 * 17 if count == 3 else 12)
+    assert await look.fill_gaps(tags, 4, NOW + timedelta(minutes=2)) == count
+
+
 async def test_with_nothing_to_look_up_nobody_waits(db):
     await looked_up(db)
     look = lookup(db, Game())
@@ -641,5 +765,8 @@ def test_managers_see_when_the_game_didnt_answer(unanswered, for_managers, shown
         show_scoring=for_managers,
         ranked_unanswered=unanswered,
     )
-    note = "The game didn't answer for 5 players. Suggest again in a minute to get their Ranked score right."
+    note = (
+        "The game didn't answer for 5 players, so their Ranked score may lack attacks. "
+        "Suggest again in a few minutes."
+    )
     assert (note in embeds[0].description) is shown

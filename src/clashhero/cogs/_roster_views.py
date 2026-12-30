@@ -2247,8 +2247,8 @@ def render_suggestion_embeds(
         )
     if ranked_unanswered and show_scoring:
         head.append(
-            f"{ICONS['warning']} The game didn't answer for {_count(ranked_unanswered, 'player')}. "
-            "Suggest again in a minute to get their Ranked score right."
+            f"{ICONS['warning']} The game didn't answer for {_count(ranked_unanswered, 'player')}, so their "
+            "Ranked score may lack attacks. Suggest again in a few minutes."
         )
     if scored and not show_scoring:
         head.append("-# Only a suggestion. The roster's own post shows who is confirmed.")
