@@ -2123,6 +2123,9 @@ async def build_suggestion(
         look_up_cwl(bot, tags, cwl_seasons, setting.weights, now),
         look_up_ranked(bot, tags, ranked_weeks, setting.weights, now),
     )
+    leagues = await weeks_repo.looked_up_leagues(db, tags, now)
+    for c in eligible:
+        c.league = leagues.get(c.tag, c.league)
     histories, seasons = await scoring.load_histories(
         db, tags, cwl_seasons=cwl_seasons, ranked_weeks=ranked_weeks, now=now
     )
@@ -2247,8 +2250,8 @@ def render_suggestion_embeds(
         )
     if ranked_unanswered and show_scoring:
         head.append(
-            f"{ICONS['warning']} The game didn't answer for {_count(ranked_unanswered, 'player')}, so their "
-            "Ranked score may lack attacks. Suggest again in a few minutes."
+            f"{ICONS['warning']} The ranked attacks of {_count(ranked_unanswered, 'player')} couldn't be "
+            "looked up just now, so their Ranked score may lack some. Suggest again in a few minutes."
         )
     if scored and not show_scoring:
         head.append("-# Only a suggestion. The roster's own post shows who is confirmed.")
