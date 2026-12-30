@@ -403,7 +403,7 @@ Then set the new deadline with `/roster edit` and post it.
 | A player can't be added | The bot says why. Mostly the account isn't linked (`/link create`, or allow unlinked accounts with `/roster edit`), or it's on another CWL roster. |
 | No substitutes in the suggestion | Nobody signed up as a backup. That's fine: the rest of the lineup is still complete. |
 | Somebody is missing from the suggestion | They're not participating, on another CWL roster, or outside the roster's Town Hall or hero limits, or their account isn't linked. **Not eligible** in the suggestion says who and why. |
-| A player's CWL or Ranked shows — | No attacks were found in the last 3 CWLs, or in the last 4 weeks of ranked. If the suggestion says that ClashKing or the game didn't answer, run it again in a few minutes. |
+| A player's CWL or Ranked shows — | No attacks were found in the last 3 CWLs, or in the last 4 weeks of ranked. If the suggestion says that ClashKing didn't answer, or that ranked attacks couldn't be looked up, run it again in a few minutes. |
 | The bot doesn't post | Run `/debug` in that channel. It shows which permission is missing. |
 
 Every command with its options is on the [commands page](commands.md#rosters).

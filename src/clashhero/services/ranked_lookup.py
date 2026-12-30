@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 
 AT_ONCE = 6  # players, each with one request after the other
 ANSWER_SECONDS = 5  # for one request. After a server error coc.py tries again for up to half a minute
+DOUBTFUL_SECONDS = 2  # ... about a log that the game may not have
 TOTAL_SECONDS = 15  # a suggestion waits this long at most; who was read by then stays
 MAX_FAILURES = 6  # players in a row; then the rest isn't asked about
 REST = timedelta(minutes=1)  # before asking again after that, or about a player it failed for
@@ -171,8 +172,8 @@ class RankedLookup:
         leagues = {week: there.league for week, there in known.items() if there.league}
         if last:
             wanted = {*wanted, last_week}
-        if wanted:
-            leagues |= await self._read_leagues(tag, wanted, now)
+        found = await self._read_leagues(tag, wanted, now) if wanted else {}
+        leagues |= found
         if league:
             leagues[running.id] = league
 
@@ -183,11 +184,14 @@ class RankedLookup:
             named = week_of(last[1])
             played = named if named in below else max(below, default=None)
             if played and not repo.whole(known, played):
+                # The history knows whether there's a log of that week, but only some time after its end.
+                sure = played == named and (named in found or clock() < running.start + repo.SETTLED_AFTER)
                 try:
-                    logs.append(await self._log(tag, *last))
+                    logs.append(await self._log(tag, *last, ANSWER_SECONDS if sure else DOUBTFUL_SECONDS))
                 except TROUBLE:
-                    if played == named:
-                        raise  # else it's named after a season in Legend League I: no wonder
+                    if sure:
+                        raise
+                    played = None  # it's named after a season in Legend League I: no wonder
         # Also without an attack: it says when the player was asked about.
         weeks = {running.id: repo.Week(league, known.get(running.id, repo.Week()).attacks or ())}
         if played != last_week:  # there's no log of it to wait for
@@ -201,15 +205,15 @@ class RankedLookup:
                     weeks[week] = repo.Week(its_league or leagues.get(week), tuple(attacks))
         await repo.save_attacks(self.db, tag, weeks, now)
 
-    async def _log(self, tag: str, group: str, season: int) -> Any:
+    async def _log(self, tag: str, group: str, season: int, seconds: float = ANSWER_SECONDS) -> Any:
         """The game's log of a player's tournament."""
-        return await self._get(f"/leaguegroup/{quote(group, safe='')}/{season}", playerTag=tag)
+        return await self._get(f"/leaguegroup/{quote(group, safe='')}/{season}", seconds, playerTag=tag)
 
-    async def _get(self, path: str, **params: str) -> Any:
+    async def _get(self, path: str, seconds: float = ANSWER_SECONDS, **params: str) -> Any:
         """The game's answer; None when it has nothing there."""
         http = self.client.http
         try:
-            async with asyncio.timeout(ANSWER_SECONDS):
+            async with asyncio.timeout(seconds):
                 answer = await http.request(coc.http.Route("GET", http.base_url, path, **params))
         except coc.NotFound:
             answer = None

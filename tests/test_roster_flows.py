@@ -2868,6 +2868,41 @@ async def test_stars_from_a_cwl_we_have_no_lineup_of_are_listed(db):
     assert listed["#B"] == [("2027-01", 6), ("2026-12", 15)]
 
 
+async def test_a_suggestion_takes_the_league_that_was_read_last(db):
+    """It counts for players without ranked attacks. The bot only keeps reading players it follows; the
+    look-up of ranked weeks reads everybody on the roster."""
+    from clashhero.repos import ranked_weeks
+    from clashhero.repos.roster_weights import preset_setting
+
+    now, top, low = datetime(2026, 12, 30, 12, tzinfo=UTC), "Legend League I", "Electro League 33"
+
+    class Lookup:
+        async def fill_gaps(self, tags, weeks, now):
+            for tag in tags:
+                await ranked_weeks.save_attacks(db, tag, {"2026-12-28": ranked_weeks.Week(top, ())}, now)
+            return 0
+
+    for tag, read_at in (("#LEFT", "2026-10-01T12:00:00+00:00"), ("#HERE", "2026-12-30T12:01:00+00:00")):
+        await add_player(db, tag)
+        await db.execute(
+            "UPDATE players SET league = ?, hero_pct = 1, updated_at = ? WHERE player_tag = ?",
+            (low, read_at, tag),
+        )
+    roster = await repo.get_roster(db, await make(db, allow_unlinked=True))
+    await place(db, roster["id"], Left="Confirmed", Here="Confirmed", New="Confirmed")
+    bot = FakeBot(db)
+    bot.ranked_lookup = Lookup()
+    legends = preset_setting("legends")
+    s = await views.build_suggestion(
+        bot, roster, size=5, substitutes=0, cwl_seasons=1, setting=legends, now=now
+    )
+    assert {x.candidate.tag: x.candidate.league for x in s.ranked} == {
+        "#LEFT": top,
+        "#HERE": low,
+        "#NEW": top,
+    }
+
+
 async def test_create_and_edit_take_a_scoring_preset(db):
     from clashhero.repos.roster_weights import scoring_setting
 

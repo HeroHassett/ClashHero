@@ -490,6 +490,40 @@ async def test_a_log_the_game_must_have_is_waited_for(db, week, now_in):
     assert game.asked == ["/players/#P"]  # that was all of it
 
 
+@pytest.mark.parametrize(("now_in", "counted"), [(ONE, {}), (TWO, {TWO: (1, 3)})])
+async def test_a_wrong_note_of_last_weeks_league_is_trouble_for_a_day_at_most(db, now_in, counted):
+    """Noted right after a reset, while the game still showed the league from before. They were in Legend
+    League I, so there's no log of that week. The history tells, but on a Monday it may not be there yet."""
+    await repo.note_league(db, "#P", "2026-12-21", TWO)
+    page = f"/leaguegroup/#Gprevious/{season_id('2026-12-21')}?playerTag=#P"
+    game = Game(
+        {
+            "/players/#P": profile(league=now_in, current="2026-12-28", previous="2026-12-21"),
+            **history_page(n16=TWO),
+            **log_page("current", "2026-12-28", ("2026-12-28T10:00:00Z", 3, 100)),
+            page: coc.GatewayError(504, "late"),
+        }
+    )
+    look, monday = lookup(db, game), datetime(2026, 12, 28, 12, tzinfo=UTC)
+    assert await look.fill_gaps(["#P"], 4, monday) == 1
+    assert await look.fill_gaps(["#P"], 4, monday + timedelta(days=1)) == 0
+    assert await made(db, now=monday + timedelta(days=1)) == counted
+    game.asked.clear()
+    assert await look.fill_gaps(["#P"], 4, monday + timedelta(days=2)) == 0 and page not in game.asked
+
+
+async def test_logs_the_game_may_not_have_dont_use_up_the_time(db, quick_clock):
+    """A new roster whose first 20 players moved up to Legend League I some weeks ago."""
+    tags, pages = signups(50)
+    for tag in tags[:20]:
+        page = f"/leaguegroup/#Gprevious/{season_id('2026-12-21')}?playerTag={tag}"
+        up = profile(tag, league=ONE, previous="2026-12-21")
+        pages |= {f"/players/{tag}": up, **history_page(tag, d07=TWO), page: NEVER}
+    game = Game(pages, slow=dict.fromkeys(tags, 0.2))
+    assert await lookup(db, game).fill_gaps(tags, 4, NOW) == 0
+    assert await made(db, tags[-1]) == {THREE: (1, 3)}
+
+
 async def test_attacks_from_before_legend_league_i_keep_the_league_they_were_made_in(db):
     """The log can still be that of their last tournament below it, although the game dates it a week ago."""
     await repo.note_league(db, "#P", "2026-12-21", ONE)
@@ -840,7 +874,7 @@ async def test_a_suggestion_goes_on_when_looking_up_breaks(caplog):
 @pytest.mark.parametrize(
     ("unanswered", "for_managers", "shown"), [(5, True, True), (0, True, False), (5, False, False)]
 )
-def test_managers_see_when_the_game_didnt_answer(unanswered, for_managers, shown):
+def test_managers_see_when_a_look_up_isnt_complete(unanswered, for_managers, shown):
     embeds = views.render_suggestion_embeds(
         {"name": "January CWL", "clan_tag": "#C"},
         [scored()],
@@ -856,7 +890,7 @@ def test_managers_see_when_the_game_didnt_answer(unanswered, for_managers, shown
         ranked_unanswered=unanswered,
     )
     note = (
-        "The game didn't answer for 5 players, so their Ranked score may lack attacks. "
-        "Suggest again in a few minutes."
+        "The ranked attacks of 5 players couldn't be looked up just now, so their Ranked score may lack "
+        "some. Suggest again in a few minutes."
     )
     assert (note in embeds[0].description) is shown

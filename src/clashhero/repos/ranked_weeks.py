@@ -119,6 +119,20 @@ async def load(db: Database, tags: Iterable[str]) -> dict[str, dict[str, Week]]:
     return out
 
 
+async def looked_up_leagues(db: Database, tags: Iterable[str], now: datetime) -> dict[str, str]:
+    """tag -> the league they're in, for players whose last read was a look-up: the bot doesn't follow them,
+    or no longer."""
+    return {
+        r["player_tag"]: r["league"]
+        for r in await db.fetchall(
+            "SELECT w.player_tag, w.league FROM ranked_weeks w LEFT JOIN players p USING (player_tag) "
+            "WHERE w.week = ? AND w.league IS NOT NULL AND w.attacks_asked_at > COALESCE(p.updated_at, '') "
+            "AND w.player_tag IN (SELECT value FROM json_each(?))",
+            (ranked_week(now).id, json.dumps(list(tags))),
+        )
+    }
+
+
 async def recorded(db: Database, tags: Iterable[str], first: str, before: str) -> list[Any]:
     """The bot's own record of these players' ranked attacks, from legend day ``first`` until the one
     before ``before``."""
