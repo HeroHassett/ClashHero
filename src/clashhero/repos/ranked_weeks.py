@@ -15,14 +15,17 @@ from typing import Any
 from clashhero.db import Database
 from clashhero.services.battlelog import BATTLE_LAG
 from clashhero.utils.ranked import is_legend_one
-from clashhero.utils.seasons import legend_day_bounds, legend_day_id, monday_of, ranked_week
+from clashhero.utils.seasons import legend_day_bounds, legend_day_id, monday_of, ranked_week, week_with
 
 DEFAULT_WEEKS = 4  # whose attacks count in a suggested lineup
 MOST_WEEKS = 12
 # A week the game had no league for is asked about again after this long.
 ASK_AGAIN_AFTER = timedelta(days=1)
-# How long after its end a week is looked for in the game's history.
+# How long after a week's end the game has it in its history, and its tournament as a player's last one. What
+# is read before that may be old, so it's read again then.
 HISTORY_LAG = timedelta(hours=1)
+# ... and once more this long after its end, in case the log wasn't all there at first.
+SETTLED_AFTER = timedelta(days=1)
 # The bot follows a player's ranked attacks while its last one of them isn't older than this.
 FOLLOWED_WITHIN = timedelta(days=3)
 
@@ -52,6 +55,12 @@ def league_of(weeks: Mapping[str, Week], week: str) -> str | None:
     day = date.fromisoformat(week)
     nearest = min(known, key=lambda w: (abs(date.fromisoformat(w) - day), w), default=None)
     return known[nearest] if nearest else None
+
+
+def whole(weeks: Mapping[str, Week], week: str) -> bool:
+    """Whether the game's log of that week was read long enough after it ended to have all its attacks."""
+    asked = weeks.get(week, Week()).attacks_asked_at
+    return asked is not None and asked >= week_with(week).end + SETTLED_AFTER
 
 
 # ------------------------------------------------------------------ saving
@@ -126,11 +135,12 @@ async def gaps(
 ) -> tuple[dict[str, set[str]], set[str]]:
     """What to look up for a suggestion that counts the last ``weeks`` weeks: tag -> the past weeks with
     attacks below Legend League I whose league isn't known, and the players whose last tournaments are to
-    be read: once a week, or after every legend day while the bot doesn't follow their attacks itself."""
+    be read: after every legend day, or once a week when the bot follows their attacks itself (once last
+    week's are all there)."""
     tags = list(tags)
     first, today = window(now, weeks)
     lately = (date.fromisoformat(today) - FOLLOWED_WITHIN).isoformat()
-    over = ranked_week(now - HISTORY_LAG).id  # this week and later ones aren't in the history yet
+    running = ranked_week(now - HISTORY_LAG)  # it and later ones aren't in the history yet
     asked = {
         (r["player_tag"], r["week"])
         for r in await db.fetchall(
@@ -144,7 +154,7 @@ async def gaps(
     followed = set()
 
     def note(tag: str, week: str) -> None:
-        if monday_of(first) <= week < over and (tag, week) not in asked:
+        if monday_of(first) <= week < running.id and (tag, week) not in asked:
             unknown.setdefault(tag, set()).add(week)
 
     for tag, its_weeks in known.items():
@@ -158,10 +168,13 @@ async def gaps(
         league = known.get(tag, {}).get(week, Week()).league
         if r["battle_type"] != "legend" and (not league or is_legend_one(league)):
             note(tag, week)
-    unread, at = set(), now - BATTLE_LAG  # the game's log has all battles until then
+    unread, last_week = set(), (running.start - timedelta(weeks=1)).date().isoformat()
+    weekly = running.start + HISTORY_LAG
+    daily = legend_day_bounds(now - BATTLE_LAG)[0] + BATTLE_LAG  # the game's log has the day's battles then
     for tag in tags:
-        since = ranked_week(at).start if tag in followed else legend_day_bounds(at)[0]
-        asked_at = known.get(tag, {}).get(ranked_week(now).id, Week()).attacks_asked_at
-        if asked_at is None or asked_at < since + BATTLE_LAG:
+        there = known.get(tag, {})
+        read_at = max((w.attacks_asked_at for w in there.values() if w.attacks_asked_at), default=None)
+        enough = tag in followed and whole(there, last_week)
+        if read_at is None or read_at < (weekly if enough else max(weekly, daily)):
             unread.add(tag)
     return unknown, unread

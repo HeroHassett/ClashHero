@@ -112,9 +112,14 @@ def ranked_week(now: datetime | None = None) -> Window:
     return Window(id=start.date().isoformat(), start=start, end=start + WEEK)
 
 
+def week_with(legend_day: str) -> Window:
+    """The weekly ranked tournament a legend day is in."""
+    return ranked_week(datetime.fromisoformat(f"{legend_day}T12:00:00+00:00"))
+
+
 def monday_of(legend_day: str) -> str:
     """The id of the weekly ranked tournament a legend day is in."""
-    return ranked_week(datetime.fromisoformat(f"{legend_day}T12:00:00+00:00")).id
+    return week_with(legend_day).id
 
 
 def in_ranked_week(legend_day: str) -> bool:
