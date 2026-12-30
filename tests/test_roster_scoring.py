@@ -393,11 +393,15 @@ def test_no_war_attacks_count_as_the_usual_ones_here():
     assert parts["#NONE"] == pytest.approx(parts["#T0"])  # not pulled down by the one who hits TH15
 
 
-def legend_attacks(*attacks):
+LEGEND_ONE, LEGEND_TWO, LEGEND_THREE = "Legend League I", "Legend League II", "Legend League III"
+
+
+def in_league(league, *attacks):
+    """Ranked attacks made in ``league`` (None: below Legend League I, not known in which)."""
     out = S.Attacks()
     for stars, destruction in attacks:
         out.add(stars, destruction, S.attack_quality(stars, destruction))
-    return out
+    return {league: out}
 
 
 GOOD, FAIR = [(3, 100)] * 6 + [(2, 90)] * 2, [(3, 100)] * 4 + [(2, 80)] * 4
@@ -406,9 +410,9 @@ GOOD, FAIR = [(3, 100)] * 6 + [(2, 90)] * 2, [(3, 100)] * 4 + [(2, 80)] * 4
 def test_legend_goes_by_attacks_only():
     pool = [cand(t, league="Legend League I") for t in ("#GOOD", "#FAIR", "#LOWPCT")]
     hist = {
-        "#GOOD": S.History(legend_top=legend_attacks(*GOOD)),
-        "#FAIR": S.History(legend_top=legend_attacks(*FAIR)),
-        "#LOWPCT": S.History(legend_top=legend_attacks(*[(3, 100)] * 4, *[(2, 55)] * 4)),  # the same stars
+        "#GOOD": S.History(ranked=in_league(LEGEND_ONE, *GOOD)),
+        "#FAIR": S.History(ranked=in_league(LEGEND_ONE, *FAIR)),
+        "#LOWPCT": S.History(ranked=in_league(LEGEND_ONE, *[(3, 100)] * 4, *[(2, 55)] * 4)),  # the same stars
     }
     parts = by_tag(score(pool, hist, PRESETS["legends"][1]), "legend")
     assert parts["#GOOD"] > parts["#FAIR"] > parts["#LOWPCT"]
@@ -417,18 +421,42 @@ def test_legend_goes_by_attacks_only():
 def test_the_same_legend_attacks_count_less_in_a_lower_league():
     leagues = ("Legend I", "Legend League II", "Legend League III", "Electro League 33", "Dragon League 28")
     pool = [cand(f"#{n}", league=league) for n, league in enumerate(leagues)]
-    hist = {c.tag: S.History(legend_below=legend_attacks(*FAIR)) for c in pool[1:]}
-    hist["#0"] = S.History(legend_top=legend_attacks(*FAIR))
+    hist = {c.tag: S.History(ranked=in_league(None, *FAIR)) for c in pool[1:]}
+    hist["#0"] = S.History(ranked=in_league(LEGEND_ONE, *FAIR))
     parts = [by_tag(score(pool, hist), "legend")[c.tag] for c in pool]
     assert parts == sorted(parts, reverse=True) and len(set(parts)) == 5 and parts[-1] > 0
     assert parts[1] == pytest.approx(0.75 * parts[0])
 
 
-def test_legend_attacks_before_a_promotion_count_as_the_league_below():
-    pool = [cand("#UP", league="Legend League I"), cand("#TWO", league="Legend League II")]
-    hist = {c.tag: S.History(legend_below=legend_attacks(*FAIR)) for c in pool}
+def test_ranked_attacks_count_at_the_league_they_were_made_in():
+    """Not at the one the player is in now: moving up alone adds nothing, and dropping out takes nothing."""
+    pool = [
+        cand("#TOP", league=LEGEND_ONE),
+        cand("#UP", league=LEGEND_ONE),  # just promoted, no attack there yet
+        cand("#TWO", league=LEGEND_TWO),
+        cand("#DOWN", league=LEGEND_THREE),  # dropped out of Legend League I
+        cand("#BOTH", league=LEGEND_ONE),  # half before and half after the promotion
+    ]
+    made = {
+        "#TOP": in_league(LEGEND_ONE, *FAIR),
+        "#UP": in_league(LEGEND_TWO, *FAIR),
+        "#TWO": in_league("Legend II", *FAIR),  # as it was called before
+        "#DOWN": in_league(LEGEND_ONE, *FAIR),
+        "#BOTH": in_league(LEGEND_ONE, *FAIR[::2]) | in_league(LEGEND_TWO, *FAIR[1::2]),
+    }
+    parts = by_tag(score(pool, {tag: S.History(ranked=r) for tag, r in made.items()}), "legend")
+    assert parts["#DOWN"] == pytest.approx(parts["#TOP"])
+    assert parts["#UP"] == pytest.approx(parts["#TWO"]) == pytest.approx(0.75 * parts["#TOP"])
+    assert parts["#BOTH"] == pytest.approx((parts["#TOP"] + parts["#UP"]) / 2)
+
+
+def test_ranked_attacks_of_an_unknown_league_count_as_the_current_one():
+    pool = [cand("#UP", league=LEGEND_ONE), cand("#TWO", league=LEGEND_TWO), cand("#3", league=LEGEND_THREE)]
+    hist = {c.tag: S.History(ranked=in_league(None, *FAIR)) for c in pool}
+    hist["#3"].ranked |= in_league(LEGEND_THREE, *FAIR)
     parts = by_tag(score(pool, hist), "legend")
-    assert parts["#UP"] == pytest.approx(parts["#TWO"])
+    assert parts["#UP"] == pytest.approx(parts["#TWO"])  # moved up from there
+    assert {k: a.count for k, a in S.ranked_attacks(LEGEND_THREE, hist["#3"]).items()} == {LEGEND_THREE: 16}
 
 
 def test_recorded_attacks_still_count_after_a_drop_to_a_league_that_is_not_recorded():
@@ -437,8 +465,8 @@ def test_recorded_attacks_still_count_after_a_drop_to_a_league_that_is_not_recor
         cand("#LOW", league="Titan League 27"),
         cand("#NO", league=None),
     ]
-    hist = {c.tag: S.History(legend_below=legend_attacks(*FAIR)) for c in pool[1:]}
-    hist["#TOP"] = S.History(legend_top=legend_attacks(*FAIR))
+    hist = {c.tag: S.History(ranked=in_league(None, *FAIR)) for c in pool[1:]}
+    hist["#TOP"] = S.History(ranked=in_league(LEGEND_ONE, *FAIR))
     parts = by_tag(score(pool, hist), "legend")
     lowest = ranked.attack_share("Dragon League 28")
     assert parts["#LOW"] == parts["#NO"] == pytest.approx(lowest * parts["#TOP"])
@@ -451,7 +479,7 @@ def test_legend_without_attacks():
         cand("#LOW", league="Titan League 27"),  # its battles aren't recorded
         cand("#UNREAD", league=None),  # like the lowest league the others attacked in
     ]
-    out = {s.candidate.tag: s for s in score(pool, {"#A": S.History(legend_top=legend_attacks(*FAIR))})}
+    out = {s.candidate.tag: s for s in score(pool, {"#A": S.History(ranked=in_league(LEGEND_ONE, *FAIR))})}
     assert out["#NEW"].parts["legend"] == pytest.approx(out["#A"].parts["legend"])
     assert "legend" in out["#NEW"].no_data and "legend" not in out["#A"].no_data
     low = ranked.attack_share("Titan League 27")
@@ -467,11 +495,9 @@ def test_legend_without_attacks():
 
 def test_the_highest_ranked_league_among_the_players_counts_in_full():
     pool = [cand("#D30", league="Dragon League 30"), cand("#D28", league="Dragon League 28")]
-    parts = by_tag(
-        score(pool, {c.tag: S.History(legend_below=legend_attacks(*FAIR)) for c in pool}), "legend"
-    )
+    parts = by_tag(score(pool, {c.tag: S.History(ranked=in_league(None, *FAIR)) for c in pool}), "legend")
     legend = [cand("#D30", league="Legend League I")]
-    full = by_tag(score(legend, {"#D30": S.History(legend_top=legend_attacks(*FAIR))}), "legend")
+    full = by_tag(score(legend, {"#D30": S.History(ranked=in_league(LEGEND_ONE, *FAIR))}), "legend")
     assert parts["#D30"] == pytest.approx(full["#D30"]) and parts["#D28"] == pytest.approx(
         0.9625 * 0.97 * parts["#D30"]
     )
@@ -623,14 +649,14 @@ def test_candidate_from_row():
 # ------------------------------------------------------------------ pool loaders
 
 
-async def test_legend_attacks_of_the_last_30_days_without_today(db):
+async def test_ranked_attacks_of_the_last_weeks_without_today(db):
     """It's November 7, 12:00 UTC: that day's attacks may not all be made yet."""
     rows = [
         ("2026-11-07", "attack", 0, 20, "legend"),  # today
         ("2026-11-06", "attack", 3, 100, "legend"),
         ("2026-11-06", "defense", 0, 10, "legend"),  # what others did to them never counts
-        ("2026-10-08", "attack", 2, 80, "ranked"),  # before a promotion
-        ("2026-10-07", "attack", 0, 20, "ranked"),  # over 30 days ago
+        ("2026-10-10", "attack", 2, 80, "ranked"),  # before a promotion
+        ("2026-10-09", "attack", 0, 20, "ranked"),  # over four weeks ago
         ("2026-11-05", "attack", None, None, "legend"),  # only the trophies are known
     ]
     for day, kind, stars, destruction, battle in rows:
@@ -639,12 +665,21 @@ async def test_legend_attacks_of_the_last_30_days_without_today(db):
             "occurred_at, battle_type, stars, destruction) VALUES ('#A', ?, 's', ?, 30, 5000, ?, ?, ?, ?)",
             (day, kind, f"{day}T10:00:00+00:00", battle, stars, destruction),
         )
-    h = (await S.load_histories(db, ["#A", "#B"], now=NOW))[0]["#A"]
-    assert (h.legend_top.count, h.legend_top.stars, h.legend_top.destruction) == (1, 3, 100)
-    assert (h.legend_below.count, h.legend_below.stars, h.legend_below.destruction) == (1, 2, 80)
-    assert (h.legend_top.value, h.legend_below.value) == pytest.approx((1.0, 0.7))
+
+    async def made(now=NOW, **kw):
+        h = (await S.load_histories(db, ["#A", "#B"], now=now, **kw))[0].get("#A") or S.History()
+        return {league: (a.count, a.stars, a.destruction, a.value) for league, a in h.ranked.items()}
+
+    assert await made() == {LEGEND_ONE: (1, 3, 100, 1.0), None: (1, 2, 80, pytest.approx(0.7))}
+    assert (await made(ranked_weeks=5))[None] == (
+        2,
+        2,
+        100,
+        pytest.approx(0.7),
+    )  # without a star: worth nothing
+    assert await made(ranked_weeks=1) == {LEGEND_ONE: (1, 3, 100, 1.0)}
     early = datetime(2026, 11, 7, 4, 59, tzinfo=UTC)  # still the legend day of the 6th
-    assert (await S.load_histories(db, ["#A"], now=early))[0]["#A"].legend_top.count == 0
+    assert LEGEND_ONE not in await made(early)
 
 
 async def test_the_league_of_a_cwl_attack(db):

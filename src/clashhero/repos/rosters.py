@@ -970,6 +970,17 @@ async def set_autoping(
     await update_roster(db, roster_id, **{k: v for k, v in fields.items() if v is not _KEEP})
 
 
+async def recent_signups(db: Database, since: datetime) -> list[str]:
+    """Tags of the players who signed up for any roster since then and take part, the latest first."""
+    rows = await db.fetchall(
+        "SELECT m.player_tag FROM roster_members m LEFT JOIN roster_groups g ON g.id = m.group_id "
+        "WHERE datetime(m.signed_up_at) >= datetime(?) AND LOWER(TRIM(COALESCE(g.name, ''))) != ? "
+        "GROUP BY m.player_tag ORDER BY MAX(datetime(m.signed_up_at)) DESC, m.player_tag",
+        (since.isoformat(), NOT_PARTICIPATING),
+    )
+    return [r["player_tag"] for r in rows]
+
+
 async def autoping_rosters(db: Database) -> list[Row]:
     """Open rosters with an auto-ping configured for a time they actually have, of clans the
     server (still) has."""

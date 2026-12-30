@@ -23,8 +23,8 @@ ClashHero watches your clans around the clock and keeps the numbers ready when y
 so leaders spend less time on spreadsheets and more time attacking.
 
 - **Free, no paywalls.** Every feature is available to every server. There are no premium tiers.
-- **No account access.** It only reads Supercell's official public API and never asks for or signs
-  in to anyone's game account.
+- **No account access.** It only reads public data, nearly all of it from Supercell's official API, and
+  never asks for or signs in to anyone's game account.
 - **170+ slash commands**, all listed on the [commands page](docs/commands.md). There are step-by-step
   guides for [Clan War League](docs/cwl-guide.md) and [push events](docs/push-event-guide.md).
 

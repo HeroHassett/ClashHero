@@ -2423,7 +2423,7 @@ async def test_the_leader_sees_a_changed_suggestion_before_everyone_does(db, mon
     it = await share(first["view"], cog.bot, here)
     page = it.original_edits[-1]
     text = all_text(page)
-    assert here.sent == [] and "Nothing was posted" in text and "Ace" not in text
+    assert here.sent == [] and "Nothing was posted: the suggestion has changed" in text and "Ace" not in text
     assert buttons(page["view"]) == PAGE
     await share(page["view"], cog.bot, here)
     ((_, posted),) = here.sent
@@ -2471,6 +2471,64 @@ async def weigh(view, bot, text, label=WEIGHTS):
     it = FakeInteraction(bot)
     await form.on_submit(it)
     return before, it
+
+
+async def test_a_suggestion_looks_at_the_ranked_weeks_asked_for(db, monkeypatch, still_manager):
+    """Ace's only ranked attack is ten days old: it counts in the usual four weeks, but not in one."""
+    await best_first(db, "Ace")
+    await make(db, max_members=10, category="cwl")
+    day = legend_day_id(datetime.now(UTC) - timedelta(days=10))
+    await db.execute(
+        "INSERT INTO legend_events (player_tag, legend_day, season_id, kind, trophies, trophies_after, "
+        "occurred_at, battle_type, stars, destruction) "
+        "VALUES ('#ACE', ?, 's', 'attack', 40, 5000, ?, 'legend', 3, 100)",
+        (day, f"{day}T10:00:00+00:00"),
+    )
+
+    def seen(page):
+        (ace,) = page["view"].suggestion.ranked
+        return ace.history.ranked_total.count, all_text(page), page["view"].breakdown("#ACE").description
+
+    _, cog, usual = await suggested(db, monkeypatch)
+    count, table, why = seen(usual)
+    assert count == 1 and "ranked attacks of the last 4 weeks, without today" in table
+    assert "ranked attacks: last 4 weeks" in why
+    _, cog, one = await suggested(db, monkeypatch, ranked_weeks=1)
+    count, table, why = seen(one)
+    assert count == 0 and "ranked attacks of the last 7 days, without today" in table
+    assert "ranked attacks: last 7 days" in why
+    _, sent = await weigh(one["view"], cog.bot, "Ranked: 100")
+    assert "of the last 7 days, without today" in all_text(sent.original_edits[-1])  # still the same options
+
+
+async def test_ranked_weeks_of_recent_signups_are_looked_up_in_the_background(db):
+    rid = await make(db)
+    await best_first(db, "Ace", "Bo", "Cy")
+    await place(db, rid, Ace="Available all 7 days", Bo="Available all 7 days", Cy="Not participating")
+    calls, now = [], datetime(2026, 12, 30, 12, tzinfo=UTC)
+    for tag, signed_up in (("#ACE", "2026-12-20 08:00:00"), ("#BO", "2026-10-20 08:00:00")):
+        await db.execute("UPDATE roster_members SET signed_up_at = ? WHERE player_tag = ?", (signed_up, tag))
+
+    class Lookup:
+        async def fill_gaps(self, tags, weeks, now, *, limit):
+            calls.append((tags, weeks, limit))
+            return 0
+
+    bot = FakeBot(db)
+    bot.clash_ready, bot.collector, bot.ranked_lookup = True, NS(in_maintenance=False), Lookup()
+    cog = cog_mod.Rosters(bot)
+    await cog.look_up_ranked(now)
+    assert calls == [(["#ACE"], 4, cog_mod.LOOK_UP_AT_ONCE)]
+    bot.collector.in_maintenance = True
+    await cog.look_up_ranked(now)
+    bot.collector.in_maintenance, bot.clash_ready = False, False  # not signed in yet
+    await cog.look_up_ranked(now)
+    bot.clash_ready = True
+    for hour, minute in ((5, 0), (5, 55)):  # the ranks at the reset come first
+        await cog.look_up_ranked(now.replace(hour=hour, minute=minute))
+    assert len(calls) == 1
+    await cog.look_up_ranked(now.replace(hour=6))
+    assert len(calls) == 2
 
 
 async def test_all_weights_can_be_typed_on_the_suggestion(db, monkeypatch, still_manager):

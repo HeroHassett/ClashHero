@@ -285,7 +285,7 @@ New to this? The [CWL guide](cwl-guide.md) goes through it step by step.
 | --- | --- |
 | `/roster create <clan> <name> [category] [max_members] [min_th] [max_th] [min_heroes] [max_accounts_per_user] [allow_unlinked] [allow_multi_signup] [allow_group_selection] [roster_role] [sort_by] [start_time] [end_time] [color] [import_members] [scoring]` | 🔒 Create a roster: a signup list for CWL, a war or an event |
 | `/roster post <roster> [channel]` | 🔒 Post a roster with Sign up and Opt out buttons (kept up to date) |
-| `/roster suggest <roster> [size] [rotators] [substitutes] [cwl_seasons] [scoring] [apply]` | Suggest a lineup from who signed up, by war history and strength |
+| `/roster suggest <roster> [size] [rotators] [substitutes] [cwl_seasons] [ranked_weeks] [scoring] [apply]` | Suggest a lineup from who signed up, by war history and strength |
 | `/roster show <roster>` | Show a roster |
 | `/roster ping <roster> [ping_option] [group] [message] [channel]` | 🔒 Ping a roster's players, or clan members who haven't signed up (asks first) |
 | `/roster autoping off <roster> [which]` | 🔒 Stop automatic pings for a roster |

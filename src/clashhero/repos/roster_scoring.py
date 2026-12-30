@@ -10,8 +10,8 @@ Each factor is 0..1:
 - ``strength``    Town Hall in the pool (40%), hero levels against the TH max (40%), not rushed (20%)
 - ``reliability`` attacks used / available in ended wars of both windows; a missed CWL attack
                   counts as two misses
-- ``legend``      "Ranked": attack quality in ranked battles of the last ``LEGEND_DAYS`` legend days, without
-                  the running one, each counting less the lower its league. No defenses, no trophies
+- ``legend``      "Ranked": attack quality in ranked battles of the last N weeks (without the running legend
+                  day), each counting less the lower the league it was made in. No defenses, no trophies
 - ``home``        in the roster's clan now, and for how long
 - ``activity``    1 if seen within a day, falling linearly to 0 at ``INACTIVE_DAYS``
 
@@ -28,14 +28,16 @@ Everything except the queries at the bottom is pure.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import astuple, dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from statistics import median
 from typing import Any
 
 from clashhero.db import Database
 from clashhero.repos import cwl_lookups
+from clashhero.repos import ranked_weeks as weeks_repo
 from clashhero.repos.roster_weights import FACTORS
 from clashhero.repos.rosters import (
     NOT_LINKED,
@@ -49,7 +51,7 @@ from clashhero.repos.stats import join_dates
 from clashhero.repos.war import ALL_ATTACKS_SEEN
 from clashhero.utils import ranked
 from clashhero.utils.cwl_leagues import attack_share
-from clashhero.utils.seasons import legend_day_id
+from clashhero.utils.seasons import monday_of
 
 DEFAULT_CWL_SEASONS = 3
 WAR_LOOKBACK_DAYS = 180
@@ -58,7 +60,6 @@ ACTIVE_DAYS = 1.0
 INACTIVE_DAYS = 14.0
 HOME_FULL_DAYS = 30  # days in the roster's clan for full home credit
 NEUTRAL = 0.5  # used when nobody in the pool has data for a factor
-LEGEND_DAYS = 30  # finished legend days whose attacks count
 # How much less a regular-war attack counts with each Town Hall below the highest one hit. More than the
 # difference in difficulty: against their own Town Hall, players did about 10% worse at 19 than at 18, 17
 # and 16 (December 2026).
@@ -108,8 +109,8 @@ class History:
     war_stars: int = 0
     war_destruction: float = 0.0
     war_levels: dict[int | None, Attacks] = field(default_factory=dict)  # by Town Hall hit, None: not known
-    legend_top: Attacks = field(default_factory=Attacks)  # ranked attacks in Legend League I
-    legend_below: Attacks = field(default_factory=Attacks)  # ... and in the tiers below it
+    # Ranked attacks by the league they were made in; None: one below Legend League I, not known which.
+    ranked: dict[str | None, Attacks] = field(default_factory=dict)
     cwl_used: int = 0  # attacks used / available in ended CWL wars of the window
     cwl_available: int = 0
     cwl_elsewhere: dict[str, str] = field(default_factory=dict)  # season -> clan, for looked-up ones
@@ -139,8 +140,8 @@ class History:
         return sum(level * n for level, n in known) / sum(n for _, n in known) if known else None
 
     @property
-    def legend_attacks(self) -> Attacks:
-        return self.legend_top + self.legend_below
+    def ranked_total(self) -> Attacks:
+        return sum(self.ranked.values(), Attacks())
 
     @property
     def reliability_samples(self) -> int:
@@ -437,16 +438,20 @@ def _war_factor(histories: Mapping[str, History]) -> _Placed:
 
 
 def ranked_attacks(league: str | None, h: History) -> dict[str, Attacks]:
-    """A player's ranked attacks by the league they count as made in: Legend League I, and for those made
-    below it the league they're in now (``league``). When that's Legend League I, the one below it, where
-    they moved up from. When it isn't known or its battles aren't recorded, the lowest one whose are."""
+    """A player's ranked attacks by the league they count as made in: the one of their week. When that isn't
+    known, the one they're in now (``league``); for a player in Legend League I the one below it, where they
+    moved up from; and the lowest one whose battles are recorded when that isn't known either, or lower."""
     if ranked.is_legend_one(league):
         below = ranked.LEGEND_TWO
     elif ranked.is_tracked_ranked(league):
         below = ranked.current_name(league or "")
     else:
         below = ranked.LEAGUE_TIERS[ranked.MIN_TRACKED_TIER]
-    return {name: a for name, a in ((ranked.LEGEND_ONE, h.legend_top), (below, h.legend_below)) if a.count}
+    made: dict[str, Attacks] = {}
+    for name, attacks in h.ranked.items():
+        there = ranked.current_name(name) if name else below
+        made[there] = made.get(there, Attacks()) + attacks
+    return made
 
 
 def _ranked_factor(candidates: Sequence[Candidate], histories: Mapping[str, History]) -> _Placed:
@@ -643,11 +648,12 @@ async def load_histories(
     tags: Iterable[str],
     *,
     cwl_seasons: int = DEFAULT_CWL_SEASONS,
+    ranked_weeks: int = weeks_repo.DEFAULT_WEEKS,
     now: datetime | None = None,
     lookback_days: int = WAR_LOOKBACK_DAYS,
 ) -> tuple[dict[str, History], list[str]]:
-    """(tag -> History, CWL seasons used) for the given players, from recorded wars and, for CWL seasons
-    without one, from what was looked up of other clans."""
+    """(tag -> History, CWL seasons used) for the given players, from recorded wars and ranked battles.
+    What was looked up elsewhere stands in for CWL seasons and ranked weeks without any."""
     now = now or datetime.now(UTC)
     since = now - timedelta(days=lookback_days)
     tags = sorted(set(tags))
@@ -687,29 +693,36 @@ async def load_histories(
     histories = build_histories(attacks, participations, cwl_seasons=seasons, since=since)
     for s in elsewhere:
         histories[s.player_tag].cwl_elsewhere[s.season] = s.clan_name or s.clan_tag or "another clan"
-    await _add_legend_attacks(db, tags, histories, now)
+    await _add_ranked_attacks(db, tags, histories, ranked_weeks, now)
     return histories, seasons
 
 
-async def _add_legend_attacks(
-    db: Database, tags: Sequence[str], histories: dict[str, History], now: datetime
+async def _add_ranked_attacks(
+    db: Database, tags: Sequence[str], histories: dict[str, History], weeks: int, now: datetime
 ) -> None:
-    """The ranked attacks of the last ``LEGEND_DAYS`` finished legend days. The running day is left out:
-    not everybody has made all their attacks yet."""
-    today = legend_day_id(now)
-    first = (date.fromisoformat(today) - timedelta(days=LEGEND_DAYS)).isoformat()
-    for chunk in _chunks(tags):
-        rows = await db.fetchall(
-            "SELECT player_tag, battle_type, stars, destruction FROM legend_events "
-            "WHERE kind = 'attack' AND stars IS NOT NULL AND legend_day >= ? AND legend_day < ? "
-            f"AND player_tag IN ({', '.join('?' * len(chunk))})",
-            (first, today, *chunk),
-        )
-        for r in rows:
-            h = histories.setdefault(r["player_tag"], History())
-            made = h.legend_top if r["battle_type"] == "legend" else h.legend_below
-            stars, destruction = r["stars"], r["destruction"] or 0
-            made.add(stars, destruction, attack_quality(stars, destruction))
+    """The ranked attacks of the last ``weeks`` weeks, by the league they were made in."""
+    first, today = weeks_repo.window(now, weeks)
+    known = await weeks_repo.load(db, tags)
+    # (player, legend day) -> (league, stars, destruction) of each attack: by the bot's own record, and by
+    # the game's log where it was read
+    ours: dict[tuple[str, str], list[tuple[str | None, int, float]]] = defaultdict(list)
+    the_games: dict[tuple[str, str], list[tuple[str | None, int, float]]] = defaultdict(list)
+    for r in await weeks_repo.recorded(db, tags, first, today):
+        tag, day = r["player_tag"], r["legend_day"]
+        top = r["battle_type"] == "legend"
+        league = ranked.LEGEND_ONE if top else weeks_repo.league_of(known.get(tag, {}), monday_of(day))
+        ours[tag, day].append((league, r["stars"], r["destruction"] or 0))
+    for tag, its_weeks in known.items():
+        for week, there in its_weeks.items():
+            league = there.league or weeks_repo.league_of(its_weeks, week)
+            for day, stars, destruction in there.attacks or ():
+                if first <= day < today:
+                    the_games[tag, day].append((league, stars, destruction))
+    for tag, day in {**ours, **the_games}:
+        # Of a day in both the longer one: the bot may only have followed them for a part of it.
+        for league, stars, destruction in max(ours[tag, day], the_games[tag, day], key=len):
+            attacks = histories.setdefault(tag, History()).ranked.setdefault(league, Attacks())
+            attacks.add(stars, destruction, attack_quality(stars, destruction))
 
 
 async def clan_joins(db: Database, clan_tag: str, tags: Iterable[str]) -> dict[str, str]:

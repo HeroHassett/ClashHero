@@ -40,6 +40,7 @@ from clashhero.cogs._info_embeds import PHONE_POINTS, row_width, shorten_icons
 from clashhero.cogs._log_embeds import arrow, clan_author
 from clashhero.cogs._war_embeds import cwl_season_label
 from clashhero.repos import cwl_stars
+from clashhero.repos import ranked_weeks as weeks_repo
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import roster_weights as weights_mod
 from clashhero.repos import rosters as repo
@@ -2055,6 +2056,8 @@ class Suggestion:
     counts: tuple[int, int]  # (CWL wars, regular wars) on record for the pool
     elsewhere: dict[str, list[tuple[str, int]]] = field(default_factory=dict)  # tag -> CWL stars by month
     cwl_unanswered: int = 0  # players whose CWL in other clans couldn't be looked up just now
+    ranked_weeks: int = weeks_repo.DEFAULT_WEEKS  # whose attacks count
+    ranked_unanswered: int = 0  # players whose past ranked weeks couldn't be looked up just now
 
     @property
     def locked_confirmed(self) -> int:
@@ -2076,6 +2079,19 @@ async def look_up_cwl(
         return 0
 
 
+async def look_up_ranked(
+    bot, tags: Sequence[str], weeks: int, weights: Mapping[str, int], now: datetime
+) -> int:
+    """The same at the game, for signups' ranked weeks, if Ranked counts for the score."""
+    if not weights.get("legend"):
+        return 0
+    try:
+        return await bot.ranked_lookup.fill_gaps(tags, weeks, now)
+    except Exception:
+        log.exception("Couldn't look up ranked weeks that aren't on record")
+        return 0
+
+
 async def build_suggestion(
     bot,
     roster,
@@ -2084,11 +2100,12 @@ async def build_suggestion(
     substitutes: int,
     rotators: int | None = None,
     cwl_seasons: int,
+    ranked_weeks: int = weeks_repo.DEFAULT_WEEKS,
     setting: weights_mod.ScoringSetting,
     now: datetime,
 ) -> Suggestion:
     """Score who signed up with ``setting``'s weights and pick the lineup from them (locked signups
-    stay where they are). Reads stored data; live lookups only fill missing strength (capped)."""
+    stay where they are). Reads stored data; live lookups only fill what's missing (each capped)."""
     db = bot.db
     rows = await repo.suggestion_candidate_rows(db, roster)
     candidates = [scoring.Candidate.from_row(r) for r in rows]
@@ -2102,8 +2119,13 @@ async def build_suggestion(
     joins = await scoring.clan_joins(db, roster["clan_tag"], tags)
     for c in eligible:
         c.joined_at = joins.get(c.tag)
-    unanswered = await look_up_cwl(bot, tags, cwl_seasons, setting.weights, now)
-    histories, seasons = await scoring.load_histories(db, tags, cwl_seasons=cwl_seasons, now=now)
+    unanswered = await asyncio.gather(
+        look_up_cwl(bot, tags, cwl_seasons, setting.weights, now),
+        look_up_ranked(bot, tags, ranked_weeks, setting.weights, now),
+    )
+    histories, seasons = await scoring.load_histories(
+        db, tags, cwl_seasons=cwl_seasons, ranked_weeks=ranked_weeks, now=now
+    )
     since = now - timedelta(days=scoring.WAR_LOOKBACK_DAYS)
     counts = await scoring.history_counts(db, tags, seasons, since)
     tracked = roster["clan_tag"] in await db.get_guild_clans(roster["guild_id"])
@@ -2123,7 +2145,18 @@ async def build_suggestion(
     elsewhere = await cwl_stars.season_stars(db, [s.candidate.tag for s in shown], months)
     if playing:
         elsewhere = {t: [(m, n) for m, n in stars if n or m != month] for t, stars in elsewhere.items()}
-    return Suggestion(ranked, excluded, picked, setting, seasons, counts, elsewhere, unanswered)
+    return Suggestion(
+        ranked,
+        excluded,
+        picked,
+        setting,
+        seasons,
+        counts,
+        elsewhere,
+        cwl_unanswered=unanswered[0],
+        ranked_weeks=ranked_weeks,
+        ranked_unanswered=unanswered[1],
+    )
 
 
 def recent_months(now: datetime, count: int) -> list[str]:
@@ -2186,17 +2219,20 @@ def render_suggestion_embeds(
     picked: Picked | None = None,
     show_scoring: bool = True,
     cwl_unanswered: int = 0,
+    ranked_weeks: int = weeks_repo.DEFAULT_WEEKS,
+    ranked_unanswered: int = 0,
 ) -> list[discord.Embed]:
     """Pure: the ranked suggestion table plus how the score works and who was left out.
     ``picked``: from ``scoring.pick``; by score when not given. ``rotators``: how many were asked for on a
     CWL roster.
     ``locked_confirmed``: locked players already in Confirmed (a note when more than ``size``).
     ``show_scoring``: for a roster manager, so with the preset and weights (a clan's priorities
-    aren't shown to members) and what to do about players who aren't eligible, or whose CWL couldn't be
-    looked up (``cwl_unanswered``)."""
+    aren't shown to members) and what to do about players who aren't eligible, or whose CWL or ranked weeks
+    couldn't be looked up (``cwl_unanswered``, ``ranked_unanswered``)."""
     picked = picked or repo.Lineup(scored[:size], [], scored[size : size + substitutes])
     wanted = repo.Lineup(size, rotators, None if rotators is None else substitutes)
-    fields = [("How the score works", scoring_text(setting, seasons, show_scoring=show_scoring))]
+    how = scoring_text(setting, seasons, ranked_weeks, show_scoring=show_scoring)
+    fields = [("How the score works", how)]
     if excluded:
         left_out = [Skipped(safe_name(c.name, c.tag), c.tag, reason) for c, reason in excluded]
         fields.append(("Not eligible", skipped_text(left_out, ways_on=show_scoring)))
@@ -2208,6 +2244,11 @@ def render_suggestion_embeds(
         head.append(
             f"{ICONS['warning']} ClashKing didn't answer for {_count(cwl_unanswered, 'player')}. "
             "Suggest again in a minute to include their CWL."
+        )
+    if ranked_unanswered and show_scoring:
+        head.append(
+            f"{ICONS['warning']} The game didn't answer for {_count(ranked_unanswered, 'player')}. "
+            "Suggest again in a minute to get their Ranked score right."
         )
     if scored and not show_scoring:
         head.append("-# Only a suggestion. The roster's own post shows who is confirmed.")
@@ -2234,8 +2275,17 @@ def render_suggestion_embeds(
     return embeds
 
 
+def last_weeks(n: int) -> str:
+    """One isn't "last week": it's of two tournaments, except on a Monday."""
+    return "last 7 days" if n == 1 else f"last {n} weeks"
+
+
 def scoring_text(
-    setting: weights_mod.ScoringSetting, seasons: Sequence[str], *, show_scoring: bool = True
+    setting: weights_mod.ScoringSetting,
+    seasons: Sequence[str],
+    ranked_weeks: int = weeks_repo.DEFAULT_WEEKS,
+    *,
+    show_scoring: bool = True,
 ) -> str:
     """What the points in a suggestion are made of (``show_scoring`` as in the function above)."""
     cwl = f"CWL {season_names(seasons)}" if seasons else "CWL (none recorded yet)"
@@ -2246,8 +2296,8 @@ def scoring_text(
         "PTS = each factor (0-100) times its weight. The table shows the three that count most.",
         f"CWL and WAR = stars and destruction of the average attack, in {cwl} and in wars of the last "
         f"{scoring.WAR_LOOKBACK_DAYS} days.",
-        f"RNK = the same for ranked attacks of the last {scoring.LEGEND_DAYS} days, without today.",
-        "An attack counts less the lower the league (CWL, RNK) or the Town Hall it hit (WAR).",
+        f"RNK = the same for ranked attacks of the {last_weeks(ranked_weeks)}, without today.",
+        "An attack counts less the lower the league it was made in (CWL, RNK) or the Town Hall it hit (WAR).",
         f"`{MISSING}` = nothing recorded, counts as average. In CWL: as average in the lowest league "
         "one of the others played in. In RNK: as average in the player's league.",
     ]
@@ -2438,7 +2488,7 @@ def _factor_detail(factor: str, s: scoring.Scored) -> str:
             ("war", h.war_used, h.war_available), ("CWL", h.cwl_used, h.cwl_available)) if avail]  # fmt: skip
         return SEP.join(parts) + " attacks used"
     if factor == "legend":
-        a = h.legend_attacks
+        a = h.ranked_total
         attacks = _attacks_detail(a.count, a.triples, a.stars / a.count, a.destruction / a.count)
         made = [
             (league, made_there.count, s.ranked_shares.get(league, 1.0))
@@ -2501,6 +2551,7 @@ def breakdown_embed(
     setting: weights_mod.ScoringSetting,
     elsewhere: Sequence[tuple[str, int]],
     seasons: Sequence[str],
+    ranked_weeks: int = weeks_repo.DEFAULT_WEEKS,
     color: discord.Color | None,
 ) -> discord.Embed:
     """Why a player ranked where they did: where they signed up, each factor's weight, its 0-100 part
@@ -2527,6 +2578,7 @@ def breakdown_embed(
         ]
         lines.append("-# From the in-game War League Legend achievement: shown, not scored.")
     window = f"regular wars: last {scoring.WAR_LOOKBACK_DAYS} days"
+    window += f"{SEP}ranked attacks: {last_weeks(ranked_weeks)}"
     lines.append(f"-# CWL seasons: {season_names(seasons)}{SEP}{window}")
     return discord.Embed(
         title=clip(f"Why #{rank} · {md_name(c.name)}{lock}", 256),
@@ -2608,6 +2660,7 @@ class SuggestView(EphemeralView):
             setting=self.suggestion.setting,
             elsewhere=self.suggestion.elsewhere.get(tag, []),
             seasons=self.suggestion.seasons,
+            ranked_weeks=self.suggestion.ranked_weeks,
             color=self.color,
         )
 

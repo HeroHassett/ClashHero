@@ -52,7 +52,7 @@ from clashhero.utils.seasons import (
     game_season,
     legend_day_bounds,
     legend_day_id,
-    ranked_week,
+    monday_of,
 )
 
 log = logging.getLogger(__name__)
@@ -84,10 +84,6 @@ def _plus(day: str, days: int) -> str:
     return (date.fromisoformat(day) + timedelta(days=days)).isoformat()
 
 
-def _monday(day: str) -> str:
-    return ranked_week(_noon(day)).id
-
-
 def _season_begins(day: str) -> bool:
     return game_season(_noon(day)).start == legend_day_bounds(_noon(day))[0]
 
@@ -96,15 +92,15 @@ def begin(day: str, before: int, legend: bool) -> int:
     """What ``day`` begins with after one that ended with ``before``. In Legend League I a season begins at
     5000 and Monday lifts whoever is below; in the leagues under it (not ``legend``) a week begins at 0."""
     if not legend:
-        return 0 if day == _monday(day) or before >= LEGEND_ONE_LOWEST else before
+        return 0 if day == monday_of(day) or before >= LEGEND_ONE_LOWEST else before
     if _season_begins(day) or before < LEGEND_ONE_LOWEST:  # from a league below: promoted
         return LEGEND_RESET_TROPHIES
-    return max(before, LEGEND_RESET_TROPHIES) if day == _monday(day) else before
+    return max(before, LEGEND_RESET_TROPHIES) if day == monday_of(day) else before
 
 
 def hides(day: str, start: int) -> bool:
     """Whether what the day before ``day`` ended with can't be told from what it began with."""
-    return _season_begins(day) or (day == _monday(day) and start in (0, LEGEND_RESET_TROPHIES))
+    return _season_begins(day) or (day == monday_of(day) and start in (0, LEGEND_RESET_TROPHIES))
 
 
 def shows(count: int, total: int, newest: Iterable[int]) -> bool:
@@ -491,7 +487,7 @@ def _adopt(days: Days, read: Read, cursor: Cursor, day: str) -> str:
     seen, count, before = read.seen, read.old_count, _plus(day, -1)
     if seen is None or count is None:
         return day
-    legend, week_begins, net = is_legend_one(read.old_league), day == _monday(day), days.net(day)
+    legend, week_begins, net = is_legend_one(read.old_league), day == monday_of(day), days.net(day)
     if seen - legend_day_bounds(seen)[0] < LATE and before in days.start and (legend or week_begins):
         for guess in [f for f in days.fights[day] if f.battle_type is None]:  # of what the reset changed
             days.remove(day, guess)
@@ -524,7 +520,7 @@ def _refill(days: Days, day: str, following: int | None) -> None:
 def _from_reset(days: Days, cursor: Cursor, day: str) -> bool:
     """Whether what ``day`` began with is certain from the first look on: the battles since lead there from
     what Monday's reset gave."""
-    monday = _monday(day)
+    monday = monday_of(day)
     if (cursor.first_day or day) > monday:
         return False
     return not days.is_legend(day) or days.start.get(monday) == LEGEND_RESET_TROPHIES
@@ -556,7 +552,7 @@ def _move(days: Days, read: Read, day: str, by: int, first: str) -> None:
         start = days.start.get(day)
         if start is not None:
             days.set_start(day, start + by)
-        if day == _monday(day) and (start is None or hides(day, start)):
+        if day == monday_of(day) and (start is None or hides(day, start)):
             return
         day = _plus(day, -1)
     if start is None or day not in days.start:
@@ -581,7 +577,7 @@ def _open(days: Days, read: Read, cursor: Cursor, confirmed: int | None) -> Curs
     while (following := _plus(day, 1)) < today:  # days nobody read
         if days.is_legend(day):
             days.book(day, days.by_rule(day))
-        still = legend if following >= _monday(today) else days.is_legend(day)
+        still = legend if following >= monday_of(today) else days.is_legend(day)
         days.set_start(following, begin(following, days.end(day), still))
         day = following
 
@@ -777,14 +773,14 @@ async def _first_look(db: Database, read: Read, cursor: Cursor) -> tuple[Cursor,
     if since:
         lowest = min(lowest, legend_day_id(since))  # it may have been in the season before
     if read.old_league and not is_tracked_ranked(read.old_league):  # not a league that is followed
-        lowest = max(lowest, _monday(today))
+        lowest = max(lowest, monday_of(today))
     days = await Days.load(db, read.tag, _plus(lowest, -1))
     if cursor.settled_day:  # the days after it were worked out without the battles that are listed now
         days.start = {day: start for day, start in days.start.items() if day <= cursor.settled_day}
     days.note(log_)
-    before = [b for b in log_ if b.ranked and b.legend_day < _monday(today)]
+    before = [b for b in log_ if b.ranked and b.legend_day < monday_of(today)]
     if legend and before and all(b.battle_type == "ranked" for b in before):
-        days.promoted.add(_monday(today))
+        days.promoted.add(monday_of(today))
     ranked = await _ranked_ends(db, read.tag, lowest, log_)
     for b in sorted(log_, key=_when):
         if b.ranked and b.legend_day == today and b.key not in days.keys:
@@ -801,7 +797,7 @@ async def _first_look(db: Database, read: Read, cursor: Cursor) -> tuple[Cursor,
             ):
                 start = sure  # the count is only behind
     else:
-        start, monday = max(0, left), _monday(today)
+        start, monday = max(0, left), monday_of(today)
         whole = _whole_since(log_, monday)
         week = sum(rule_trophies(b) or 0 for b in log_ if b.ranked and monday <= b.legend_day < today)
         if whole and today != monday and left - week > RANKED_BATTLE_TROPHIES:
@@ -885,8 +881,8 @@ def _look_back(days: Days, battles: Sequence[Battle], ranked: dict[str, int], da
             if not whole or not _work_back(days, battles, day, end, ranked.get(day)):
                 return first
             first, end = day, days.start[day]
-        elif _whole_since(battles, _monday(day)):
-            first, day, end = _add_week(days, battles, day), _monday(day), 0
+        elif _whole_since(battles, monday_of(day)):
+            first, day, end = _add_week(days, battles, day), monday_of(day), 0
         elif end is not None and whole:
             _add(days, battles, day)
             start = end - days.net(day)
@@ -920,7 +916,7 @@ def _completes(days: Days, battles: Sequence[Battle], day: str, known: int | Non
 
 def _add_week(days: Days, battles: Sequence[Battle], last: str) -> str:
     """Add a week below Legend League I up to its day ``last``, from the 0 it began with."""
-    day = first = _monday(last)
+    day = first = monday_of(last)
     total = 0
     while day <= last:
         if _add(days, battles, day):

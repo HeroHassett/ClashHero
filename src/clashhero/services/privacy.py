@@ -210,6 +210,7 @@ async def purge_old_data(db: Database, now: datetime | None = None) -> PurgeRepo
         ("legend_days", "DELETE FROM legend_days WHERE legend_day < ?", (hist[:10],)),
         ("legend_day_ranks", "DELETE FROM legend_day_ranks WHERE legend_day < ?", (hist[:10],)),
         ("legend_promotions", "DELETE FROM legend_promotions WHERE legend_day < ?", (hist[:10],)),
+        ("ranked_weeks", "DELETE FROM ranked_weeks WHERE week < ?", (hist[:10],)),
         ("clan_membership_events", "DELETE FROM clan_membership_events WHERE occurred_at < ?", (hist,)),
         ("season_stats", "DELETE FROM season_stats WHERE season_id < ?", (hist[:10],)),
         ("push_events", "DELETE FROM push_events WHERE season_id < ?", (hist[:10],)),  # and their players

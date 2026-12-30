@@ -609,8 +609,8 @@ async def test_purge_user_anonymises_push_events(db):
 
 # What section 4 of the policy says about each table: its lines, and the tables each one covers.
 HISTORY = (
-    "War, raid, legend, Clan Games, season, CWL star and membership history, "
-    "and looked-up Clan War League results"
+    "War, raid, legend, Clan Games, season, CWL star and membership history, ranked leagues by week, "
+    "and looked-up Clan War League and ranked results"
 )
 CWL_BASES = "Bases handed out in each CWL round, and base usage history"
 PUSH_EVENTS = "Push events, with their players, decisions and posted winners"
@@ -639,7 +639,8 @@ IN_THE_POLICY = {
     PUSH_EVENTS: "push_events push_event_players",
     ACTIVITY: "activity",
     HISTORY: "wars war_members war_attacks raid_seasons raid_members legend_events legend_days "
-    "legend_promotions clan_games_points season_stats cwl_star_marks cwl_lookups clan_membership_events",
+    "legend_promotions clan_games_points season_stats cwl_star_marks cwl_lookups ranked_weeks "
+    "clan_membership_events",
     DAILY_TOP_200: "legend_day_ranks",
     DAILY_RANKING: "legend_day_full_ranks",
     LEADERBOARDS: "player_ranks player_country_ranks",
