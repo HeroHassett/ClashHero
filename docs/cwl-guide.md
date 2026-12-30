@@ -178,7 +178,7 @@ Everybody who signed up gets points. Then the bot fills the lineup:
 
 `size`, `rotators` and `substitutes` change these numbers. There are 2 rotators for every 15 players
 unless you say otherwise, so a team of 30 gets 4. With `cwl_seasons` the bot looks at more or fewer CWLs
-than the last 3.
+than the last 3, and with `ranked_weeks` at more or fewer weeks of ranked attacks than the last 4.
 
 <figure class="post">
 <div class="post-card">
@@ -238,7 +238,7 @@ Points go from 0 to 100. They're made of seven parts, and each part has a weight
 | **War**, 25% | The average attack in regular wars of the last 180 days. Hitting a lower Town Hall counts less. |
 | **Strength**, 20% | Town Hall, hero levels, and whether the base is rushed |
 | **Reliability**, 10% | How many of their war attacks they used. A missed CWL attack counts double. |
-| **Ranked**, 5% | The average ranked attack of the last 30 days. The higher the league, the more it counts. Defenses don't count. |
+| **Ranked**, 5% | The average ranked attack of the last 4 weeks, without today. The higher the league it was made in, the more it counts. Defenses don't count. |
 | **Home clan**, 5% | Whether they're in the roster's clan now, and for how long |
 | **Activity**, 0% | How long ago they were last seen |
 
@@ -257,6 +257,10 @@ Good to know:
 
 - **Days somebody didn't play don't count against them.** It's always the average attack. An attack that
   was missed counts under Reliability.
+- **A ranked attack counts by the league the player was in that week.** Moving up doesn't make older
+  attacks worth more, and moving down doesn't make them worth less.
+- **Players who are new to the bot** may have fewer ranked attacks here than they made. The game only tells
+  the bot about their running and their last tournament, whatever number of weeks you choose.
 - **CWLs in other clans count too.** If a player was in a clan that isn't linked here, the bot looks
   that CWL up in the public archive of [ClashKing](https://clashk.ing). This can make the first
   suggestion of a new roster a few seconds slower.
@@ -398,7 +402,7 @@ Then set the new deadline with `/roster edit` and post it.
 | A player can't be added | The bot says why. Mostly the account isn't linked (`/link create`, or allow unlinked accounts with `/roster edit`), or it's on another CWL roster. |
 | No substitutes in the suggestion | Nobody signed up as a backup. That's fine: the rest of the lineup is still complete. |
 | Somebody is missing from the suggestion | They're not participating, on another CWL roster, or outside the roster's Town Hall or hero limits, or their account isn't linked. **Not eligible** in the suggestion says who and why. |
-| A player's CWL shows — | No attacks were found in the last 3 CWLs. If the suggestion says that ClashKing didn't answer, run it again in a minute. |
+| A player's CWL or Ranked shows — | No attacks were found in the last 3 CWLs, or in the last 4 weeks of ranked. If the suggestion says that ClashKing or the game didn't answer, run it again in a minute. |
 | The bot doesn't post | Run `/debug` in that channel. It shows which permission is missing. |
 
 Every command with its options is on the [commands page](commands.md#rosters).

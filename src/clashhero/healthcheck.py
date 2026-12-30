@@ -19,6 +19,7 @@ import coc
 from clashhero.config import Config, ConfigError
 from clashhero.services.army import parse_army
 from clashhero.services.battlelog import KNOWN_TYPES, parse_battles
+from clashhero.services.ranked_lookup import past_leagues
 from clashhero.services.snapshots import ClanSnap, PlayerSnap
 from clashhero.utils import ranked
 from clashhero.utils.seasons import game_season, ranked_week
@@ -68,6 +69,8 @@ async def run(cfg: Config) -> int:
             )
         else:
             r.ok(f"{len(names)} tiers, same as the built-in list")
+        if [t.get("id") for t in tiers] != [ranked.FIRST_TIER_ID + n for n in range(len(tiers))]:
+            r.warn("their ids no longer count up: league_by_id in utils/ranked.py names the wrong leagues")
 
         print("Players")
         top = await client.get_location_players("global", limit=5)
@@ -117,6 +120,13 @@ async def run(cfg: Config) -> int:
             )
         elif armies:
             r.ok(f"every unit in {len(armies)} attack armies is known")
+
+        print("Past ranked weeks")
+        leagues = past_leagues(await _get(client, f"/players/{quote(tag, safe='')}/leaguehistory"))
+        if leagues:
+            r.ok(f"{len(leagues)} weeks of the top player, the last in {leagues[max(leagues)]}")
+        else:
+            r.warn("none of the top player: see services/ranked_lookup.py")
 
         print("Season schedule")
         raw = getattr(player, "_raw_data", {}) or {}

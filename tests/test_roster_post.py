@@ -763,13 +763,15 @@ def test_breakdown_embed_lines():
 def test_breakdown_shows_the_legend_attacks():
     s = _breakdown_subject(league="Legend II")
     s.no_data = frozenset()
-    s.history.legend_top.add(3, 100, 1.0)
-    s.history.legend_below.add(2, 81, 0.7)
+    top, below = Attacks(), Attacks()
+    top.add(3, 100, 1.0)
+    below.add(2, 81, 0.7)
+    s.history.ranked = {"Legend League I": top, None: below}
     s.ranked_shares = {"Legend League I": 1.0, "Legend League II": 0.75}
     line = next(x for x in views.breakdown_lines(s) if "Ranked" in x)
     tiers = "Legend League I x1, Legend League II x1 at 75%"  # as they're called now
     assert line.endswith(f"2 attacks · 1 triple · average 2.50★ 90% · {tiers}")
-    s.history.legend_below = Attacks()
+    s.history.ranked = {"Legend League I": top}
     assert views.breakdown_lines(s)[4].endswith("average 3.00★ 100% · Legend League I")
     s.no_data = frozenset({"legend"})
     assert views.breakdown_lines(s)[4].endswith("/100 · no data, so average in Legend League II")

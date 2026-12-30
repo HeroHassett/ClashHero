@@ -11,7 +11,7 @@ import re
 from collections.abc import Awaitable, Callable, Container, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
@@ -42,6 +42,7 @@ from clashhero.cogs._war_embeds import bold_count
 from clashhero.cogs.export import member_names, not_named_line
 from clashhero.constants import MAX_TOWN_HALL
 from clashhero.db.database import Database
+from clashhero.repos import ranked_weeks as weeks_repo
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import roster_weights as weights
 from clashhero.repos import rosters as repo
@@ -58,11 +59,16 @@ from clashhero.utils.resolve import (
     player_autocomplete,
     resolve_clan,
 )
+from clashhero.utils.seasons import legend_day_bounds
 from clashhero.utils.style import ICONS, SEP, chip, chip_width, fail_embed, list_embeds, ok_embed
 
 log = logging.getLogger(__name__)
 
 LOOP_MINUTES = 5
+SIGNUP_LOOKUP_DAYS = 45  # how long after signing up a player's ranked weeks are looked up ahead of time
+LOOK_UP_AT_ONCE = 25  # players per run of the loop
+# How long after a legend day begins that waits: the ranks at the reset need the game's API first.
+LOOK_UP_AFTER = timedelta(hours=1)
 DEFAULT_SUGGEST_SIZE = 15
 MAX_MIN_HEROES = 1000  # a maxed account has 510 hero levels (Dec 2026), and updates add more
 ROSTER_OPTION = "Which roster"
@@ -383,7 +389,7 @@ class Rosters(BaseCog):
     @tasks.loop(minutes=LOOP_MINUTES)
     async def roster_loop(self) -> None:
         now = datetime.now(UTC)
-        for step in (self.run_autopings, self.close_deadlines, self.refresh_posts):
+        for step in (self.run_autopings, self.close_deadlines, self.refresh_posts, self.look_up_ranked):
             try:
                 await step(now)
             except Exception:
@@ -416,6 +422,15 @@ class Rosters(BaseCog):
     async def close_deadlines(self, now: datetime) -> list[int]:
         """Close rosters whose signup deadline has passed (their posts lose the buttons)."""
         return await views.close_past_deadlines(self.bot, now)
+
+    async def look_up_ranked(self, now: datetime) -> None:
+        """Look up what's missing of recent signups' ranked weeks, some players at a time: a suggestion then
+        needn't wait for it, and the game only has the battles of a player's last two tournaments."""
+        if not self.bot.clash_ready or self.bot.collector.in_maintenance:
+            return
+        if now >= legend_day_bounds(now)[0] + LOOK_UP_AFTER:
+            tags = await repo.recent_signups(self.db, now - timedelta(days=SIGNUP_LOOKUP_DAYS))
+            await self.bot.ranked_lookup.fill_gaps(tags, weeks_repo.DEFAULT_WEEKS, now, limit=LOOK_UP_AT_ONCE)
 
     async def refresh_posts(self, now: datetime) -> int:
         """Re-render roster posts whose content changed (Town Halls, names, players leaving)."""
@@ -991,6 +1006,7 @@ class Rosters(BaseCog):
         rotators="CWL only: the next best, in the team but not on day 1 (default: 2 for every 15)",
         substitutes="How many backups; in CWL only who can't do all 7 days (default: 3 in CWL, otherwise 5)",
         cwl_seasons=f"How many recent CWL seasons to look at (default: {scoring.DEFAULT_CWL_SEASONS})",
+        ranked_weeks=f"How many weeks of ranked attacks to look at (default: {weeks_repo.DEFAULT_WEEKS})",
         preset="Try a preset for this run only (default: the roster's own weights)",
         apply="Put the picks into the lineup's groups; asks first (Roster Managers only; default: no)",
     )
@@ -1004,6 +1020,7 @@ class Rosters(BaseCog):
         rotators: app_commands.Range[int, 0, 20] | None = None,
         substitutes: app_commands.Range[int, 0, 20] | None = None,
         cwl_seasons: app_commands.Range[int, 1, 12] = scoring.DEFAULT_CWL_SEASONS,
+        ranked_weeks: app_commands.Range[int, 1, weeks_repo.MOST_WEEKS] = weeks_repo.DEFAULT_WEEKS,
         preset: app_commands.Choice[str] | None = None,
         apply: bool = False,
     ) -> None:
@@ -1023,7 +1040,7 @@ class Rosters(BaseCog):
         substitutes = min((3 if cwl else 5) if substitutes is None else substitutes, room)
         setting = weights.preset_setting(preset.value) if preset else weights.scoring_setting(row)
         color = (await make_embed(self.bot, interaction.guild_id)).color
-        asked = _Asked(size, rotators, substitutes, cwl_seasons, setting, color)
+        asked = _Asked(size, rotators, substitutes, cwl_seasons, ranked_weeks, setting, color)
         result, show = await asked.look(self.bot, row)
         embeds = show(is_manager)
         if not (apply or is_manager):
@@ -1607,6 +1624,7 @@ class _Asked:
     rotators: int | None  # on a CWL roster
     substitutes: int
     cwl_seasons: int
+    ranked_weeks: int
     setting: weights.ScoringSetting
     color: discord.Color | None
 
@@ -1620,6 +1638,7 @@ class _Asked:
             rotators=self.rotators,
             substitutes=self.substitutes,
             cwl_seasons=self.cwl_seasons,
+            ranked_weeks=self.ranked_weeks,
             setting=self.setting,
             now=datetime.now(UTC),
         )
@@ -1640,6 +1659,8 @@ class _Asked:
                 picked=s.picked,
                 show_scoring=manager,
                 cwl_unanswered=s.cwl_unanswered,
+                ranked_weeks=s.ranked_weeks,
+                ranked_unanswered=s.ranked_unanswered,
             )
 
         return s, show
@@ -1747,7 +1768,7 @@ class _SuggestLineup(views.SuggestView):
             return
         now, show = await self.asked.look(interaction.client, roster)
         if _places(now) != _places(self.suggestion):
-            text = f"{ICONS['warning']} Nothing was posted: the roster changed since you opened this."
+            text = f"{ICONS['warning']} Nothing was posted: the suggestion has changed since you opened it."
             if now.ranked:
                 text += f" Look at the new suggestion, then press **{SHARE}** again."
             await self._replace(interaction, self.asked, now, show, text)

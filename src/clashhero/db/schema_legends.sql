@@ -40,3 +40,16 @@ CREATE TABLE IF NOT EXISTS legend_reminders_sent (
     period TEXT    NOT NULL,          -- the legend day or the ranked week's start (YYYY-MM-DD)
     PRIMARY KEY (sub_id, period)
 );
+
+-- Players' weekly ranked tournaments (Monday 05:00 UTC to Monday): the league they were in, noted with
+-- every read of a player, or looked up at the game for a suggested lineup (repos/ranked_weeks.py). The
+-- attacks are by the game's own log, for what the bot's record of them (legend_events) lacks.
+CREATE TABLE IF NOT EXISTS ranked_weeks (
+    player_tag       TEXT NOT NULL,
+    week             TEXT NOT NULL,   -- its Monday, "2026-12-21"
+    league           TEXT,            -- NULL: the game doesn't say
+    league_asked_at  TEXT,            -- when the game was asked for a past week's league
+    attacks          TEXT,            -- JSON: [legend day, stars, destruction] each; NULL: not looked up
+    attacks_asked_at TEXT,
+    PRIMARY KEY (player_tag, week)
+);

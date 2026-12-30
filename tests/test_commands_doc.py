@@ -64,7 +64,7 @@ def test_links_to_a_heading_in_the_guides_lead_to_one():
 async def test_renamed_options_show_their_discord_name():
     page = await build()
     assert "`/autoboard create <board> <schedule> [channel] [clans] [time] " in page  # renamed from `at`
-    assert "[cwl_seasons] [scoring] [apply]`" in page  # /roster suggest, renamed from `preset`
+    assert "[cwl_seasons] [ranked_weeks] [scoring] [apply]`" in page  # /roster suggest, renamed from `preset`
 
 
 async def test_bases_commands_are_listed():

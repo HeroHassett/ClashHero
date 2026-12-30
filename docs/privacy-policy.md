@@ -4,10 +4,11 @@ title: ClashHero Privacy Policy
 
 # ClashHero Privacy Policy
 
-**Effective date:** December 29, 2026
+**Effective date:** December 30, 2026
 
-**What changed:** when a server's managers ask for a suggested roster lineup, the bot can now look up Clan
-War League results of the signups that it didn't record itself, in ClashKing's public archive.
+**What changed:** for suggested roster lineups, the bot can now look up results of players who signed up
+that it didn't record itself: Clan War League results in ClashKing's public archive, and past ranked
+leagues and attacks in the game's own API. It also keeps which ranked league players were in each week.
 
 ClashHero ("the bot", "we", "us") is a Discord bot that helps people run Clash of Clans clans. It is
 operated by the ClashHero Team (Alex Hassett). This policy explains what data the bot collects, why, how long it is
@@ -22,8 +23,8 @@ kept, and how you can see or delete it. Questions or requests: **[clashherobot@g
   that data or takes your ID off it.
 - When ClashHero is removed from a server, everything set up there is deleted. Linked accounts and
   alerts sent to your own DMs are yours, not the server's, so they stay (see section 4).
-- All game data comes from the official Clash of Clans API. ClashHero never signs in to anyone's game
-  account.
+- Game data comes from the official Clash of Clans API, and some Clan War League results from ClashKing's
+  public archive. ClashHero never signs in to anyone's game account.
 
 ## 1. Data we collect
 
@@ -57,7 +58,10 @@ leaderboards include players whom nobody linked and no server tracks. For those 
 tag, country, league, ranks and trophies. It only has their name if it knows them from a battle or a
 clan it tracks.
 
-When managers ask for a suggested roster lineup, the bot looks up finished Clan War League seasons that
+For players who signed up for a roster, the bot also reads which ranked league they played in during past
+weeks, and the attacks of their last two ranked tournaments: the day, stars and destruction of each.
+
+When somebody asks for a suggested roster lineup, the bot looks up finished Clan War League seasons that
 players who signed up fought in clans it didn't follow at the time. These results come from
 [ClashKing](https://clashk.ing), a public archive of Clash of Clans wars: the clan they played for, its
 league, and the stars, destruction and Town Hall of each of their attacks.
@@ -180,7 +184,7 @@ We never sell, rent or trade data.
 | Base images | Until the base is deleted or the bot is removed from the server |
 | Push events, with their players, decisions and posted winners | About 13 months, or until the server's managers delete them or the bot is removed from the server |
 | Hourly activity estimates | 90 days |
-| War, raid, legend, Clan Games, season, CWL star and membership history, and looked-up Clan War League results | About 13 months |
+| War, raid, legend, Clan Games, season, CWL star and membership history, ranked leagues by week, and looked-up Clan War League and ranked results | About 13 months |
 | The game's top 200 at the end of each day | About 13 months |
 | ClashHero's daily Legend League I ranking | 62 days |
 | The game's leaderboards as last read | Until the next read replaces them. If the game stops publishing a country's leaderboard, the last one is deleted after about 30 days |

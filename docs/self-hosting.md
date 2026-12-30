@@ -31,8 +31,8 @@ You'll need:
 
 ## 2. Get Clash of Clans API access
 
-Sign up at <https://developer.clashofclans.com>. ClashHero only uses the official API and never
-signs in to a game account. Then choose one:
+Sign up at <https://developer.clashofclans.com>. ClashHero uses the official API and never signs in to a
+game account. Then choose one:
 
 - **Developer login (recommended).** Put the developer-portal email and password in `COC_EMAIL`
   and `COC_PASSWORD`. The bot creates an API key for whatever IP it runs on, so a changing home IP

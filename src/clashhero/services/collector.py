@@ -34,7 +34,7 @@ import coc
 from discord.ext import tasks
 
 from clashhero import events as ev
-from clashhero.repos import cwl_bases, cwl_stars, ranks
+from clashhero.repos import cwl_bases, cwl_stars, ranked_weeks, ranks
 from clashhero.repos.push_events import history_start
 from clashhero.repos.war import (
     cwl_is_over,
@@ -401,6 +401,7 @@ class Collector:
         self._rises: dict[str, tuple[datetime, datetime]] = {}
         self._attack_counted: dict[str, datetime] = {}
         self._player_seen: dict[str, datetime] = {}  # when each player's snapshot was taken
+        self._week_noted: dict[str, tuple[str, str | None]] = {}  # (ranked week, league) as last stored
         self._player_sources: dict[str, PlayerSource] = {}
         self._saved: dict[str, bytes] = {}  # digest of each snapshot as last written
         self._member_league: dict[str, tuple[str | None, datetime]] = {}  # league in the latest clan read
@@ -1161,8 +1162,11 @@ class Collector:
             attacked = False  # if they did, the log's next read, minutes from now, tells
         elif old is not None and seen is not None:
             attacked = await self._attack_behind_rise(old, new, now, seen)
+        week = (ranked_week(now).id, new.league)
         async with self._storing_player(tag, before) as events:
             await self._store_player(new, now)
+            if new.league and self._week_noted.get(tag) != week:
+                await ranked_weeks.note_league(self.db, tag, *week)
             played = False
             if old is not None:
                 played = await self._apply_player_diff(
@@ -1185,6 +1189,7 @@ class Collector:
                 await self._save_snapshot(f"battles:{tag}", self._battle_cursors[tag].to_json(), now)
         self._players[tag] = new
         self._player_seen[tag] = now
+        self._week_noted[tag] = week
         self._active.discard(tag)
         for event in dated(events, seen, now):
             self.dispatch(event)

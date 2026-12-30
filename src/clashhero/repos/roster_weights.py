@@ -28,7 +28,7 @@ EXPLAIN = {
     "war": "Average attack in regular wars of the last 180 days: stars, destruction, and the Town Hall hit",
     "strength": "Town Hall, hero levels against the max, and not rushed",
     "reliability": "Attacks used out of attacks available (a missed CWL hit counts double)",
-    "legend": "Average ranked attack of the last 30 days: stars, destruction, and how high the league was",
+    "legend": "Average ranked attack in recent weeks: stars, destruction, and how high the league was",
     "home": "In the roster's clan now, and for how long",
     "activity": "Days since last seen",
 }

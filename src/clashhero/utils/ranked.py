@@ -84,6 +84,15 @@ def tier_number(name: str | None) -> int | None:
     return _TIER_INDEX.get(_key(name)) if name else None
 
 
+FIRST_TIER_ID = 105000000  # the API's id of "Unranked"; the leagues above it count up from there
+
+
+def league_by_id(tier_id: int) -> str | None:
+    """The league with this id, for answers that don't name it; None when it isn't in the list."""
+    n = tier_id - FIRST_TIER_ID
+    return LEAGUE_TIERS[n] if 0 <= n < len(LEAGUE_TIERS) else None
+
+
 def trophy_order(league: str | None, trophies: int | None) -> tuple[int, int]:
     """Sort key for players as the game lists them, best first: by league, then by trophies. Below
     Legend League I trophies count from 0 every week, so they only compare within a league. Players

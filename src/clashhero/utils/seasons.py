@@ -112,6 +112,11 @@ def ranked_week(now: datetime | None = None) -> Window:
     return Window(id=start.date().isoformat(), start=start, end=start + WEEK)
 
 
+def monday_of(legend_day: str) -> str:
+    """The id of the weekly ranked tournament a legend day is in."""
+    return ranked_week(datetime.fromisoformat(f"{legend_day}T12:00:00+00:00")).id
+
+
 def in_ranked_week(legend_day: str) -> bool:
     """Whether a past legend day is in the ranked week that's on. Players change leagues when the next
     one starts, so what's stored of them tells the league they were in on that day."""
