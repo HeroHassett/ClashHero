@@ -340,6 +340,12 @@ ONE_TIME_FIXES = (
     "WHERE roster_id IN (SELECT roster_id FROM rotators_fix) "
     "AND group_id IN (SELECT id FROM roster_groups WHERE managers_only = 1)",
     "DROP TABLE rotators_fix",
+    # Attacks in wars didn't count as a sign of life: players who only did that seemed gone for days. (An
+    # attack that was first seen after its war was over was made before the end.)
+    "UPDATE players SET last_seen = a.at FROM (SELECT x.attacker_tag AS tag, "
+    "MAX(MIN(x.seen_at, w.end_time)) AS at FROM war_attacks x JOIN wars w ON w.id = x.war_id "
+    "WHERE x.is_opponent = 0 GROUP BY x.attacker_tag) a "
+    "WHERE a.tag = players.player_tag AND a.at > COALESCE(players.last_seen, '')",
 )
 
 

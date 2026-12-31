@@ -289,7 +289,7 @@ def has_activity(
     Donating and joining a clan aren't looked at here: the clan's own read notes them. Leaving one can
     be a kick, and leaves the war preference unknown. ``attacked``: whether their battle log shows a new
     attack (None: it can't tell). It decides alone, as it may show an attack minutes after the win
-    counter does. Without it a win counts, and in Legend I a trophy gain: below, defenses gain trophies
+    counters do. Without it a win counts, and in Legend I a trophy gain: below, defenses gain trophies
     too. A gain across a daily reset (``across_reset``) doesn't: Monday's lifts whoever is under 5000."""
     if old.name != new.name:
         return True
@@ -301,6 +301,8 @@ def has_activity(
         return attacked
     if new.attack_wins > old.attack_wins:
         return True
+    if None not in (old.battles_won, new.battles_won) and new.battles_won > old.battles_won:
+        return True  # regular battles: the game's count of wins has only the ranked ones
     legend = is_legend_one(old.league) and is_legend_one(new.league)
     return legend and not across_reset and new.trophies > old.trophies
 

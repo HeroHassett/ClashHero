@@ -315,6 +315,57 @@ async def test_attacks_found_in_one_check_each_carry_the_score_they_left(setup):
     assert wars[-1] == dict(await bot.db.fetchone("SELECT * FROM wars"))
 
 
+async def signs_of(db, tag="#A"):
+    """(activity counted, whether it's also when they were last seen)"""
+    counted = await db.fetchval("SELECT SUM(count) FROM activity WHERE player_tag = ?", (tag,))
+    return counted or 0, await db.fetchval("SELECT last_seen FROM players WHERE player_tag = ?", (tag,))
+
+
+async def test_an_attack_in_a_war_shows_that_somebody_was_online(setup):
+    """Also one without new stars: nothing in the player's own numbers tells of it."""
+    bot, coc, col = setup
+    await bot.db.execute(
+        "INSERT INTO players (player_tag, name, updated_at) VALUES ('#A', 'Alice', ''), ('#X', 'Xeno', '')"
+    )
+    coc.war = war_obj("inWar", [])
+    await col._poll_war("#C", NOW)
+    coc.war = war_obj("inWar", [attack(1, 0), attack(2, 3, attacker="#X", defender="#A")])
+    await col._poll_war("#C", NOW)
+    await col._poll_war("#C", NOW + timedelta(minutes=2))
+    assert await signs_of(bot.db) == (1, NOW.isoformat())
+    assert await signs_of(bot.db, "#X") == (0, None)  # the other clan's
+
+
+async def test_attacks_from_before_the_first_look_at_a_war_say_nothing_about_now(setup):
+    bot, coc, col = setup
+    await bot.db.execute("INSERT INTO players (player_tag, name, updated_at) VALUES ('#A', 'Alice', '')")
+    coc.war = war_obj("inWar", [attack(1, 3)])  # its battle day began hours ago
+    await col._poll_war("#C", NOW)
+    assert await signs_of(bot.db) == (0, None)
+
+
+@pytest.mark.parametrize("war_first", [True, False])
+async def test_the_stars_of_a_war_attack_arent_a_second_sign_of_life(setup, war_first):
+    """The attack is in the war and in the player's war stars; which of them is read first varies."""
+    bot, coc, col = setup
+    coc.players["#A"] = player_obj()
+    await col._poll_player("#A", NOW)
+    coc.war = war_obj("inWar", [])
+    await col._poll_war("#C", NOW)
+    coc.war = war_obj("inWar", [attack(1, 3)])
+    coc.players["#A"] = player_obj(war_stars=13)
+    polls = [
+        col._poll_war("#C", NOW + timedelta(minutes=2)),
+        col._poll_player("#A", NOW + timedelta(minutes=3)),
+    ]
+    for poll in polls if war_first else reversed(polls):
+        await poll
+    assert (await signs_of(bot.db))[0] == 1
+    coc.war = war_obj("inWar", [attack(1, 3), attack(2, 1)])
+    await col._poll_war("#C", NOW + timedelta(minutes=8))
+    assert (await signs_of(bot.db))[0] == 2
+
+
 async def test_a_single_new_attack_keeps_the_games_score(setup):
     bot, coc, col = setup
     coc.war = war_obj("inWar", [])
@@ -1400,6 +1451,18 @@ async def test_a_raid_weekend_read_on_demand_is_as_the_game_has_it_now(setup):
     await col._poll_raid("#C")
     game.logs["#C"] = [raid_obj(1)]
     assert await col.refresh_raids_now(["#C"]) and await raids_of(bot.db) == [("#C", "ongoing", 1)]
+
+
+async def test_attacks_in_a_raid_weekend_show_that_somebody_was_online(setup):
+    bot, coc, col = setup
+    await bot.db.execute("INSERT INTO players (player_tag, name, updated_at) VALUES ('#A', 'Alice', '')")
+    game = RaidLogs(coc, C=[raid_obj(2)])
+    await col._poll_raid("#C")  # made some time before the first look
+    assert await signs_of(bot.db) == (0, None)
+    game.logs["#C"] = [raid_obj(4)]
+    await col.refresh_raids_now(["#C"])
+    counted, last_seen = await signs_of(bot.db)
+    assert counted == 1 and last_seen
 
 
 async def test_a_raid_weekend_read_on_demand_isnt_repeated_to_the_next_cycle(setup):
