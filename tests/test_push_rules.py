@@ -313,6 +313,66 @@ def test_the_leaders_decision_beats_every_rule():
     assert status(left(LAST_GAP[1]), decision="skip", **unseen) == (OUT, "decision", 27, 1, 0)
 
 
+def rule_states(*moves, days=14, in_clan=True, **seen):
+    """How a player with these moves stands with the days and with the last reset."""
+    alice = Entrant("#A", "Alice", moves, in_clan)
+    got = rules.attendance(push(days), facts(alice, **seen), alice)
+    return rules.rule_states(push(days), list(got.values()))
+
+
+def test_every_rule_of_the_clan_is_judged_by_itself():
+    kept, broken, reachable, unknown = rules.KEPT, rules.BROKEN, rules.REACHABLE, rules.UNKNOWN
+    assert rule_states() == (kept, kept)
+    assert rule_states(joined(dec(20, 12)), left(dec(24, 12)), in_clan=False) == (broken, broken)
+    assert rule_states(left(END), in_clan=False) == (kept, broken)
+    assert rule_states(joined(dec(20, 12))) == (broken, kept)
+    assert rule_states(joined(dec(14, 12)), as_of=dec(20)) == (reachable, kept)
+    assert rule_states(joined(dec(15, 12)), as_of=dec(20)) == (broken, kept)  # 13 at most
+    assert rule_states(known_from=dec(16), gaps=[LAST_GAP]) == (unknown, kept)
+    assert rule_states(left(LAST_GAP[1]), known_from=dec(16), gaps=[LAST_GAP]) == (unknown, unknown)
+    assert rule_states(joined(dec(27, 12)), days=0) == (kept, kept)
+
+
+def test_a_players_status_follows_from_the_rules():
+    """Out as soon as one is broken, and up to the leaders while one can't be told."""
+    random.seed(7)
+    for _ in range(400):
+        moments = sorted(random.sample(range(1, 28 * 24), random.randint(0, 5)))
+        first = random.random() < 0.5
+        moves = [Move(first ^ bool(i % 2), SEASON.start + HOUR * h) for i, h in enumerate(moments)]
+        days, as_of = random.choice([0, 5, 14, 28]), dec(random.randint(2, 28))
+        seen = {
+            "as_of": as_of,
+            "known_from": random.choice([SEASON.start, dec(9)]),
+            "known_until": as_of + HOUR,
+            "gaps": [LAST_GAP],
+            "in_clan": moves[-1].joined if moves else first,
+        }
+        enough, there = rule_states(*moves, days=days, **seen)
+        got = status(*moves, days=days, **seen)[0]
+        if rules.BROKEN in (enough, there):
+            assert got == OUT
+        elif rules.UNKNOWN in (enough, there):
+            assert got == ASK
+        else:
+            assert got == COUNTS
+
+
+def test_the_place_a_player_who_is_out_would_have():
+    alice = Entrant("#A", "Alice", in_clan=True, rank=1, trophies=5500)
+    late = Entrant("#L", "Late", (joined(dec(20, 12)),), True, rank=2, trophies=5400)
+    skipped = Entrant("#S", "Skipped", in_clan=True, rank=3, trophies=5300, decision=SKIP)
+    low = Entrant("#N", "Not ranked", in_clan=True)
+    event = push(14, [(1, 1, 50), (2, 3, 20)])
+    known = facts(skipped, late, alice, low)
+    assert [x.entrant.tag for x in rules.evaluate(event, known).running] == ["#A"]
+    line = rules.if_counted(event, known, late)
+    assert (line.place, line.place_prize) == (2, dollars(20))
+    assert rules.if_counted(event, known, skipped).place == 2  # Late is still out
+    assert rules.if_counted(event, known, alice).place == 1  # nothing changes for who counts
+    assert rules.if_counted(event, known, low) is None
+
+
 # ------------------------------------------------------------------ prizes
 
 GOLD_PASS = (Part(text="Gold Pass"),)

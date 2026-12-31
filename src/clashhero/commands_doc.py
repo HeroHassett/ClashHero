@@ -85,6 +85,7 @@ FIRST = (
     "track add",
     "pushevent create",
     "pushevent results",
+    "pushevent place",
     "war current",
     "war remaining",
     "stats attacks",

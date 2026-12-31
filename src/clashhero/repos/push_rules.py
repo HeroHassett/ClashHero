@@ -26,6 +26,8 @@ OPEN_AFTER = timedelta(days=50)
 
 COUNT, SKIP = "count", "skip"  # a leaders' decision about a player
 COUNTS, ASK, OUT = "counts", "ask", "out"  # what a player's status comes to
+# How a player stands with one rule. Reachable: not yet, but the resets still to come are enough.
+KEPT, REACHABLE, BROKEN, UNKNOWN = "kept", "reachable", "broken", "unknown"
 
 
 @dataclass(frozen=True)
@@ -258,26 +260,41 @@ def attendance(event: PushEvent, facts: Facts, entrant: Entrant) -> dict[datetim
     }
 
 
+def rule_states(event: PushEvent, seen: Sequence[bool | None]) -> tuple[str, str]:
+    """How a player stands with the event's two rules about the clan: enough daily resets there, and the
+    last one so far. ``seen``: whether they were there at each reset so far (``attendance``)."""
+    days, unseen, left = seen.count(True), seen.count(None), len(resets(event.season)) - len(seen)
+    if days >= event.days_required:
+        enough = KEPT
+    elif days + left >= event.days_required:
+        enough = REACHABLE
+    elif days + unseen + left >= event.days_required:
+        enough = UNKNOWN
+    else:
+        enough = BROKEN
+    return enough, {True: KEPT, False: BROKEN, None: UNKNOWN}[seen[-1]]
+
+
 def status_of(event: PushEvent, facts: Facts, entrant: Entrant) -> tuple[str, str, int, int, int]:
     """(status, why, days, unseen, left) as in a :class:`Line`, as of ``facts.as_of`` (there has to be
     one). The order of the checks matters: leaders are only asked about someone who may qualify."""
     seen = list(attendance(event, facts, entrant).values())
-    days, unseen, left = seen.count(True), seen.count(None), len(resets(event.season)) - len(seen)
+    enough, there = rule_states(event, seen)
     if entrant.decision == COUNT:
         status, why = COUNTS, "decision"
     elif entrant.decision == SKIP:
         status, why = OUT, "decision"
-    elif days + unseen + left < event.days_required:
+    elif enough == BROKEN:
         status, why = OUT, "days"
-    elif seen[-1] is False:
+    elif there == BROKEN:
         status, why = OUT, "left"
-    elif seen[-1] is None:
+    elif there == UNKNOWN:
         status, why = ASK, "unseen"
-    elif days + left < event.days_required:
+    elif enough == UNKNOWN:
         status, why = ASK, "days_unseen"
     else:
         status, why = COUNTS, ""
-    return status, why, days, unseen, left
+    return status, why, seen.count(True), seen.count(None), len(resets(event.season)) - len(seen)
 
 
 def evaluate(event: PushEvent, facts: Facts, undecided: Literal["keep", "skip"] = "keep") -> Standings:
@@ -305,6 +322,14 @@ def evaluate(event: PushEvent, facts: Facts, undecided: Literal["keep", "skip"] 
             )
         lines.append(line)
     return Standings(tuple(lines), tuple(e for e in facts.entrants if e.rank is None))
+
+
+def if_counted(event: PushEvent, facts: Facts, entrant: Entrant) -> Line | None:
+    """The place and the prizes a player would have if they counted, whatever the rules or the leaders say.
+    None: they have no rank."""
+    entrants = [replace(e, decision=COUNT) if e.tag == entrant.tag else e for e in facts.entrants]
+    lines = evaluate(event, replace(facts, entrants=tuple(entrants))).lines
+    return next((x for x in lines if x.entrant.tag == entrant.tag), None)
 
 
 def outside(event: PushEvent, facts: Facts) -> Standings:

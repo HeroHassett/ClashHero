@@ -387,6 +387,8 @@ def standings_embed(
     elif standings.running and facts.known_from > resets(event.season)[0]:
         since = ts(facts.known_from, "d")
         notes.append(f"-# Days are counted from {since}, when the bot started to read this clan.")
+    if event.public and facts.as_of is not None:  # elsewhere it only answers the leaders
+        notes.append("-# One player's place, or why they don't count: `/pushevent place`")
     if standings.running:
         rest = sum(len(x) + 1 for x in (*lines, *notes))
         limit = min(DESCRIPTION, room - len(e)) - rest
@@ -600,19 +602,23 @@ def _undecided_line(event: PushEvent, x: Line, name: Naming) -> str:
     return _entry(f"{name(x.entrant)}{SEP}would be {_placed(x)}\n{_seen(event, x)}", x.entrant)
 
 
-def _unread(event: PushEvent, facts: Facts, standings: Standings) -> list[str]:
-    """The resets that keep the undecided undecided: ``/clan history`` can't tell about them either."""
-    seen = [attendance(event, facts, x.entrant) for x in standings.undecided]
-    days = [reset for reset in seen[0] if any(s[reset] is None for s in seen)]
+def _when(days: Sequence[datetime]) -> str:
+    """Daily resets as dates, those in a row from the first to the last."""
     runs = [[days[0], days[0]]]
     for reset in days[1:]:
         if reset - runs[-1][1] == DAY:
             runs[-1][1] = reset
         else:
             runs.append([reset, reset])
-    when = ", ".join(ts(a, "d") if a == b else f"{ts(a, 'd')} – {ts(b, 'd')}" for a, b in runs)
+    return ", ".join(ts(a, "d") if a == b else f"{ts(a, 'd')} – {ts(b, 'd')}" for a, b in runs)
+
+
+def _unread(event: PushEvent, facts: Facts, standings: Standings) -> list[str]:
+    """The resets that keep the undecided undecided: ``/clan history`` can't tell about them either."""
+    seen = [attendance(event, facts, x.entrant) for x in standings.undecided]
+    days = [reset for reset in seen[0] if any(s[reset] is None for s in seen)]
     return [
-        f"The bot wasn't reading the clan at {plural(len(days), 'daily reset')}: {when}.",
+        f"The bot wasn't reading the clan at {plural(len(days), 'daily reset')}: {_when(days)}.",
         "Ask the players or another leader: `/clan history` doesn't know either.",
     ]
 

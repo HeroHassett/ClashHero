@@ -231,7 +231,7 @@ def test_an_undecided_player_keeps_their_place_and_shows_what_is_at_stake():
 def test_a_clan_added_during_the_season_says_from_when_the_days_are_counted():
     e = standings(event(), facts(ALICE, known_from=LATE_START))
     note = f"-# Days are counted from {ts(LATE_START, 'd')}, when the bot started to read this clan."
-    assert e.description.endswith(note)
+    assert note in e.description.split("\n")
     e = standings(event(), facts(GONE, LOW, known_from=LATE_START))  # no table: nothing to explain
     assert "Nobody in the event qualifies so far." in e.description and "Days are" not in e.description
 
@@ -336,6 +336,15 @@ def test_the_rules_of_a_season_with_one_cwl():
     points = rules(event(season=november, cwl_check=True))
     assert "A missed attack in December's CWL, on any of your accounts, can still cost a prize." in points
     assert "Prizes are paid after December's CWL." in points
+
+
+def test_the_standings_say_how_to_look_up_a_player():
+    """Not where only the leaders get an answer, nor before there are places."""
+    hint = "`/pushevent place`"
+    shown = standings(event(), facts(ALICE)).description
+    assert shown.split("\n")[-1].startswith("-# ") and hint in shown.split("\n")[-1]
+    assert hint not in standings(event(channel_id=200), facts(ALICE)).description
+    assert hint not in text_of(standings(event(), facts(ALICE, as_of=None), SEASON.start))
 
 
 def test_the_leaders_note_has_a_section_of_its_own():

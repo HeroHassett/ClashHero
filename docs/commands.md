@@ -174,6 +174,7 @@ New to this? The [Push event guide](push-event-guide.md) goes through it step by
 | --- | --- |
 | `/pushevent create <leaders_channel> [channel] [clan] [season] [players] [cwl_check]` | 🔒 Set up prizes for a season's best finishes in the clan |
 | `/pushevent results [event]` | 🔒 Who won what, who didn't qualify and why (only you see it) |
+| `/pushevent place <player> [event]` | A player's place and prize, or every rule they broke (only you see it) |
 | `/pushevent add <players> [event]` | 🔒 Add players to a push event |
 | `/pushevent decide <player> <decision> [reason] [event]` | 🔒 Count or skip a player, whatever the rules say |
 | `/pushevent delete [event]` | 🔒 Delete a push event and its standings post |
