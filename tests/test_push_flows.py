@@ -3416,7 +3416,7 @@ async def test_standings_somebody_cant_read_arent_told_to_them(world):
     assert "Bob" in answer(await world.run("place", "Bob"))[0]
     with pytest.raises(ResolveError, match="no push event here that you can look up. Ask a leader."):
         await world.run("place", "Bob", user=PLAYER)
-    with pytest.raises(ResolveError, match="Pick a push event from the list"):
+    with pytest.raises(ResolveError, match="I can't find that push event"):
         await world.run("place", "Bob", user=PLAYER, event=str(eid))
     assert "Bob" in answer(await world.run("place", "Bob", user=77))[0]
     world.bot.channels.pop(world.post.id)  # deleted
@@ -3473,9 +3473,10 @@ async def test_archived_threads_are_all_asked_about_at_once(world, monkeypatch):
 
 async def test_a_player_who_has_to_wait_for_discord_isnt_told_the_event_is_missing(world, monkeypatch):
     await _ask_about_archived_threads(world, monkeypatch, answers=False)
-    for event in (None, "1"):
-        with pytest.raises(ResolveError, match="Discord didn't answer in time"):
-            await world.run("place", "Bob", user=PLAYER, event=event)
+    with pytest.raises(ResolveError, match="Discord didn't answer in time"):
+        await world.run("place", "Bob", user=PLAYER)
+    with pytest.raises(ResolveError, match="or try again in a moment"):  # nor that there's a hidden one
+        await world.run("place", "Bob", user=PLAYER, event="1")
     assert await cog_mod.event_autocomplete(world.act(PLAYER), "") == []
     assert "Bob" in answer(await world.run("place", "Bob", event="1"))[0]  # leaders don't have to wait
 

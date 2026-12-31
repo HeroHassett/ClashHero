@@ -13,7 +13,7 @@ import json
 import logging
 import weakref
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
@@ -22,7 +22,7 @@ import discord
 from discord.utils import escape_markdown
 
 from clashhero.cogs import _push_embeds as posts
-from clashhero.cogs._base import check_can_post, post_here, rights_in, send_error
+from clashhero.cogs._base import check_can_post, post_here, readable, send_error
 from clashhero.cogs._roster_views import ChannelPicker, EphemeralView, md_name, names_text
 from clashhero.repos import push_events as repo
 from clashhero.repos.push_rules import (
@@ -67,7 +67,7 @@ DRAFTS = 100  # filled-in forms kept in memory
 EVERYONE, LEGEND_ONE = "everyone", "legend"  # whom the list of a new event can start with
 GONE = "That push event no longer exists."
 CHANGED = "The results have changed since you opened them."
-CHECK_AGAIN = f"{CHANGED} Check them, then press the button again."
+CHECK_AGAIN = f"{CHANGED} Check them, then use the buttons below."
 SHARED = (
     "Posted the full results in this channel.\nThat message stays as it is: if something changes, delete it "
     "and run `/pushevent results` again to post a new one."
@@ -553,19 +553,6 @@ async def read_form(bot, guild, event: PushEvent, text: FormText, now: datetime)
     if (await readable(bot, [event.leaders_channel_id], guild.default_role)).get(event.leaders_channel_id):
         warnings.append(f"Everyone can read <#{event.leaders_channel_id}>, where the leaders' results go.")
     return Setup(event, text, tuple(listed), tuple(problems), tuple(warnings)), r
-
-
-async def readable(bot, channel_ids: Iterable[int], who: discord.Member | discord.Role) -> dict[int, bool]:
-    """Whether a member, or everyone with a role, can read each of these channels and threads. One that
-    Discord didn't tell about in time is left out. A private thread is only for those who were added to it,
-    wherever it is: the bot takes nobody for one of them."""
-
-    def can(channel) -> bool:
-        private = isinstance(channel, discord.Thread) and channel.is_private()
-        return not private and channel.permissions_for(who).view_channel
-
-    rights = await rights_in(bot, channel_ids)
-    return {c: there is not None and can(there[0]) for c, there in rights.items()}
 
 
 def _warnings(r: Reading, repeated: Sequence[str], now: datetime, *, new: bool) -> list[str]:
