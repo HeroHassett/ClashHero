@@ -685,6 +685,7 @@ async def test_retention_forgets_who_was_fine_with_the_leaders_and_left(db):
         "#JUSTLEFT": [("leave", 100), ("join", 99), ("leave", 59)],
         "#BACK": [("leave", 100), ("join", 99)],
         "#UNSEEN": [("leave", 100)],
+        "#TOOLATE": [("leave", 100)],
         "#ALWAYS": [],
     }
     for tag, events in moves.items():
@@ -696,11 +697,16 @@ async def test_retention_forgets_who_was_fine_with_the_leaders_and_left(db):
             )
         for what in ("all", "join"):
             await requirements.skip(db, 1, "#2PP", [tag], what, None, 7, NOW - timedelta(days=299))
-    # Back since then, which the bot missed: they left before the leaders said so.
-    await requirements.skip(db, 1, "#2PP", ["#UNSEEN"], "join", None, 7, NOW - timedelta(days=99))
-    assert (await privacy.purge_old_data(db, NOW)).rows == {"clan_requirement_skips": 1}
-    rows = await db.fetchall("SELECT what FROM clan_requirement_skips WHERE player_tag = '#GONE'")
-    assert [r["what"] for r in rows] == ["all"]
+    # The leaders said so right after they had left. One of them has come back since, which the bot missed.
+    await requirements.skip(db, 1, "#2PP", ["#UNSEEN", "#TOOLATE"], "join", None, 7, NOW - timedelta(days=99))
+    await db.execute(
+        "INSERT INTO players (player_tag, name, clan_tag, updated_at) VALUES ('#UNSEEN', 'Una', '#2PP', ?)",
+        (NOW.isoformat(),),
+    )
+    assert (await privacy.purge_old_data(db, NOW)).rows == {"clan_requirement_skips": 2}
+    for tag in ("#GONE", "#TOOLATE"):
+        rows = await db.fetchall("SELECT what FROM clan_requirement_skips WHERE player_tag = ?", (tag,))
+        assert [r["what"] for r in rows] == ["all"]
 
 
 async def test_the_cleanup_keeps_what_last_seasons_report_needs(db):
