@@ -140,6 +140,8 @@ WAR_OVERDUE_AFTER = timedelta(minutes=1)
 CWL_ANSWER_REPEATS = timedelta(minutes=10)
 # How long a battle day's start is news (the logs say the same), and with it the attacks made since.
 BATTLE_DAY_NEWS = timedelta(minutes=30)
+# An attack in a war shows in the war and in the player's own numbers at most this far apart.
+SAME_ATTACK = timedelta(minutes=10)
 # When a war was last read matters for the attacks found next, until nobody is told about them any more.
 WAR_SEEN_KEPT = timedelta(days=2)
 # The war log (cached by the API and by coc.py) can list a war a while after it ends: until then a
@@ -410,6 +412,7 @@ class Collector:
         self._clan_seen: dict[str, datetime] = {}  # when each clan was last read
         self._clan_seen_before: dict[str, datetime] = {}  # ... in the run before this one
         self._war_seen: dict[int, datetime] = {}  # when each war (by its row) was last stored in this run
+        self._war_attack_signs: dict[str, tuple[str, datetime]] = {}  # player -> _first_sign_of_attack
         self._raids_seen: dict[str, datetime] = {}  # ... and each clan's raid log
         self._raid_attacks_seen: dict[str, datetime] = {}  # ... and the last one that listed every attack
         self._finish_seen: dict[str, bytes] = {}  # each new final ranking as the last look saw it
@@ -795,6 +798,15 @@ class Collector:
             "UPDATE players SET last_seen = ? WHERE player_tag = ?", (_iso(now), player_tag)
         )
         await self._bump_season(player_tag, clan_tag, now, activity=amount)
+
+    def _first_sign_of_attack(self, player_tag: str, source: str, now: datetime) -> bool:
+        """An attack in a war shows twice when it brings stars: in the ``war`` and in the player's war
+        ``stars``. Whether what was just found in one of them isn't what the other one told already."""
+        source_before, at = self._war_attack_signs.pop(player_tag, (source, now))
+        if source_before != source and now - at < SAME_ATTACK:
+            return False
+        self._war_attack_signs[player_tag] = (source, now)
+        return True
 
     async def _bump_season(self, player_tag: str, clan_tag: str | None, now: datetime, **cols: int):
         cols = {k: v for k, v in cols.items() if v}
@@ -1388,6 +1400,10 @@ class Collector:
             await self._bump_season(new.tag, gained_in, now, attack_wins=wins)
 
         played = has_activity(old, new, attacked=attacked, across_reset=crossing.day)
+        if played and new.war_stars > old.war_stars:
+            without = replace(old, war_stars=new.war_stars)
+            if not has_activity(without, new, attacked=attacked, across_reset=crossing.day):
+                played = self._first_sign_of_attack(new.tag, "stars", now)
         joined = clan not in (None, old.clan_tag) and minutes_ago(seen, now)
         if not played and (joined or new.donations > old.donations):
             # A tracked clan's own read notes joins and donations too: once is enough.
@@ -1644,6 +1660,10 @@ class Collector:
             first_look = is_new or (war.is_cwl and old_state == "preparation")
             silent = first_look and (began is None or now - began > BATTLE_DAY_NEWS)
             new_attacks = await self._store_war_attacks(war_row, war, now, silent=silent)
+            for attack, *_ in new_attacks:
+                attacker = attack["attacker_tag"]
+                if not attack["is_opponent"] and self._first_sign_of_attack(attacker, "war", now):
+                    await self._record_activity(attacker, clan_tag, now)
             war_row = dict(await self.db.fetchone("SELECT * FROM wars WHERE id = ?", (war_row["id"],)))
             seen = []
             if len(new_attacks) > 1 and not quiet:
@@ -2448,6 +2468,7 @@ class Collector:
                     ),
                 )
                 if prev_state is not None and d_att > 0:
+                    await self._record_activity(m.tag, clan_tag, now)
                     events.append(
                         ev.RaidAttacksMade(
                             clan_tag,

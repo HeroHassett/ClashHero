@@ -119,6 +119,16 @@ def test_the_battle_log_decides_when_it_was_read():
     assert has_activity(lower, lower, attacked=True)
 
 
+def test_a_multiplayer_win_shows_it_where_no_battle_log_is_read():
+    """Below Legend I the game's own count of wins says nothing about regular battles."""
+    old = player(battles_won=500)
+    won = replace(old, battles_won=501)
+    assert has_activity(old, won)
+    assert not has_activity(old, won, attacked=False)  # the log will show it
+    assert not has_activity(replace(old, battles_won=None), won)  # not read before
+    assert not has_activity(old, replace(old, battles_won=None))
+
+
 # ------------------------------------------------------------------ roster scoring inputs
 
 
