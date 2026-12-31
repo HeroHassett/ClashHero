@@ -128,6 +128,17 @@ CREATE TABLE IF NOT EXISTS cwl_star_marks (
     PRIMARY KEY (player_tag, month)
 );
 
+-- The "Conqueror" achievement (lifetime multiplayer attacks won) as first and last read in each game
+-- season. The season's wins = the last count - the first (repos/battle_marks.py).
+CREATE TABLE IF NOT EXISTS battle_marks (
+    player_tag  TEXT NOT NULL,
+    season_id   TEXT NOT NULL,          -- the day the season began
+    first_count INTEGER NOT NULL,
+    first_at    TEXT NOT NULL,
+    last_count  INTEGER NOT NULL,
+    PRIMARY KEY (player_tag, season_id)
+);
+
 CREATE TABLE IF NOT EXISTS player_names (
     player_tag TEXT NOT NULL,
     name       TEXT NOT NULL,

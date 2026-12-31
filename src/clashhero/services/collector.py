@@ -34,7 +34,7 @@ import coc
 from discord.ext import tasks
 
 from clashhero import events as ev
-from clashhero.repos import cwl_bases, cwl_stars, ranked_weeks, ranks
+from clashhero.repos import battle_marks, cwl_bases, cwl_stars, ranked_weeks, ranks
 from clashhero.repos.push_events import history_start
 from clashhero.repos.war import (
     cwl_is_over,
@@ -1289,6 +1289,8 @@ class Collector:
         )
         if p.cwl_stars > 0:  # 0 also means "not in the payload": a mark of 0 would fake a season
             await cwl_stars.record(self.db, p.tag, p.cwl_stars, now)
+        if p.battles_won is not None:
+            await battle_marks.record(self.db, p.tag, p.battles_won, now)
 
     async def _ensure_name(self, p: PlayerSnap, now: datetime) -> None:
         await self.db.execute(

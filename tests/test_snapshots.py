@@ -133,10 +133,13 @@ async def test_from_coc_reads_cwl_stars_and_strength():
         "townHallLevel": 16,
         "heroes": [{"name": "Barbarian King", "level": 90, "maxLevel": 100, "village": "home"}],
         "troops": [{"name": "Barbarian", "level": 1, "maxLevel": 12, "village": "home"}],
-        "achievements": [{"name": "War League Legend", "value": 412, "village": "home"}],
+        "achievements": [
+            {"name": "War League Legend", "value": 412, "village": "home"},
+            {"name": "Conqueror", "value": 6120, "village": "home"},
+        ],
     }
     snap = PlayerSnap.from_coc(coc.Player(data=data, client=c))
-    assert snap.cwl_stars == 412
+    assert (snap.cwl_stars, snap.battles_won) == (412, 6120)
     assert 0 < snap.hero_pct <= 1 and 0 < snap.rushed_pct <= 1
     values = snap.row_values()
     assert values["cwl_stars_total"] == 412
@@ -145,8 +148,8 @@ async def test_from_coc_reads_cwl_stars_and_strength():
 
 def test_old_snapshot_json_loads_with_defaults():
     d = player().to_json()
-    for key in ("cwl_stars", "hero_pct", "rushed_pct"):
+    for key in ("cwl_stars", "hero_pct", "rushed_pct", "battles_won"):
         d.pop(key, None)
     snap = PlayerSnap.from_json(d)
-    assert (snap.cwl_stars, snap.hero_pct, snap.rushed_pct) == (0, None, None)
+    assert (snap.cwl_stars, snap.hero_pct, snap.rushed_pct, snap.battles_won) == (0, None, None, None)
     assert snap.row_values()["name"] == "Alice"

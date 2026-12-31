@@ -4,11 +4,12 @@ title: ClashHero Privacy Policy
 
 # ClashHero Privacy Policy
 
-**Effective date:** December 30, 2026
+**Effective date:** December 31, 2026
 
 **What changed:** for suggested roster lineups, the bot can now look up results of players who signed up
 that it didn't record itself: Clan War League results in ClashKing's public archive, and past ranked
-leagues and attacks in the game's own API. It also keeps which ranked league players were in each week.
+leagues and attacks in the game's own API. It also keeps which ranked league players were in each week,
+and how many multiplayer attacks they won each season.
 
 ClashHero ("the bot", "we", "us") is a Discord bot that helps people run Clash of Clans clans. It is
 operated by the ClashHero Team (Alex Hassett). This policy explains what data the bot collects, why, how long it is
@@ -74,6 +75,7 @@ From this public data the bot also **works out** some information, for example:
 - each Legend League I player's rank at the end of a day;
 - player name history and clan join/leave history;
 - Clan War League stars won each season, from the change in the "War League Legend" achievement;
+- multiplayer attacks won each season, from the change in the "Conqueror" achievement;
 - how close a player's heroes are to their max level, and how rushed an account is;
 - roster suggestion scores, worked out when someone asks for a suggested lineup and not stored;
 - war, raid and season statistics.
@@ -184,7 +186,7 @@ We never sell, rent or trade data.
 | Base images | Until the base is deleted or the bot is removed from the server |
 | Push events, with their players, decisions and posted winners | About 13 months, or until the server's managers delete them or the bot is removed from the server |
 | Hourly activity estimates | 90 days |
-| War, raid, legend, Clan Games, season, CWL star and membership history, ranked leagues by week, and looked-up Clan War League and ranked results | About 13 months |
+| War, raid, legend, Clan Games, season, CWL star, attack win and membership history, ranked leagues by week, and looked-up Clan War League and ranked results | About 13 months |
 | The game's top 200 at the end of each day | About 13 months |
 | ClashHero's daily Legend League I ranking | 62 days |
 | The game's leaderboards as last read | Until the next read replaces them. If the game stops publishing a country's leaderboard, the last one is deleted after about 30 days |

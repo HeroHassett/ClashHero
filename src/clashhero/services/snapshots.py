@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover
 
 GAMES_CHAMPION = "Games Champion"
 WAR_LEAGUE_LEGEND = "War League Legend"  # lifetime CWL stars, in any clan
+CONQUEROR = "Conqueror"  # lifetime multiplayer attacks won
 
 
 def _name(obj: Any) -> str | None:
@@ -137,16 +138,16 @@ class PlayerSnap:
     cwl_stars: int = 0  # lifetime "War League Legend" achievement value
     hero_pct: float | None = None  # hero levels / their max at this Town Hall (0..1)
     rushed_pct: float | None = None  # levels missing below the previous Town Hall's max (0..1)
+    battles_won: int | None = None  # lifetime "Conqueror" achievement value (None: not in the payload)
 
     @classmethod
     def from_coc(cls, p: Any) -> PlayerSnap:
         raw = getattr(p, "_raw_data", None)
         if isinstance(raw, dict):  # raw payload: unaffected by units coc.py doesn't know yet
             achieved = {a.get("name"): a.get("value", 0) for a in raw.get("achievements") or []}
-            games, cwl_stars = achieved.get(GAMES_CHAMPION, 0), achieved.get(WAR_LEAGUE_LEGEND, 0)
         else:
             achieved = {a.name: a.value for a in getattr(p, "achievements", None) or []}
-            games, cwl_stars = achieved.get(GAMES_CHAMPION, 0), achieved.get(WAR_LEAGUE_LEGEND, 0)
+        games, cwl_stars = achieved.get(GAMES_CHAMPION, 0), achieved.get(WAR_LEAGUE_LEGEND, 0)
         heroes = home_hero_total(p)
         try:
             hero_pct, rushed_pct = strength_shares(levels_against_max(p))
@@ -181,6 +182,7 @@ class PlayerSnap:
             cwl_stars=int(cwl_stars or 0),
             hero_pct=hero_pct,
             rushed_pct=rushed_pct,
+            battles_won=achieved.get(CONQUEROR),
         )
 
     def row_values(self) -> dict[str, Any]:

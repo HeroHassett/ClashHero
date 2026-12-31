@@ -78,7 +78,7 @@ WEBSITE_URL = "https://herohassett.github.io/ClashHero/"  # docs/, as published
 COMMANDS_URL = f"{WEBSITE_URL}commands"
 # The newest effective date of the privacy policy and the terms (docs/). Both promise a notice of a change:
 # /about tells it.
-POLICIES_UPDATED = "December 30, 2026"
+POLICIES_UPDATED = "December 31, 2026"
 
 # Required by Supercell's Fan Content Policy (https://supercell.com/en/fan-content-policy/).
 SUPERCELL_DISCLAIMER = (
