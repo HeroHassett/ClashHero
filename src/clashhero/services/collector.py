@@ -34,7 +34,7 @@ import coc
 from discord.ext import tasks
 
 from clashhero import events as ev
-from clashhero.repos import battle_marks, cwl_bases, cwl_stars, ranked_weeks, ranks
+from clashhero.repos import battle_marks, cwl_bases, cwl_stars, raid_attacks, ranked_weeks, ranks
 from clashhero.repos.push_events import history_start
 from clashhero.repos.war import (
     cwl_is_over,
@@ -411,6 +411,7 @@ class Collector:
         self._clan_seen_before: dict[str, datetime] = {}  # ... in the run before this one
         self._war_seen: dict[int, datetime] = {}  # when each war (by its row) was last stored in this run
         self._raids_seen: dict[str, datetime] = {}  # ... and each clan's raid log
+        self._raid_attacks_seen: dict[str, datetime] = {}  # ... and the last one that listed every attack
         self._finish_seen: dict[str, bytes] = {}  # each new final ranking as the last look saw it
         self._finish_stored: dict[str, bytes] = {}  # ... and as stored
         self._active: set[str] = set()  # members a clan read saw playing, read in the next cycle
@@ -2343,8 +2344,9 @@ class Collector:
         _LOOP.set("raids")
         started, errors = asyncio.get_running_loop().time(), self.api_errors
         tags = await self.db.all_clan_tags()
+        # Asked of the game itself: attacks missing from an old answer would seem to be made after this read.
         await run_workers(
-            tags, lambda t: self._isolated(self._poll_raid(t), "raid", t), workers=self._workers
+            tags, lambda t: self._isolated(self._poll_raid(t, **ANEW), "raid", t), workers=self._workers
         )
         self._cycle_done("raids", datetime.now(UTC))
         self._finish_cycle("raids", started, errors, self.bot.config.raid_poll_seconds, reads=len(tags))
@@ -2367,10 +2369,11 @@ class Collector:
             if log_:
                 weekends = [w for w in log_ if _iso(_ts(w.start_time)) >= unfinished]
         now = _utcnow()
-        for weekend in weekends:
-            await self._store_raid(clan_tag, weekend, now)
+        complete = [await self._store_raid(clan_tag, weekend, now) for weekend in weekends]
         if not log_:
             return
+        if all(complete):
+            self._raid_attacks_seen[clan_tag] = now
         if unfinished is not None:  # one that isn't in the log any more ended as last seen
             await self.db.execute(
                 "UPDATE raid_seasons SET state = 'ended' WHERE clan_tag = ? AND state = 'ongoing' "
@@ -2379,9 +2382,14 @@ class Collector:
             )
         self._raids_seen[clan_tag] = now
 
-    async def _store_raid(self, clan_tag: str, entry: Any, now: datetime) -> None:
+    async def _store_raid(self, clan_tag: str, entry: Any, now: datetime) -> bool:
+        """Store one Raid Weekend as read at ``now``. Returns whether the answer listed all of its attacks."""
         start, end = _iso(_ts(entry.start_time)), _ts(entry.end_time)
         state = str(getattr(entry.state, "value", entry.state))
+        try:
+            attacks = raid_attacks.attack_rows(entry)
+        except Exception:  # an odd list never stops the rest
+            attacks = None
         async with self.db.batch():
             prev_state = await self.db.fetchval(
                 "SELECT state FROM raid_seasons WHERE clan_tag = ? AND start_time = ?",
@@ -2408,6 +2416,9 @@ class Collector:
                     getattr(entry, "defensive_reward", None),
                 ),
             )
+            if attacks is not None:
+                before = self._raid_attacks_seen.get(clan_tag)
+                await raid_attacks.note(self.db, clan_tag, start, attacks, before, now)
             old = {
                 r["player_tag"]: r
                 for r in await self.db.fetchall(
@@ -2455,3 +2466,4 @@ class Collector:
             self.dispatch(e)
         if prev_state == "ongoing" and state != "ongoing":
             self.dispatch(ev.RaidWeekendEnded(clan_tag, start))
+        return attacks is not None

@@ -307,6 +307,21 @@ CREATE TABLE IF NOT EXISTS raid_members (
     PRIMARY KEY (clan_tag, start_time, player_tag)
 );
 
+-- A Raid Weekend's single attacks, and between which two reads each was made (repos/raid_attacks.py).
+CREATE TABLE IF NOT EXISTS raid_attacks (
+    clan_tag     TEXT    NOT NULL,
+    start_time   TEXT    NOT NULL,
+    enemy_tag    TEXT    NOT NULL,
+    district_id  INTEGER NOT NULL,
+    attack_no    INTEGER NOT NULL,       -- 1: the first one made on that district
+    attacker_tag TEXT    NOT NULL,
+    destruction  REAL    NOT NULL,       -- the district's after it
+    stars        INTEGER NOT NULL,
+    last_read    TEXT,                   -- the last read that listed every attack but not this one, if known
+    seen_at      TEXT    NOT NULL,       -- the first read that listed it
+    PRIMARY KEY (clan_tag, start_time, enemy_tag, district_id, attack_no)
+);
+
 -- Last observed state per entity so diffs survive restarts.
 CREATE TABLE IF NOT EXISTS snapshot_cache (
     key        TEXT PRIMARY KEY,        -- e.g. "clan:#TAG", "player:#TAG"
