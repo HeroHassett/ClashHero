@@ -684,6 +684,7 @@ async def test_retention_forgets_who_was_fine_with_the_leaders_and_left(db):
         "#GONE": [("join", 300), ("leave", 61)],
         "#JUSTLEFT": [("leave", 100), ("join", 99), ("leave", 59)],
         "#BACK": [("leave", 100), ("join", 99)],
+        "#UNSEEN": [("leave", 100)],
         "#ALWAYS": [],
     }
     for tag, events in moves.items():
@@ -695,6 +696,8 @@ async def test_retention_forgets_who_was_fine_with_the_leaders_and_left(db):
             )
         for what in ("all", "join"):
             await requirements.skip(db, 1, "#2PP", [tag], what, None, 7, NOW - timedelta(days=299))
+    # Back since then, which the bot missed: they left before the leaders said so.
+    await requirements.skip(db, 1, "#2PP", ["#UNSEEN"], "join", None, 7, NOW - timedelta(days=99))
     assert (await privacy.purge_old_data(db, NOW)).rows == {"clan_requirement_skips": 1}
     rows = await db.fetchall("SELECT what FROM clan_requirement_skips WHERE player_tag = '#GONE'")
     assert [r["what"] for r in rows] == ["all"]

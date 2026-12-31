@@ -149,8 +149,9 @@ later.
 /requirements report clan:Ravens
 ```
 
-Without `clan`, you get a line for each of your clans that has rules. With `season`, you can look at last season
-instead of this one. Only you see the report.
+Without `clan`, you get a line for each of your clans that has rules, with how many members are listed for what.
+Pick a clan in the menu below it to see the names. With `season`, you can look at last season instead of this one.
+Only you see the report.
 
 <figure class="post">
 <div class="post-card">

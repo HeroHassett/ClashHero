@@ -274,7 +274,8 @@ async def purge_old_data(db: Database, now: datetime | None = None) -> PurgeRepo
             # Being fine with the leaders ends when somebody leaves, and nobody can take it back after that.
             "clan_requirement_skips",
             "DELETE FROM clan_requirement_skips AS s WHERE what = 'join' AND (SELECT kind = 'leave' AND "
-            "occurred_at < ? FROM clan_membership_events AS e WHERE e.player_tag = s.player_tag "
+            "occurred_at < ? AND occurred_at > s.added_at "
+            "FROM clan_membership_events AS e WHERE e.player_tag = s.player_tag "
             "AND e.clan_tag = s.clan_tag ORDER BY occurred_at DESC, id DESC LIMIT 1)",
             (iso(REQUIREMENT_DAYS),),
         ),
