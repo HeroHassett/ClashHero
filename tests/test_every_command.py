@@ -50,6 +50,7 @@ privacy: delete, mydata
 profile
 pushevent: place
 reminders: list
+requirements: check
 roster: export, groups list, list, optout, show, signup, suggest
 setup: clan, list
 stats: attacks, defense
@@ -244,7 +245,7 @@ OTHER_MEANING = {
     "channel": "bases post, legendboard setchannel, logs clan, pushevent create, pushevent edit, "
     "reminders edit, roster autoping set, roster ping, setup channel, setup clan, track add, track edit",
     "clan": "autorole disable, bases list, bases panel, bases unuse, bases usage, bases use, clan activity, "
-    "logs panel, roster edit, roster list, setup channel",
+    "logs panel, requirements report, roster edit, roster list, setup channel",
     "clans": "flag list, flag summary, reminders create, reminders edit",
     "player": "bases use, caller assign, flag list, pushevent decide, pushevent place, pushevent remove, "
     "roster manage lock, roster manage unlock, track edit, track remove, war remaining",

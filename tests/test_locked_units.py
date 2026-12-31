@@ -5,10 +5,11 @@ from types import SimpleNamespace as NS
 import coc
 import pytest
 
-from clashhero.cogs._info_embeds import UnitLevel, rushed_blocks, upgrades_blocks
+from clashhero.cogs._info_embeds import UnitLevel, rush_report, rushed_blocks, upgrades_blocks
 from clashhero.cogs.info import render_player_page
 from clashhero.services.emojis import EMOJIS, slug
-from clashhero.services.units import locked_units, unit_levels
+from clashhero.services.snapshots import unit_levels as stored_levels
+from clashhero.services.units import heroes_short, locked_units, unit_levels
 
 
 @pytest.fixture
@@ -179,3 +180,43 @@ async def test_rushed_counts_what_the_town_hall_before_allowed(client, db):
     assert "· 1 unit\nBalloon" in text["rushed"]
     assert "· 3 units\nBalloon · Wizard · Lightning Spell" in text["upgrades"]
     assert "Not unlocked" not in text["units"]
+
+
+# ------------------------------------------------------------------ heroes below the last Town Hall's max
+
+
+def raw_heroes(**levels):
+    return [{"name": n.replace("_", " "), "level": x, "village": "home"} for n, x in levels.items()]
+
+
+def stored(**levels):
+    """Hero levels as the bot stores them with a player."""
+    return stored_levels({"heroes": raw_heroes(**levels)})
+
+
+def test_heroes_are_measured_against_the_town_hall_before(client):
+    """At Town Hall 12 by the limits of 11; the Royal Champion comes later."""
+    levels = stored(Barbarian_King=50, Archer_Queen=48, Minion_Prince=12, Grand_Warden=25)
+    assert heroes_short(client, levels, 12) == {"Archer Queen": (48, 50), "Minion Prince": (12, 30)}
+    assert heroes_short(client, levels, 7) == {}  # no hero could be had before
+
+
+def test_a_hero_that_was_never_unlocked_is_short_of_all_its_levels(client):
+    assert heroes_short(client, stored(Barbarian_King=30, Archer_Queen=30), 10) == {"Minion Prince": (0, 10)}
+
+
+def test_missing_hero_levels_add_up_to_those_of_the_rushed_page(client):
+    levels = {"Barbarian_King": 97, "Archer_Queen": 110, "Minion_Prince": 60, "Grand_Warden": 85}
+    levels |= {"Royal_Champion": 55, "Dragon_Duke": 3}
+    p = player(client, 19)
+    p._raw_data["heroes"] = [{**hero, "maxLevel": 110} for hero in raw_heroes(**levels)]
+    missing = heroes_short(client, stored(**levels), 19)
+    assert missing == {"Barbarian King": (97, 110), "Minion Prince": (60, 95), "Dragon Duke": (3, 25)}
+    assert sum(limit - level for level, limit in missing.values()) == rush_report(unit_levels(p)).heroes.done
+
+
+def test_without_the_limits_missing_hero_levels_arent_known(client):
+    """A Town Hall two above the newest that the game data has, or no data at all."""
+    levels = stored(Barbarian_King=1)
+    assert heroes_short(client, levels, 20) is None and heroes_short(client, levels, 0) is None
+    assert heroes_short(None, levels, 12) is None

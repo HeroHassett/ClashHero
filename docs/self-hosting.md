@@ -295,7 +295,7 @@ without Docker. Undo the change before you update ClashHero, with `git checkout`
 | **War league:** CWL pages show no medals and no promotion, and the clan log no arrow | `_ROWS` in `utils/cwl_leagues.py`, `LEAGUE_TIERS` in `cogs/summary.py` and `CLAN_LEAGUES` in `cogs/_log_embeds.py`; for its badge, `CWL_LEAGUES` in `scripts/game_icons.py` |
 | **Dates of seasons and events:** they begin and end at the wrong time | `SEASON_ANCHOR` in `.env` for seasons, `utils/seasons.py` for the rest, and the days of CWL for push events in `repos/push_events.py` |
 | **Clan Games points:** wrong totals, rewards and check marks | `GAMES_PLAYER_CAP`, `GAMES_GOAL` and `GAMES_TIERS` in `repos/capital.py` |
-| **Raid attacks:** reminders and to-do lists give the old number | `RAID_BASE_ATTACKS` in `repos/reminders.py` and `repos/todo.py` |
+| **Raid attacks:** reminders and to-do lists give the old number, and a clan's requirements can't ask for more than the old one | `RAID_BASE_ATTACKS` in `repos/reminders.py` and `repos/todo.py`, and `raid_attacks` in `repos/requirement_rules.py` |
 | **Town Hall needed for raids and Clan Games:** reminders and to-do lists name accounts that can't take part yet, or miss some that can | `RAIDS_AND_GAMES_MIN_TH` in `repos/capital.py` |
 | **Pictures:** names or signs instead of game icons | Run `scripts/game_icons.py` again, see [Game icons](#game-icons) |
 

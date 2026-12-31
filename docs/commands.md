@@ -37,6 +37,7 @@ matching role set with `/config roles`.
 <li><a href="#armies-and-super-troops">Armies and Super Troops</a></li>
 <li><a href="#rosters">Rosters</a></li>
 <li><a href="#bases">Bases</a></li>
+<li><a href="#clan-requirements">Clan requirements</a></li>
 <li><a href="#bans-and-strikes">Bans and strikes</a></li>
 <li><a href="#autoroles-and-nicknames">Autoroles and nicknames</a></li>
 <li><a href="#exports">Exports</a></li>
@@ -331,6 +332,18 @@ New to this? The [CWL guide](cwl-guide.md) goes through it step by step.
 | `/bases usage [clan] [season]` | Which bases were used in which CWL rounds, and by whom |
 | `/bases use <name> [war_round] [player] [clan]` | 🔒 Mark a base as used in this month's CWL |
 | `/bases voting <enabled>` | 🔒 Turn vote reactions on base posts on or off |
+
+## Clan requirements
+
+What it takes to join and stay, and who doesn't meet it
+
+New to this? The [Requirements guide](requirements-guide.md) goes through it step by step.
+
+| Command | What it does |
+| --- | --- |
+| `/requirements setup [clan]` | 🔒 Set what a clan asks of its members, and who is told |
+| `/requirements check <players>` | See which of the clans here an account may join |
+| `/requirements report [clan] [season]` | 🔒 See who in a clan doesn't meet its rules |
 
 ## Bans and strikes
 

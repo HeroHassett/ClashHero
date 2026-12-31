@@ -53,7 +53,20 @@ async def in_clan(db, *players, clan="#C"):
 
 
 async def add_attack(
-    db, war_id, order, att, dfn, stars, dest, att_th, def_th, *, opp=False, fresh=True, new_stars=None
+    db,
+    war_id,
+    order,
+    att,
+    dfn,
+    stars,
+    dest,
+    att_th,
+    def_th,
+    *,
+    opp=False,
+    fresh=True,
+    new_stars=None,
+    seen=NOW,
 ):
     await db.execute(
         "INSERT INTO war_attacks (war_id, attack_order, attacker_tag, defender_tag, stars, "
@@ -71,7 +84,7 @@ async def add_attack(
             att_th,
             def_th,
             int(opp),
-            NOW.isoformat(),
+            seen.isoformat(),
         ),
     )
 

@@ -13,6 +13,7 @@ from test_collector import FakeBot, FakeCoc, FakeHttp, player_obj
 from test_cwl_lookup import scored
 
 from clashhero.cogs import _roster_views as views
+from clashhero.db.database import ONE_TIME_FIXES
 from clashhero.repos import ranked_weeks as repo
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import roster_weights as weights_mod
@@ -276,6 +277,117 @@ def test_a_league_added_to_the_game_later_is_skipped():
     answer = past(d07=TWO, d14=TWO)
     answer["items"][0]["leagueTierId"] = 105000099
     assert ranked_lookup.past_leagues(answer) == {"2026-12-14": TWO}
+
+
+# ------------------------------------------------------------------ the leagues for a clan's rules
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (past(n30=ONE), [ONE, ONE, ONE, ONE]),  # a season there takes four weeks, and is listed once
+        (past(n30=ONE, d14=TWO, d21=THREE), [ONE, ONE, TWO, THREE]),  # dropped out of it
+        (past(("2026-11-30", TWO), ("2026-11-30", ONE), d07=TWO), [TWO, TWO, ONE, ONE]),  # moved up later
+        (past(n30=TWO, d14=THREE), [TWO, None, THREE, None]),
+        ({"items": []}, [None] * 4),
+        (None, [None] * 4),
+    ],
+)
+def test_the_league_of_every_week(answer, expected):
+    found = ranked_lookup.leagues_by_week(answer)
+    assert [found.get(week) for week in WEEKS[:4]] == expected
+
+
+async def test_the_last_four_weeks_leagues_are_looked_up_once(db):
+    """The bot has read #P last week and this one, and never asked about #Q."""
+    await repo.note_league(db, "#P", "2026-12-21", THREE)
+    await repo.note_league(db, "#P", "2026-12-28", TWO)
+    game = Game(history_page(n30=ONE, d14=TWO) | history_page("#Q", n30=ONE))
+    look = lookup(db, game)
+    assert await repo.unsure_leagues(db, ["#P", "#Q"], NOW) == {"#P", "#Q"}
+    await look.fill_leagues(["#P", "#Q"], NOW, limit=25)
+    assert sorted(game.asked) == ["/players/#P/leaguehistory", "/players/#Q/leaguehistory"]
+    # What the bot read itself stays: the season before may not have them drop out of it.
+    assert await leagues(db) == {"2026-12-07": ONE, "2026-12-14": TWO, "2026-12-21": THREE, "2026-12-28": TWO}
+    assert await leagues(db, "#Q") == {week: ONE for week in WEEKS[1:4]}
+    assert await repo.unsure_leagues(db, ["#P", "#Q"], NOW) == set()
+    await look.fill_leagues(["#P", "#Q"], NOW + timedelta(days=4), limit=25)
+    assert len(game.asked) == 2
+
+
+async def test_a_week_without_a_tournament_is_known_too(db):
+    game = Game(history_page(d14=TWO))
+    await lookup(db, game).fill_leagues(["#P"], NOW, limit=25)
+    assert await leagues(db) == {"2026-12-07": None, "2026-12-14": TWO, "2026-12-21": None}
+    assert await repo.unsure_leagues(db, ["#P"], NOW) == set()
+
+
+@pytest.mark.parametrize("roster_first", [False, True])
+async def test_a_look_up_for_a_roster_doesnt_hide_a_week_in_legend_league_i(db, roster_first):
+    """#P was in it for the last week only, and signed up for a roster before a clan's rule was about them."""
+    history = history_page("#P", ("2026-11-30", TWO), ("2026-11-30", ONE), d07=TWO, d14=TWO)
+    look = lookup(db, Game({"/players/#P": profile(league=TWO, previous="2026-11-30"), **history}))
+    if roster_first:
+        await look.fill_gaps(["#P"], 4, NOW)
+    await look.fill_leagues(["#P"], NOW + timedelta(minutes=1), limit=25)
+    assert [(await leagues(db)).get(week) for week in WEEKS[1:4]] == [TWO, TWO, ONE]
+
+
+async def test_weeks_asked_about_for_rosters_before_that_are_asked_about_once_more(db):
+    """What was noted then says "no league" for a week in Legend League I, too."""
+    noted = {"2026-12-07": TWO, "2026-12-14": TWO, "2026-12-21": None}
+    await repo.save_leagues(db, "#P", noted, NOW)
+    assert await repo.unsure_leagues(db, ["#P"], NOW) == set()
+    fix = next(n for n, sql in enumerate(ONE_TIME_FIXES) if "SET league_asked_at = NULL" in sql)
+    await db.execute(f"PRAGMA user_version = {fix}")
+    await db._run_one_time_fixes()
+    assert await repo.unsure_leagues(db, ["#P"], NOW) == {"#P"}
+    assert await leagues(db) == noted
+
+
+async def test_last_week_is_only_asked_about_when_the_game_has_it(db):
+    """It's in the history an hour after its end. Before, somebody who just dropped out of Legend League I
+    would seem to have spent it there."""
+    monday = datetime(2027, 1, 4, 5, tzinfo=UTC)
+    for week in WEEKS[2:4]:
+        await repo.note_league(db, "#P", week, TWO)
+    assert await repo.unsure_leagues(db, ["#P"], monday + timedelta(minutes=30)) == set()
+    assert await repo.unsure_leagues(db, ["#P"], monday + timedelta(minutes=61)) == {"#P"}
+
+
+@pytest.mark.parametrize("in_the_end", [ONE, None])
+async def test_an_answer_just_after_a_weeks_end_isnt_the_last_word(db, in_the_end):
+    """The game may need a while to have the week in its history. It's asked twice at most."""
+    monday, before = datetime(2026, 12, 28, 6, 5, tzinfo=UTC), {"n30": TWO, "d07": TWO, "d14": TWO}
+    game = Game(history_page(**before))
+    look = lookup(db, game)
+    for hours in range(0, 24, 3):
+        await look.fill_leagues(["#P"], monday + timedelta(hours=hours), limit=25)
+    assert len(game.asked) == 1 and await repo.unsure_leagues(db, ["#P"], monday) == set()
+    game.pages = history_page(**before, **({"d21": in_the_end} if in_the_end else {}))
+    for hours in range(24, 24 * 6, 3):
+        await look.fill_leagues(["#P"], monday + timedelta(hours=hours), limit=25)
+    assert len(game.asked) == 2 and (await leagues(db))["2026-12-21"] == in_the_end
+
+
+async def test_leagues_are_looked_up_for_some_players_at_a_time(db):
+    tags = [f"#P{n}" for n in range(5)]
+    game = Game({page: answer for tag in tags for page, answer in history_page(tag, d14=TWO).items()})
+    look = lookup(db, game)
+    for asked in (2, 4, 5, 5):
+        await look.fill_leagues(tags, NOW, limit=2)
+        assert len(game.asked) == asked
+
+
+async def test_after_failures_leagues_are_asked_for_again_later(db):
+    game = Game(down=True)
+    look = lookup(db, game)
+    await look.fill_leagues(["#P"], NOW, limit=25)
+    game.down, game.pages = False, history_page(d14=TWO)
+    await look.fill_leagues(["#P"], NOW + timedelta(minutes=30), limit=25)
+    assert len(game.asked) == 1 and await repo.unsure_leagues(db, ["#P"], NOW) == {"#P"}
+    await look.fill_leagues(["#P"], NOW + timedelta(minutes=61), limit=25)
+    assert await repo.unsure_leagues(db, ["#P"], NOW) == set()
 
 
 # ------------------------------------------------------------------ attacks, from the game

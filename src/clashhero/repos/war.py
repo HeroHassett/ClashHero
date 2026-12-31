@@ -727,13 +727,19 @@ async def missed_attacks(db: Database, war_id: int) -> list[dict]:
 
 
 async def outside_clan(
-    db: Database, clan_tag: str, player_tags: Sequence[str], ended: str | None = None
+    db: Database,
+    clan_tag: str,
+    player_tags: Sequence[str],
+    ended: str | None = None,
+    *,
+    unseen: bool = False,
 ) -> set[str]:
     """Which of a war's players weren't in the clan. Without an end: those in another clan, or in
     none, now. When it ``ended``: those whose last join or leave of this clan by then was a leave,
     if the bot still saw them outside it around the end (people also come back while it's down, or
-    while no server follows the clan). Nobody for a clan the bot doesn't follow: what it has on its
-    members is old or missing."""
+    while no server follows the clan). With ``unseen`` also those without either by then: they may
+    have left before it first read the clan. Nobody for a clan the bot doesn't follow: what it has
+    on its members is old or missing."""
     if not player_tags or clan_tag not in await db.all_clan_tags():
         return set()
     marks = ",".join("?" * len(player_tags))
@@ -752,7 +758,7 @@ async def outside_clan(
         f"WHERE clan_tag = ? AND player_tag IN ({marks}) ORDER BY id",
         (clan_tag, *player_tags),
     )
-    left: set[str] = set()
+    left: set[str] = set(player_tags) if unseen else set()
     since: dict[str, Any] = {}  # each player's first record after the end
     for r in rows:
         if _stored_time(r["occurred_at"]) > end:

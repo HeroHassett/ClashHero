@@ -29,6 +29,7 @@ HISTORY_DAYS = 400  # ~13 months of war, raid, legend, season, CWL star and memb
 STALE_PLAYER_DAYS = 180
 SNAPSHOT_DAYS = 30
 RAID_ATTACK_DAYS = 70  # the single attacks of a Raid Weekend: this season's and the last one's
+REQUIREMENT_DAYS = 60  # exceptions from a clan's rules that ended, and what its leaders were told: as above
 REMINDER_RECORD_DAYS = 30  # which one-hour legend reminders went out (only needed for a day or a week)
 COUNTRY_BOARD_DAYS = 30  # a country's leaderboard that the game no longer publishes
 PENDING_ROLE_DAYS = 90  # since a role should have been removed (the person left, or the role is gone)
@@ -258,6 +259,24 @@ async def purge_old_data(db: Database, now: datetime | None = None) -> PurgeRepo
             "autorole_pending_removals",
             "DELETE FROM autorole_pending_removals WHERE remove_after < ?",
             (iso(PENDING_ROLE_DAYS),),
+        ),
+        (
+            "clan_requirement_notes",
+            "DELETE FROM clan_requirement_notes WHERE told_at < ?",
+            (iso(REQUIREMENT_DAYS),),
+        ),
+        (
+            "clan_requirement_skips",
+            "DELETE FROM clan_requirement_skips WHERE until < ?",  # one for good has no end
+            (iso(REQUIREMENT_DAYS),),
+        ),
+        (
+            # Being fine with the leaders ends when somebody leaves, and nobody can take it back after that.
+            "clan_requirement_skips",
+            "DELETE FROM clan_requirement_skips AS s WHERE what = 'join' AND (SELECT kind = 'leave' AND "
+            "occurred_at < ? FROM clan_membership_events AS e WHERE e.player_tag = s.player_tag "
+            "AND e.clan_tag = s.clan_tag ORDER BY occurred_at DESC, id DESC LIMIT 1)",
+            (iso(REQUIREMENT_DAYS),),
         ),
         (
             "players",

@@ -26,7 +26,8 @@ so leaders spend less time on spreadsheets and more time attacking.
 - **No account access.** It only reads public data, nearly all of it from Supercell's official API, and
   never asks for or signs in to anyone's game account.
 - **170+ slash commands**, all listed on the [commands page](docs/commands.md). There are step-by-step
-  guides for [Clan War League](docs/cwl-guide.md) and [push events](docs/push-event-guide.md).
+  guides for [Clan War League](docs/cwl-guide.md), [push events](docs/push-event-guide.md) and
+  [clan requirements](docs/requirements-guide.md).
 
 <table>
   <tr>
@@ -76,6 +77,12 @@ progress, tracked automatically.
 they haven't used yet for each round, sends it by DM or in a channel and reminds anyone who hasn't
 set it. If you prefer, only players who were 3-starred get a new one. Leaders can change any pick
 first. Turn it on under **Settings** in `/bases panel`.
+
+**Clan requirements.** Set what it takes to join a clan and to stay in it: Town Hall, league and rushed
+heroes, wars and missed attacks, three-star rate, raids, Clan Games, donations and activity. Every rule is
+optional. Check which of your clans somebody may join, and let your leaders know about new members below
+the rules, reached limits and how the season went. ClashHero only names people. What happens next is up to
+you.
 
 **Autoroles and moderation.** Roles by clan role, Town Hall, league and war lineup that change as
 soon as someone joins, leaves or is promoted, nicknames from templates, and ban or weighted strike

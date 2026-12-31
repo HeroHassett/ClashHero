@@ -17,6 +17,8 @@ from test_info import sample_clan
 from test_war_buttons import LeagueCoc, make_war
 
 from clashhero.cogs import _war_views, _which_clan
+from clashhero.repos import requirements
+from clashhero.utils.seasons import utcnow
 
 SERVER, LEADERS, CHANNEL, OTHER_CHANNEL = 1, 2, 5, 6
 APP, MANAGER, MEMBER = 99, 7, 8
@@ -249,6 +251,8 @@ async def server(bot, monkeypatch):  # noqa: F811
             "VALUES (?, ?, 'x', 17, 1, ?)",
             [(war, tag + "0", 0), (war, "#X1", 1)],
         )
+        rules = {"town_hall": 18, "war_missed": 1}
+        await requirements.save_rules(bot.db, SERVER, tag, rules, MANAGER, utcnow())
     return Discord(bot, monkeypatch)
 
 
@@ -338,7 +342,7 @@ async def test_a_picked_clan_is_as_good_as_a_typed_one(server, game):
     assert errors >= {"boosts", "clan info", "war log"} if game is Closed else not errors
     private = {name for name, said in asked.items() if said and all(who for who, *_ in said)}
     lives = {"live clan", "live clan-games", "live cwl", "live last-seen", "live remove", "live war"}
-    assert private - errors == {"link list", *lives}
+    assert private - errors == {"link list", "requirements setup", *lives}
 
 
 # ------------------------------------------------------------------ the question
