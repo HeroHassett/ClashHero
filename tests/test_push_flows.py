@@ -2049,11 +2049,14 @@ async def test_delete_asks_first_and_keeps_the_winners(world):
     assert not world.post.messages[event.winners_message_id].deleted
 
 
-async def test_every_command_is_for_managers_only(world):
+async def test_every_command_but_a_players_place_is_for_managers_only(world):
     """The other tests call the commands directly, which skips @manager."""
     commands = list(cog_mod.PushEvents.pushevent.walk_commands())
-    assert len(commands) == 7
+    assert len(commands) == 8
     for command in commands:
+        if command.name == "place":
+            assert not command.checks
+            continue
         assert command.checks, command.name
         with pytest.raises(MissingManagerRole):
             for check in command.checks:
@@ -3333,3 +3336,273 @@ async def test_a_second_try_is_known_to_discord_as_the_same_post(world):
     await share(world, view, message=7)
     await share(world, last_view(await world.run("results")), message=8)  # a new post on purpose
     assert nonces[0] == nonces[1] != nonces[2]
+
+
+# ------------------------------------------------------------------ one player's place
+
+FOR_ALL = "Post for everyone here"
+
+
+def answer(it):
+    """The private answer, and whether it has a button."""
+    ((_, kw),) = it.followup.sent
+    assert kw["ephemeral"] is True
+    return text(kw["embed"]), "view" in kw
+
+
+async def test_a_leader_looks_up_a_player(world):
+    await world.create()
+    shown, button = answer(await world.run("place", "Bob"))
+    assert "is **2nd** of 3 and would win **$50** ($40 + $10)." in shown
+    assert "Qualifies so far" in shown and button
+
+
+@pytest.mark.parametrize(
+    "typed",
+    ["#PQ2", "pq2", " #pq2 ", "bob", "https://link.clashofclans.com/en?action=OpenPlayerProfile&tag=PQ2"],
+)
+async def test_a_player_is_found_by_tag_link_or_name(world, typed):
+    await world.create()
+    assert "Bob" in answer(await world.run("place", typed))[0]
+
+
+async def test_a_name_made_of_tag_letters_is_looked_up_as_a_name_first(world):
+    eid = await world.create()
+    await repo.add_players(world.db, eid, [("#LUCY", "Someone"), ("#PYL", "Lucy")], LEADER, world.now)
+    event = await world.event(eid)
+    assert (await cog_mod.pick_entrant(world.db, event, "Lucy")).tag == "#PYL"
+    assert (await cog_mod.pick_entrant(world.db, event, "#Lucy")).tag == "#LUCY"
+
+
+async def test_anyone_can_look_up_a_player_but_not_what_leaders_noted(world):
+    eid = await world.create()
+    await world.run("decide", "Bob", "skip", reason="sold his account")
+    leader, _ = answer(await world.run("place", "Bob"))
+    assert f"Skipped by <@{LEADER}>" in leader and "sold his account" in leader
+    shown, button = answer(await world.run("place", "Bob", user=PLAYER, event=str(eid)))
+    assert "❌ Skipped by the leaders" in shown and not button
+    assert "sold" not in shown and f"<@{LEADER}>" not in shown
+
+
+async def test_whoever_isnt_in_the_event_is_told_so(world):
+    await world.create(players="Alice")
+    for typed, named in (("Bob", "Bob"), ("#PQ2", "#PQ2"), ("#2PP0JCCL", "#2PP0JCCL")):
+        with pytest.raises(ResolveError, match="isn't in that push event") as e:
+            await world.run("place", typed, user=PLAYER)
+        assert named in str(e.value) and "`/pushevent add`" in str(e.value)
+
+
+async def test_an_event_only_the_leaders_see_stays_with_them(private):
+    eid = await private.create()
+    assert "is **2nd**" in answer(await private.run("place", "Bob"))[0]
+    for event in (None, str(eid)):
+        with pytest.raises(ResolveError) as e:
+            await private.run("place", "Bob", user=PLAYER, event=event)
+        assert "Test Clan" not in str(e.value) and "create" not in str(e.value)
+    assert await cog_mod.event_autocomplete(private.act(PLAYER), "") == []
+    assert await cog_mod.entrant_autocomplete(private.act(PLAYER, event=None), "") == []
+    assert await cog_mod.entrant_autocomplete(private.act(PLAYER, event=str(eid)), "") == []
+    assert len(await cog_mod.entrant_autocomplete(private.act(LEADER, event=str(eid)), "")) == 4
+
+
+async def test_standings_somebody_cant_read_arent_told_to_them(world):
+    eid = await world.create()
+
+    def permissions_for(who):
+        hidden = getattr(who, "id", None) == PLAYER
+        return discord.Permissions.none() if hidden else discord.Permissions.all()
+
+    world.post.permissions_for = permissions_for
+    assert "Bob" in answer(await world.run("place", "Bob"))[0]
+    with pytest.raises(ResolveError, match="no push event here that you can look up. Ask a leader."):
+        await world.run("place", "Bob", user=PLAYER)
+    with pytest.raises(ResolveError, match="Pick a push event from the list"):
+        await world.run("place", "Bob", user=PLAYER, event=str(eid))
+    assert "Bob" in answer(await world.run("place", "Bob", user=77))[0]
+    world.bot.channels.pop(world.post.id)  # deleted
+    with pytest.raises(ResolveError):
+        await world.run("place", "Bob", user=77)
+
+
+async def test_standings_in_a_private_thread_arent_told_to_everyone(threads):
+    await threads.create()
+    assert "Bob" in answer(await threads.run("place", "Bob", user=PLAYER))[0]
+    threads.post.private = True
+    with pytest.raises(ResolveError):
+        await threads.run("place", "Bob", user=PLAYER)
+    assert "Bob" in answer(await threads.run("place", "Bob"))[0]
+
+
+async def test_whoever_is_in_the_private_thread_can_look_up_places_there(threads):
+    """The standings in it point to the command."""
+    await threads.create()
+    threads.post.private = True
+    it = threads.act(PLAYER, event=None)
+    it.channel_id = threads.post.id
+    await threads.cog.place.callback(threads.cog, it, "Bob")
+    assert "Bob" in answer(it)[0]
+    assert len(await cog_mod.event_autocomplete(it, "")) == 1
+    assert len(await cog_mod.entrant_autocomplete(it, "")) == 4
+
+
+async def _ask_about_archived_threads(world, monkeypatch, *, answers):
+    """Two events with their standings in archived threads, which the bot has to ask Discord about."""
+    await world.create()
+    event = (await repo.list_events(world.db, 1))[0]
+    other = views.replace(event, id=None, clan_tag="#OTHER", channel_id=700)
+    await repo.create_event(world.db, other, [("#2PP", "Alice")], 9, MID)
+    asked, archived = [], {POST: world.bot.channels.pop(POST), 700: Channel(700)}
+    both = asyncio.Barrier(2 if answers else 99)
+
+    async def fetch_channel(channel_id):
+        asked.append(channel_id)
+        await both.wait()
+        return archived[channel_id]
+
+    monkeypatch.setattr(world.bot, "fetch_channel", fetch_channel, raising=False)
+    monkeypatch.setattr("clashhero.cogs._base.ASK_TIMEOUT", 0.05)
+    return asked
+
+
+async def test_archived_threads_are_all_asked_about_at_once(world, monkeypatch):
+    """One after the other would take longer than the 3 seconds an answer may take."""
+    asked = await _ask_about_archived_threads(world, monkeypatch, answers=True)
+    assert len(await cog_mod.event_autocomplete(world.act(PLAYER), "")) == 2
+    assert sorted(asked) == [POST, 700]
+
+
+async def test_a_player_who_has_to_wait_for_discord_isnt_told_the_event_is_missing(world, monkeypatch):
+    await _ask_about_archived_threads(world, monkeypatch, answers=False)
+    for event in (None, "1"):
+        with pytest.raises(ResolveError, match="Discord didn't answer in time"):
+            await world.run("place", "Bob", user=PLAYER, event=event)
+    assert await cog_mod.event_autocomplete(world.act(PLAYER), "") == []
+    assert "Bob" in answer(await world.run("place", "Bob", event="1"))[0]  # leaders don't have to wait
+
+
+async def test_the_answer_is_announced_before_anything_is_looked_up(world, monkeypatch):
+    """Whoever asks for an old event may have to wait for Discord twice."""
+    await world.create()
+    it = world.act()
+
+    async def pick_event(interaction, raw):
+        assert interaction.response.calls == [("defer", None, {"ephemeral": True, "thinking": True})]
+        raise ResolveError("enough")
+
+    monkeypatch.setattr(cog_mod, "pick_event", pick_event)
+    with pytest.raises(ResolveError, match="enough"):
+        await world.cog.place.callback(world.cog, it, "Bob")
+
+
+async def test_a_past_events_place_is_final(world):
+    eid = await world.create(rank_prizes="")
+    await world.end_season()
+    await world.run("remove", "Cara", event=str(eid))
+    shown, _ = answer(await world.run("place", "Alice", user=PLAYER))
+    assert "finished **1st** of 2 and wins **$50**." in shown and "Final standings" in shown
+    assert "✅ In the clan when the season ended" in shown
+    shown, _ = answer(await world.run("place", "Dan", user=PLAYER))
+    assert "Didn't qualify" in shown and "❌ Not in the game's final ranking" in shown
+
+
+async def test_an_event_long_past_has_to_be_picked(world):
+    eid = await world.create()
+    await world.end_season()
+    world.at(SEASON.end + timedelta(days=60))
+    with pytest.raises(ResolveError, match="No push event is running here") as e:
+        await world.run("place", "Alice")
+    assert "`event`" in str(e.value)
+    assert "finished **1st**" in answer(await world.run("place", "Alice", event=str(eid)))[0]
+
+
+async def test_posting_the_answer_for_everyone(world):
+    await world.create()
+    await world.run("decide", "Bob", "skip", reason="sold his account")
+    view = last_view(await world.run("place", "Bob"))
+    here = Channel(500)
+    world.bot.channels[500] = here
+    it = world.act()
+    it.channel, it.channel_id, it.message = here, 500, FakeMessage(None, 1)
+    await button(view, FOR_ALL).callback(it)
+    posted = "\n".join(text(e) for e in embeds(here.sent[-1][1]))
+    assert "❌ Skipped by the leaders" in posted and "sold" not in posted
+    assert "Posted for everyone in this channel" in said(it)
+    assert button(view, FOR_ALL).disabled
+    await button(view, FOR_ALL).callback(it)
+    assert len(here.messages) == 1
+
+
+async def _post_answer(world, view):
+    """Press the button in an open channel; returns the interaction and the channel."""
+    here, it = Channel(500), world.act()
+    world.bot.channels[500] = here
+    it.channel, it.channel_id, it.message = here, 500, FakeMessage(None, 1)
+    await button(view, FOR_ALL).callback(it)
+    return it, here
+
+
+async def test_an_answer_that_has_changed_isnt_posted(world):
+    """It can be 14 minutes old. The leader gets the new one, with a button of its own."""
+    await world.create()
+    view = last_view(await world.run("place", "Bob"))
+    await world.run("decide", "Bob", "skip")
+    it, here = await _post_answer(world, view)
+    assert here.sent == [] and "Nothing was posted: this has changed since you opened it." in said(it)
+    assert "❌ Skipped by the leaders" not in said(it) and "Skipped by <@" in said(it)
+    it, here = await _post_answer(world, last_view(it))
+    assert "❌ Skipped by the leaders" in "\n".join(text(e) for e in embeds(here.sent[-1][1]))
+
+
+async def test_a_place_isnt_posted_after_the_season_has_ended_without_a_ranking(world):
+    await world.create()
+    view = last_view(await world.run("place", "Bob"))
+    world.at(SEASON.end + timedelta(minutes=20))
+    await world.read_clan()
+    await world.nightly(SEASON.end)
+    it, here = await _post_answer(world, view)
+    assert here.sent == [] and "Nothing was posted: this has changed since you opened it." in said(it)
+
+
+async def test_nothing_is_posted_about_a_player_or_an_event_that_is_gone(world):
+    eid = await world.create()
+    view = last_view(await world.run("place", "Bob"))
+    await world.run("remove", "Bob")
+    with pytest.raises(ResolveError, match="Bob.* isn't in that push event any more"):
+        await _post_answer(world, view)
+    view = last_view(await world.run("place", "Cara"))
+    await repo.delete_event(world.db, eid)
+    with pytest.raises(ResolveError, match="That push event no longer exists"):
+        await _post_answer(world, view)
+    assert world.bot.channels[500].sent == []
+
+
+async def test_only_managers_can_post_the_answer(world):
+    await world.create()
+    view = last_view(await world.run("place", "Bob"))
+    with pytest.raises(MissingManagerRole):
+        await world.press(view, FOR_ALL, user=PLAYER)
+
+
+async def test_with_several_events_it_asks_which_one_only_among_those_they_may_see(world):
+    await world.create()
+    world.leaders_only = True
+    form = await world.form(season="next")
+    await world.press(last_view(await world.submit(form, clan_prizes=PRIZES, players="Alice")), "Post it")
+    with pytest.raises(ResolveError, match="Which push event"):
+        await world.run("place", "Alice")
+    assert "**1st** of 3" in answer(await world.run("place", "Alice", user=PLAYER))[0]
+    choices = await cog_mod.event_autocomplete(world.act(PLAYER), "")
+    assert [c.name for c in choices] == ["Test Clan · Nov 30 – Dec 28, 2026"]
+
+
+async def test_another_servers_event_isnt_found(world):
+    eid = await world.create()
+    with pytest.raises(ResolveError):
+        await world.run("place", "Alice", guild=Guild(gid=2), event=str(eid))
+    assert await cog_mod.event_autocomplete(world.act(PLAYER, guild=Guild(gid=2)), "") == []
+
+
+async def test_the_standings_say_where_to_look_up_a_place(world):
+    await world.create()
+    (posted,) = [kw for _, kw in world.post.sent]
+    assert "`/pushevent place`" in "\n".join(text(e) for e in embeds(posted))

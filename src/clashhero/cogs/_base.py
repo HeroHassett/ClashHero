@@ -491,12 +491,15 @@ THREADS = [
 CHANNELS_AND_THREADS = [discord.ChannelType.text, discord.ChannelType.news, *THREADS]
 
 
+NO_ANSWER = "Discord didn't answer in time. Try again in a moment."
+
+
 async def picked_channel(bot: Any, picked: Any) -> Any:
     """The channel or thread somebody picked from a list of Discord's, which also has those the bot can't
     see, and archived threads, which it doesn't know."""
     rights = await rights_in(bot, [picked.id])
     if picked.id not in rights:
-        raise ResolveError("Discord didn't answer in time. Try again in a moment.")
+        raise ResolveError(NO_ANSWER)
     if (there := rights[picked.id]) is not None:
         return there[0]
     if picked.type in THREADS:

@@ -13,7 +13,7 @@ import json
 import logging
 import weakref
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
@@ -550,20 +550,22 @@ async def read_form(bot, guild, event: PushEvent, text: FormText, now: datetime)
         entrants = [Entrant(tag, name) for tag, name in listed]
     r = await read(bot, event, now, entrants)
     warnings = _warnings(r, repeated, now, new=event.id is None)
-    if await _open_to_all(bot, guild, event.leaders_channel_id):
+    if (await readable(bot, [event.leaders_channel_id], guild.default_role)).get(event.leaders_channel_id):
         warnings.append(f"Everyone can read <#{event.leaders_channel_id}>, where the leaders' results go.")
     return Setup(event, text, tuple(listed), tuple(problems), tuple(warnings)), r
 
 
-async def _open_to_all(bot, guild: discord.Guild, channel_id: int) -> bool:
-    """Whether everyone in the server can read a channel or thread. A private thread is only for those who
-    were added to it, wherever it is."""
-    there = (await rights_in(bot, [channel_id])).get(channel_id)
-    if there is None:
-        return False
-    channel, _ = there
-    private = isinstance(channel, discord.Thread) and channel.is_private()
-    return not private and channel.permissions_for(guild.default_role).view_channel
+async def readable(bot, channel_ids: Iterable[int], who: discord.Member | discord.Role) -> dict[int, bool]:
+    """Whether a member, or everyone with a role, can read each of these channels and threads. One that
+    Discord didn't tell about in time is left out. A private thread is only for those who were added to it,
+    wherever it is: the bot takes nobody for one of them."""
+
+    def can(channel) -> bool:
+        private = isinstance(channel, discord.Thread) and channel.is_private()
+        return not private and channel.permissions_for(who).view_channel
+
+    rights = await rights_in(bot, channel_ids)
+    return {c: there is not None and can(there[0]) for c, there in rights.items()}
 
 
 def _warnings(r: Reading, repeated: Sequence[str], now: datetime, *, new: bool) -> list[str]:

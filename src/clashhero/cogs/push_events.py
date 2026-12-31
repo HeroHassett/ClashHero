@@ -17,8 +17,9 @@ from discord.ext import tasks
 from discord.utils import escape_markdown
 
 from clashhero.cogs import _push_embeds as posts
+from clashhero.cogs import _push_place as one_place
 from clashhero.cogs import _push_views as views
-from clashhero.cogs._base import BaseCog, ChannelOrThread, check_can_post, keep_running
+from clashhero.cogs._base import NO_ANSWER, BaseCog, ChannelOrThread, check_can_post, keep_running
 from clashhero.cogs._options import CLAN_OPTION, SEASON_OPTION
 from clashhero.cogs._roster_views import clip_lines, md_name, names_text
 from clashhero.cogs.rosters import _ask
@@ -26,9 +27,10 @@ from clashhero.repos import push_events as repo
 from clashhero.repos.push_rules import COUNT, SKIP, Entrant, PushEvent
 from clashhero.repos.push_text import read_players
 from clashhero.services.collector import FINISH_SETTLED
+from clashhero.utils import checks
 from clashhero.utils.checks import manager, require
 from clashhero.utils.fmt import clip
-from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan
+from clashhero.utils.resolve import ResolveError, clan_autocomplete, resolve_clan, tag_or_none
 from clashhero.utils.seasons import (
     Window,
     game_season,
@@ -37,7 +39,7 @@ from clashhero.utils.seasons import (
     season_label,
 )
 from clashhero.utils.style import SEP, ok_embed
-from clashhero.utils.tags import player_links_to_tags
+from clashhero.utils.tags import linked_tag, player_links_to_tags
 
 log = logging.getLogger(__name__)
 
@@ -95,11 +97,29 @@ async def _event_labels(db, events: list[PushEvent]) -> dict[int, str]:
     return out
 
 
+async def _shown(interaction: discord.Interaction, events: list[PushEvent]) -> list[PushEvent]:
+    """Those of the server's events that whoever asks may know about: leaders all of them, everyone else
+    those whose public standings they can read, also in a private thread if they ask in it."""
+    if not events or await checks.has_permission(interaction):
+        return events
+    public = [e for e in events if e.public]
+    elsewhere = {e.channel_id for e in public} - {interaction.channel_id}
+    can = await views.readable(interaction.client, elsewhere, interaction.user)
+    shown = [e for e in public if e.channel_id not in elsewhere or can.get(e.channel_id)]
+    if not shown and len(can) < len(elsewhere):
+        raise ResolveError(NO_ANSWER)
+    return shown
+
+
 async def event_autocomplete(
     interaction: discord.Interaction, current: str
 ) -> list[app_commands.Choice[str]]:
     db = interaction.client.db
-    labels = await _event_labels(db, await repo.list_events(db, interaction.guild_id))
+    try:
+        events = await _shown(interaction, await repo.list_events(db, interaction.guild_id))
+    except ResolveError:
+        return []
+    labels = await _event_labels(db, events)
     typed = current.strip().casefold()
     found = [app_commands.Choice(name=n, value=str(i)) for i, n in labels.items() if typed in n.casefold()]
     return found[:25]
@@ -124,7 +144,19 @@ async def _open_events(interaction: discord.Interaction) -> list[PushEvent]:
     while, but gives way to the others."""
     now = views._now()
     events = await repo.list_events(interaction.client.db, interaction.guild_id, open_at=now)
+    events = await _shown(interaction, events)
     return [e for e in events if not settled(e, now)] or events
+
+
+async def _no_event(interaction: discord.Interaction, past: list[PushEvent]) -> str:
+    """What to do when no event is open. ``past``: those that can still be picked."""
+    pick = "pick an older one in the `event` option"
+    if await checks.has_permission(interaction):
+        also = f", or {pick}" if past else ""
+        return f"No push event is running here. Set one up with `/pushevent create`{also}."
+    if past:
+        return f"No push event is running here, but you can {pick}."
+    return "There's no push event here that you can look up. Ask a leader."
 
 
 async def pick_event(interaction: discord.Interaction, raw: str | None) -> PushEvent:
@@ -132,12 +164,13 @@ async def pick_event(interaction: discord.Interaction, raw: str | None) -> PushE
     db, guild_id = interaction.client.db, interaction.guild_id
     if raw:
         event = await repo.get_event(db, guild_id, int(raw)) if raw.isdecimal() and len(raw) < 19 else None
-        if event is None:
+        if event is None or not await _shown(interaction, [event]):
             raise ResolveError("Pick a push event from the list in the `event` option.")
         return event
     events = await _open_events(interaction)
     if not events:
-        raise ResolveError("No push event is running here. Set one up with `/pushevent create`.")
+        past = await _shown(interaction, await repo.list_events(db, guild_id))
+        raise ResolveError(await _no_event(interaction, past))
     if len(events) > 1:
         labels = await _event_labels(db, events)
         listed = "\n".join(f"- {escape_markdown(label)}" for label in labels.values())
@@ -162,20 +195,20 @@ async def entrant_autocomplete(
 
 
 async def pick_entrant(db, event: PushEvent, raw: str) -> Entrant:
-    """One of the event's players, by tag or by exact name."""
+    """One of the event's players, by tag, the game's link to them, or exact name."""
     entrants, typed = await repo.entrants(db, event.id), raw.strip()
-    found = [e for e in entrants if e.tag == typed.upper()]
-    found = found or [e for e in entrants if e.name.casefold() == typed.casefold()]
+    tag = tag_or_none(typed)
+    by_tag = [e for e in entrants if e.tag == tag]
+    by_name = [e for e in entrants if e.name.casefold() == typed.casefold()]
+    # Without a #, "Lucy" is somebody's name before it's a tag.
+    found = by_tag or by_name if typed.startswith("#") or linked_tag(typed) else by_name or by_tag
     if not found:
-        raise ResolveError(f"**{md_name(clip(typed, 40))}** isn't in that push event.")
+        who = f"`{tag}`" if tag and not by_name and "#" in typed else f"**{md_name(clip(typed, 40))}**"
+        raise ResolveError(f"{who} isn't in that push event. Leaders can add players with `/pushevent add`.")
     if len(found) > 1:
         tags = ", ".join(f"`{e.tag}`" for e in found)
         raise ResolveError(f"Several players in the event have that name ({tags}). Give the tag instead.")
     return found[0]
-
-
-def _gone(entrant: Entrant) -> ResolveError:
-    return ResolveError(f"**{md_name(entrant.name)}** isn't in that push event any more.")
 
 
 # ------------------------------------------------------------------ commands
@@ -375,7 +408,7 @@ class PushEvents(BaseCog):
         now = views._now()
         news = await views.untold(self.bot, found, now)
         if not await repo.remove_player(self.db, found.id, entrant.tag):
-            raise _gone(entrant)
+            raise one_place.gone(entrant)
         r = await views.keep_up(self.bot, found, now, leader=not news)
         if r is None:
             raise ResolveError(views.GONE)
@@ -395,6 +428,19 @@ class PushEvents(BaseCog):
         await interaction.response.defer(ephemeral=True)
         now = views._now()
         await views.send_results(interaction, await views.read(self.bot, found, now), now)
+
+    @pushevent.command(
+        name="place", description="A player's place and prize, or every rule they broke (only you see it)"
+    )
+    @app_commands.describe(player="The player's tag, or their name in the event", event=EVENT_OPTION)
+    @app_commands.autocomplete(player=entrant_autocomplete, event=event_autocomplete)
+    async def place(self, interaction: discord.Interaction, player: str, event: str | None = None) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)  # Discord may have to be asked first
+        found = await pick_event(interaction, event)
+        entrant = await pick_entrant(self.db, found, player)
+        now, leader = views._now(), await checks.has_permission(interaction)
+        r = await views.read(self.bot, found, now)
+        await one_place.send_place(interaction, r, one_place.one_of(r, entrant), now, leader=leader)
 
     @pushevent.command(name="decide", description="Count or skip a player, whatever the rules say")
     @app_commands.describe(
@@ -424,7 +470,7 @@ class PushEvents(BaseCog):
         made = None if decision == RULES else decision
         news = await views.untold(self.bot, found, now)
         if not await repo.decide(self.db, found.id, entrant.tag, made, reason, interaction.user.id, now):
-            raise _gone(entrant)
+            raise one_place.gone(entrant)
         r = await views.keep_up(self.bot, found, now, leader=not news)
         if r is None:
             raise ResolveError(views.GONE)

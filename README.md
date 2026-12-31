@@ -52,7 +52,8 @@ and season logs with a season-so-far chart, live leaderboards and global ranking
 
 **Push events.** Offer prizes for your clan's best season finishes, by place in the clan or global
 rank. The standings update every day, for everyone to see or only for your leaders. When the season
-ends, leaders get who finished where, who won what and who didn't qualify.
+ends, leaders get who finished where, who won what and who didn't qualify. Look up any player's place,
+or every rule they broke.
 
 **War and CWL.** The result of every war and CWL round with the best attackers and who missed, a
 post when a CWL round's preparation starts, standings with promotion, demotion and projected medals,

@@ -18,7 +18,8 @@ the prizes stays with you.
 5. Run `/pushevent results` and press **Post winners**, or copy the list for a post of your own.
 
 > **Who can do what?** The commands are for leaders: they take **Manage Server** or the bot manager role,
-> which you set with `/config roles`. Players don't have to do anything. They just push.
+> which you set with `/config roles`. Players don't have to do anything. They just push. If they want to
+> know where they stand, they can use [`/pushevent place`](#one-players-place).
 
 ## How somebody wins
 
@@ -120,13 +121,49 @@ The standings update after every daily reset. This is what everybody sees in the
 <li>Players who don't qualify are skipped, and everyone below moves up a place.</li>
 <li>A missed attack in December's or January's CWL, on any of your accounts, can still cost a prize.</li>
 </ul>
-<p><b>Not counted</b><br>Not enough days in the clan: <b>Erin</b> 8 at most</p>
+<p><b>Not counted</b><br>Not enough days in the clan: <b>Erin</b> 12 at most</p>
 </div>
 <figcaption>CUPS: trophies. RANK: the global rank. DAY: how many daily resets they were in the clan for so
 far. WIN: what they'd get if the season ended now.</figcaption>
 </figure>
 
 Leaders can run `/pushevent results` at any time. It shows the same and more, only to them.
+
+### One player's place
+
+To see how one player stands, use their tag, or their name in the event:
+
+```text
+/pushevent place player:#2PP0JCCL
+```
+
+Only you see the answer. It starts with their place and their prize. If they don't qualify, it lists
+every rule they broke:
+
+<figure class="post">
+<div class="post-card">
+<p class="post-title">Push event · Nov 30 – Dec 28, 2026</p>
+<p><b>Erin</b> has no place: they didn't qualify.<br>Otherwise they'd have finished <b>2nd</b> and won
+<b>$40</b>.<br><small>🏆 5,391 · global #302 · #2PP0JCCL</small></p>
+<p>🏆 <b>Final standings</b>, from the game's official ranking.</p>
+<p><b>Didn't qualify</b></p>
+<p>❌ In the clan at only <b>8</b> daily resets, <b>14</b> needed<br>
+<small>There at the resets of Dec 9 – Dec 16</small><br>
+❌ Not in the clan when the season ended</p>
+</div>
+<figcaption>A player who left the clan twelve days before the end, with a made-up name.</figcaption>
+</figure>
+
+It works while the event is running and after it's over. For an older event, pick it in the `event`
+option.
+
+Everybody can use this command for events with a public channel that they can read. For an event
+[without a public channel](#without-a-public-channel), it only answers the leaders. If the public channel is
+a private thread, players have to use the command in that thread. Why you counted or skipped somebody is for
+the leaders too: other players only read that the leaders decided it.
+
+Leaders also get a button, **Post for everyone here**, that shows the answer to the whole channel, for
+example when a player asks there.
 
 ### Change something
 
@@ -220,7 +257,9 @@ You can still add a public channel later, with `/pushevent edit` and its `channe
 | The preview doesn't accept a prize | Give each place or range its own line with its own prize, like `4th-10th $10`. |
 | Somebody isn't in the standings | They aren't in the event yet. Add them with `/pushevent add`. |
 | Somebody stands under "No rank" | They aren't in Legend League I, or the last ranking didn't have them yet. |
-| Somebody has too few days | They joined late, or weren't in the clan at a reset. `/clan history` shows who joined and left when. If it's wrong, use `/pushevent decide`. |
+| Somebody asks why they aren't counted | `/pushevent place` lists every rule they broke. |
+| Somebody has too few days | They joined late, or weren't in the clan at a reset. `/pushevent place` shows at which resets they were there. If it's wrong, use `/pushevent decide`. |
+| A player gets "There's no push event here that you can look up" | They can't read the event's public channel, or it doesn't have one. If it's a private thread, the command only works in there. Or look it up for them and press **Post for everyone here**. |
 | The numbers differ from the game | The standings are from the last daily reset. At the end, the game's official ranking counts. |
 | The bot doesn't post | Run `/debug` in that channel. It shows which permission is missing. |
 
