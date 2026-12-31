@@ -187,6 +187,7 @@ We never sell, rent or trade data.
 | Push events, with their players, decisions and posted winners | About 13 months, or until the server's managers delete them or the bot is removed from the server |
 | Hourly activity estimates | 90 days |
 | War, raid, legend, Clan Games, season, CWL star, attack win and membership history, ranked leagues by week, and looked-up Clan War League and ranked results | About 13 months |
+| Single attacks in Raid Weekends (who attacked which district, and the destruction) | 70 days |
 | The game's top 200 at the end of each day | About 13 months |
 | ClashHero's daily Legend League I ranking | 62 days |
 | The game's leaderboards as last read | Until the next read replaces them. If the game stops publishing a country's leaderboard, the last one is deleted after about 30 days |

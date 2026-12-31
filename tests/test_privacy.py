@@ -616,6 +616,7 @@ CWL_BASES = "Bases handed out in each CWL round, and base usage history"
 PUSH_EVENTS = "Push events, with their players, decisions and posted winners"
 ACTIVITY = "Hourly activity estimates"
 PLAYERS = 'Other saved data on players (name, earlier names, levels, "last seen" and similar)'
+RAID_ATTACKS = "Single attacks in Raid Weekends (who attacked which district, and the destruction)"
 DAILY_TOP_200 = "The game's top 200 at the end of each day"
 DAILY_RANKING = "ClashHero's daily Legend League I ranking"
 LEADERBOARDS = "The game's leaderboards as last read"
@@ -641,6 +642,7 @@ IN_THE_POLICY = {
     HISTORY: "wars war_members war_attacks raid_seasons raid_members legend_events legend_days "
     "legend_promotions clan_games_points season_stats cwl_star_marks battle_marks cwl_lookups "
     "ranked_weeks clan_membership_events",
+    RAID_ATTACKS: "raid_attacks",
     DAILY_TOP_200: "legend_day_ranks",
     DAILY_RANKING: "legend_day_full_ranks",
     LEADERBOARDS: "player_ranks player_country_ranks",
@@ -682,6 +684,7 @@ async def test_the_policy_was_checked_for_everything_kept_about_players_and_link
 def test_the_policy_names_the_periods_the_clean_up_uses():
     kept = kept_for()
     assert kept[ACTIVITY] == f"{privacy.ACTIVITY_DAYS} days"
+    assert kept[RAID_ATTACKS] == f"{privacy.RAID_ATTACK_DAYS} days"
     assert privacy.HISTORY_DAYS // 30 == 13
     months = (HISTORY, CWL_BASES, PUSH_EVENTS, DAILY_TOP_200, TARGET_CALLS)
     assert [line for line in months if "About 13 months" not in kept[line]] == []

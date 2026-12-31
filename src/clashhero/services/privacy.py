@@ -28,6 +28,7 @@ ACTIVITY_DAYS = 90
 HISTORY_DAYS = 400  # ~13 months of war, raid, legend, season, CWL star and membership history
 STALE_PLAYER_DAYS = 180
 SNAPSHOT_DAYS = 30
+RAID_ATTACK_DAYS = 70  # the single attacks of a Raid Weekend: this season's and the last one's
 REMINDER_RECORD_DAYS = 30  # which one-hour legend reminders went out (only needed for a day or a week)
 COUNTRY_BOARD_DAYS = 30  # a country's leaderboard that the game no longer publishes
 PENDING_ROLE_DAYS = 90  # since a role should have been removed (the person left, or the role is gone)
@@ -220,6 +221,7 @@ async def purge_old_data(db: Database, now: datetime | None = None) -> PurgeRepo
         ("cwl_lookups", "DELETE FROM cwl_lookups WHERE season < ?", (hist_month,)),
         ("raid_members", "DELETE FROM raid_members WHERE start_time < ?", (hist,)),
         ("raid_seasons", "DELETE FROM raid_seasons WHERE start_time < ?", (hist,)),
+        ("raid_attacks", "DELETE FROM raid_attacks WHERE start_time < ?", (iso(RAID_ATTACK_DAYS),)),
         ("wars", "DELETE FROM wars WHERE preparation_start < ?", (hist,)),  # cascades to attacks
         (
             "cwl_base_rounds",  # cascades to the round's assignments
