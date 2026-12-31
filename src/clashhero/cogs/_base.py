@@ -615,6 +615,21 @@ async def closed_channels(
     return closed_among(await rights_in(bot, channel_ids), embeds=embeds, files=files)
 
 
+async def readable(
+    bot: Any, channel_ids: Iterable[int], who: discord.Member | discord.Role
+) -> dict[int, bool]:
+    """Whether a member, or everyone with a role, can read each of these channels and threads. One that
+    Discord didn't tell about in time is left out. A private thread is only for those who were added to it,
+    wherever it is: the bot takes nobody for one of them."""
+
+    def can(channel: Any) -> bool:
+        private = isinstance(channel, discord.Thread) and channel.is_private()
+        return not private and channel.permissions_for(who).view_channel
+
+    rights = await rights_in(bot, channel_ids)
+    return {c: there is not None and can(there[0]) for c, there in rights.items()}
+
+
 def closed_among(
     rights: Mapping[int, tuple[Any, discord.Permissions] | None], *, embeds: bool = True, files: bool = False
 ) -> dict[int, str]:

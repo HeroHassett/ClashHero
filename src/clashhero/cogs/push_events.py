@@ -8,6 +8,7 @@ The bot only reports: it never pays anyone.
 from __future__ import annotations
 
 import logging
+from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime, timedelta
 
@@ -46,6 +47,9 @@ log = logging.getLogger(__name__)
 LOOP_MINUTES = 5
 ACT_WITHIN = timedelta(days=7)  # how long the leaders have to act on the results or the CWL check
 EVENT_OPTION = "Which push event (default: the one that's running)"
+CANT_FIND = (  # also for one that somebody may not know about
+    "I can't find that push event. Pick one from the list in the `event` option, or try again in a moment."
+)
 RULES = "rules"
 DECISIONS = [
     app_commands.Choice(name="Count them", value=COUNT),
@@ -164,9 +168,10 @@ async def pick_event(interaction: discord.Interaction, raw: str | None) -> PushE
     db, guild_id = interaction.client.db, interaction.guild_id
     if raw:
         event = await repo.get_event(db, guild_id, int(raw)) if raw.isdecimal() and len(raw) < 19 else None
-        if event is None or not await _shown(interaction, [event]):
-            raise ResolveError("Pick a push event from the list in the `event` option.")
-        return event
+        with suppress(ResolveError):  # Discord didn't say in time who can read its standings
+            if event is not None and await _shown(interaction, [event]):
+                return event
+        raise ResolveError(CANT_FIND)
     events = await _open_events(interaction)
     if not events:
         past = await _shown(interaction, await repo.list_events(db, guild_id))

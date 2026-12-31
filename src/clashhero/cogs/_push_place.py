@@ -56,7 +56,7 @@ from clashhero.utils.style import ICONS, ok_embed
 
 SHARE = "Post for everyone here"
 CHECK_AGAIN = (
-    "Nothing was posted: this has changed since you opened it. Check it, then press the button again."
+    "Nothing was posted: this has changed since you opened it. Check it, then press the button below."
 )
 MARKS = {KEPT: "done", REACHABLE: "time", BROKEN: "not_done", UNKNOWN: "warning"}  # icons
 
