@@ -349,6 +349,21 @@ ONE_TIME_FIXES = (
     # Asked for a roster, the look-up of past leagues missed weeks in Legend League I. A clan's rule about
     # leagues would take these weeks for known: they're asked about again.
     "UPDATE ranked_weeks SET league_asked_at = NULL WHERE league IS NULL",
+    # Attacks in wars that brought no new stars weren't activity either: the others showed in the player's
+    # war stars. Since December 31, 14:01 UTC they count when they're found. (The first season began on
+    # November 2.)
+    "CREATE TEMP TABLE attack_fix AS SELECT x.attacker_tag AS player_tag, w.clan_tag, "
+    "MIN(x.seen_at, COALESCE(w.end_time, x.seen_at)) AS at FROM war_attacks x JOIN wars w ON w.id = x.war_id "
+    "WHERE x.is_opponent = 0 AND x.new_stars = 0 AND julianday(x.seen_at) < julianday('2026-12-31T14:01')",
+    "DELETE FROM attack_fix WHERE COALESCE(julianday(at) < julianday('2026-11-02T05:00'), 1)",
+    "INSERT INTO activity (player_tag, hour, clan_tag, count) "
+    "SELECT player_tag, substr(at, 1, 13), clan_tag, COUNT(*) FROM attack_fix GROUP BY 1, 2 "
+    "ON CONFLICT (player_tag, hour) DO UPDATE SET count = count + excluded.count",
+    "INSERT INTO season_stats (season_id, player_tag, clan_tag, activity) SELECT date('2026-11-02', "
+    "(CAST(julianday(at) - julianday('2026-11-02T05:00') AS INTEGER) / 28 * 28) || ' days'), "
+    "player_tag, clan_tag, COUNT(*) FROM attack_fix GROUP BY 1, 2, 3 "
+    "ON CONFLICT (season_id, player_tag, clan_tag) DO UPDATE SET activity = activity + excluded.activity",
+    "DROP TABLE attack_fix",
 )
 
 
