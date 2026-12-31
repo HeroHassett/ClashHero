@@ -68,7 +68,7 @@ PAGE_TIMEOUT = 840  # seconds: after 15 minutes without a press a private messag
 FORM_TIMEOUT = 3600
 SWITCHES = {"joins": "New members", "limits": "Reached limits", "report": "Season report"}
 POSTED = {  # what a switch is about
-    "joins": "new members below the rules to join",
+    "joins": "whoever joins below the rules",
     "limits": "members who reach a limit",
     "report": "a report after each season",
 }

@@ -133,7 +133,8 @@ async def _send_overview(
 
 
 def _at_a_glance(report: Report) -> str:
-    """How many of a clan stand out, and for what."""
+    """How many of a clan stand out, and for what. Then how many wouldn't get in today: that's no news, but
+    without it a leader might not look for them."""
     if not report.facts.members:
         return "its members haven't been read yet"
     if report.facts.unseen and not report.broken:
@@ -148,6 +149,8 @@ def _at_a_glance(report: Report) -> str:
         (report.cwl, f"**{len(report.cwl)}** not ready for CWL yet"),
     )
     parts = [text for people, text in counts if people] or ["nobody stands out"]
+    if report.older:
+        parts.append(f"{bold_count(len(report.older), 'older member')} below the rules to join")
     return SEP.join([*parts, *(["not final yet"] if still_on(report) else [])])
 
 

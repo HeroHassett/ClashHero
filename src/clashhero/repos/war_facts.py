@@ -70,15 +70,21 @@ def with_base_state(
     left = defaultdict(dict, {war: dict(lineup) for war, lineup in bases.items()})
     best: dict[tuple[int, str], int] = {}
     attacked: dict[tuple[int, str], set[str]] = defaultdict(set)  # (war, player) -> bases
-    seen: dict[tuple[int, str], list[datetime]] = defaultdict(list)  # (war, base) -> every attack on it
+    seen: dict[tuple[int, str], list[tuple[str, datetime]]] = defaultdict(list)  # (war, base) -> who, when
     for a in attacks:
-        seen[a["war_id"], a["defender_tag"]].append(from_iso(a["seen_at"]))
+        seen[a["war_id"], a["defender_tag"]].append((a["attacker_tag"], from_iso(a["seen_at"])))
     out = []
     for a in attacks:
         war, base = a["war_id"], a["defender_tag"]
-        before, done, at = best.get((war, base)), attacked[war, a["attacker_tag"]], from_iso(a["seen_at"])
+        who, at = a["attacker_tag"], from_iso(a["seen_at"])
+        before, done = best.get((war, base)), attacked[war, who]
         still = [tag for tag in left[war] if tag not in done] if before == 3 else ()
-        free = [tag for tag in still if all(abs(at - other) > AT_ONCE for other in seen[war, tag])]
+        # (What they attacked themselves a moment later was open to them.)
+        free = [
+            tag
+            for tag in still
+            if all(other == who or abs(at - then) > AT_ONCE for other, then in seen[war, tag])
+        ]
         out.append({**a, "before": before, "open": tuple(left[war][tag] for tag in free)})
         done.add(base)
         best[war, base] = max(before or 0, a["stars"])

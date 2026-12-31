@@ -152,12 +152,13 @@ def _over(now: datetime) -> list[str]:
 
 async def unsure_leagues(db: Database, tags: Iterable[str], now: datetime) -> set[str]:
     """Who may have been in a higher league during the last four weeks: the bot doesn't know all of them,
-    and hasn't asked the game. If that had no league for a week just after its end, it's asked once more."""
+    and hasn't asked the game. If that had no league for a week just after its end, it's asked once more. (In
+    the first hour, it doesn't have the week yet.)"""
     tags, over = set(tags), _over(now)
     lately, settled = (now - ASK_AGAIN_AFTER).astimezone(UTC).isoformat(), (WEEK + SETTLED_AFTER).days
     rows = await db.fetchall(
         "SELECT player_tag FROM ranked_weeks WHERE week >= ? AND week <= ? "
-        "AND (league IS NOT NULL OR league_asked_at > ? "
+        "AND (league IS NOT NULL OR league_asked_at > MAX(?, date(week, '+7 days') || 'T06:00:00+00:00') "
         "OR league_asked_at >= date(week, ?) || 'T05:00:00+00:00') "
         "AND player_tag IN (SELECT value FROM json_each(?)) GROUP BY player_tag HAVING COUNT(*) = ?",
         (over[0], over[-1], lately, f"+{settled} days", json.dumps(list(tags)), len(over)),

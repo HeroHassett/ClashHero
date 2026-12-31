@@ -360,6 +360,18 @@ async def test_a_line_for_each_clan_that_has_rules(world):
     ) in said(await world.run())
 
 
+async def test_the_line_of_a_clan_also_counts_older_members_below_the_rules_to_join(world):
+    """They don't stand out, but a leader who reads only this line wouldn't look for them."""
+    await world.clan(CROWS, "Crows", {"town_hall": 17})
+    await world.member("#PJ0", "Gus", clan=CROWS, th=15)
+    crows = "**Crows** · nobody stands out · **1** older member below the rules to join"
+    assert crows in said(await world.run()).splitlines()
+    await world.member("#PJ2", "Finn", clan=CROWS, th=15)
+    await world.member("#PJ8", "Hal", clan=CROWS, th=16, days=2)
+    crows = "**Crows** · **1** new member below the rules · **2** older members below the rules to join"
+    assert crows in said(await world.run()).splitlines()
+
+
 async def test_the_clans_last_season(world):
     await fill(world)
     await world.db.execute("UPDATE wars SET preparation_start = '2026-12-0' || id || 'T00:00:00+00:00'")

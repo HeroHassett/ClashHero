@@ -370,6 +370,15 @@ async def test_an_answer_just_after_a_weeks_end_isnt_the_last_word(db, in_the_en
     assert len(game.asked) == 2 and (await leagues(db))["2026-12-21"] == in_the_end
 
 
+async def test_what_was_asked_for_a_roster_in_the_first_hour_says_nothing_about_last_week(db):
+    """Somebody wants a suggested lineup at 05:20 on Monday, but the game has the week from 06:00 on."""
+    monday, before = datetime(2026, 12, 28, 5, 20, tzinfo=UTC), {"n30": TWO, "d07": TWO, "d14": TWO}
+    game = Game({"/players/#P": profile(league=TWO, previous="2026-12-14"), **history_page(**before)})
+    await lookup(db, game).fill_gaps(["#P"], 4, monday)
+    assert (await leagues(db))["2026-12-21"] is None
+    assert await repo.unsure_leagues(db, ["#P"], monday + timedelta(minutes=50)) == {"#P"}
+
+
 async def test_leagues_are_looked_up_for_some_players_at_a_time(db):
     tags = [f"#P{n}" for n in range(5)]
     game = Game({page: answer for tag in tags for page, answer in history_page(tag, d14=TWO).items()})

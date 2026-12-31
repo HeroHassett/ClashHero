@@ -481,7 +481,7 @@ async def test_what_is_posted_in_the_leaders_channel(world):
     await repo.set_channel(world.db, SERVER, RAVENS, LEADERS, 7, NOW)
     await world.open()
     assert world.top[1:] == [
-        "ClashHero posts in <#500>: new members below the rules to join, members who reach a limit and a "
+        "ClashHero posts in <#500>: whoever joins below the rules, members who reach a limit and a "
         "report after each season."
     ]
     [picked] = channel_menu(world.page).default_values
@@ -562,7 +562,7 @@ async def test_discord_doesnt_answer_about_the_channel(world, monkeypatch):
     await repo.set_channel(world.db, SERVER, RAVENS, 999, 7, NOW)
     await world.open()
     [line] = world.top[1:]
-    assert line.startswith("ClashHero posts in <#999>: new members")
+    assert line.startswith("ClashHero posts in <#999>: whoever joins")
 
 
 NO_REPORT = "There's no season report yet: no rule is about a whole season, like wars or donations."

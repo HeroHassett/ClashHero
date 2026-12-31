@@ -167,6 +167,16 @@ async def test_a_base_that_a_clanmate_may_have_been_attacking_wasnt_open(db, min
     assert len(facts[CLAN, "#A"].loot) == loot
 
 
+async def test_the_base_they_take_themselves_a_moment_later_was_open(db):
+    """First a cleared one for loot, then the last open one."""
+    war = await _war(db, ("#A", 15), ("#B", 15), them=(15, 15), ended=False)
+    await add_attack(db, war, 1, "#B", "#X1", 3, 100, 15, 15, seen=NOW - timedelta(hours=9))
+    await add_attack(db, war, 2, "#A", "#X1", 1, 4, 15, 15)
+    await add_attack(db, war, 3, "#A", "#X2", 3, 100, 15, 15, seen=NOW + timedelta(minutes=2))
+    facts, _ = await _facts(db)
+    assert [a["attack_order"] for a in facts[CLAN, "#A"].loot] == [2]
+
+
 async def test_a_repeated_cwl_attack_is_one_on_a_base_with_a_clanmates_star(db):
     war = await _war(
         db,
