@@ -56,6 +56,7 @@ class FakeGuild:
     """A server everyone is a member of, except ``without``."""
 
     chunked = True  # and the bot knows them all
+    unavailable = False  # as during an outage at Discord
 
     def __init__(self, gid=1, roles=(), without=()):
         self.id = gid

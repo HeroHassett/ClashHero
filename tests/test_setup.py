@@ -15,7 +15,7 @@ from clashhero.cogs import autoroles as autoroles_cog
 from clashhero.cogs.autoroles import Autoroles
 from clashhero.cogs.setup import CHANNEL_PERMS, GUILD_PERMS, Setup, setup_list_embeds
 from clashhero.constants import CLAN_LOG_TYPES
-from clashhero.repos import autoboards, autoroles, cwl_bases, overview, reminders, rosters
+from clashhero.repos import autoboards, autoroles, cwl_bases, overview, reminders, requirements, rosters
 from clashhero.utils.fmt import clan_link
 
 NOTHING = overview.SetUp(*[[] for _ in fields(overview.SetUp)])
@@ -82,6 +82,11 @@ async def add_reminder(db, *clans, channel=HERE):
     return await reminders.create_reminder(db, 1, "clan_war", list(clans), 3600, "Attack!", channel, False, 7)
 
 
+async def add_requirements(db, clan, channel=HERE, guild=1):
+    await requirements.save_rules(db, guild, clan, {"wars": 4}, 7, datetime.now(UTC))
+    await requirements.set_channel(db, guild, clan, channel, 7, datetime.now(UTC))
+
+
 async def add_board(db, *clans, channel=HERE):
     now = datetime.now(UTC)
     return await autoboards.create_board(db, 1, "donations", list(clans) or None, channel, DAILY, 7, now)
@@ -109,6 +114,7 @@ async def test_setup_list_names_everything_that_is_on(db):
     await rosters.create_roster(db, 1, "#C", "War")
     on = replace(cwl_bases.CwlBaseSettings(), enabled=True)
     await cwl_bases.save_settings(db, 1, "#C", on, by=7)
+    await add_requirements(db, "#C")
     await autoroles.set_mapping(db, 1, "town_hall", "", "18", MEMBER)
     await autoroles.set_mapping(db, 1, "war", "#C", "war", ELDER)
     assert await setup_list(db, "#C", "#D") == {
@@ -119,6 +125,7 @@ async def test_setup_list_names_everything_that_is_on(db):
             "📅 **1** scheduled board",
             "📋 **1** roster",
             "🧱 CWL bases",
+            "📏 Requirements",
         ],
         "#D": ["📜 No logs yet: `/logs panel`", "🔔 **2** reminders"],
         "Whole server": [
@@ -169,13 +176,14 @@ async def test_setup_list_leaves_out_what_rests(db):
     """What was only for a clan that was taken off the server does nothing until that one is added again."""
     await add_reminder(db, "#E")
     await add_board(db, "#E")
+    await add_requirements(db, "#E")
     await autoroles.set_mapping(db, 1, "war", "#E", "war", ELDER)
     nothing_on = ["📜 No logs yet: `/logs panel`", "🔔 No reminders yet: `/reminders create`"]
     assert await setup_list(db, "#C", "#D") == {"#C": [], "#D": [], "Whole server": nothing_on}
     assert await setup_list(db, "#E") == {
         "#C": ["🔔 No reminders yet: `/reminders create`"],
         "#D": ["🔔 No reminders yet: `/reminders create`"],
-        "#E": ["🔔 **1** reminder", "📅 **1** scheduled board"],
+        "#E": ["🔔 **1** reminder", "📅 **1** scheduled board", "📏 Requirements"],
         "Whole server": ["📜 No logs yet: `/logs panel`", "🏷️ **1** autorole"],
     }
 
@@ -185,7 +193,9 @@ async def test_setup_list_without_a_clan_shows_no_board_for_all_clans(db):
     assert list(await setup_list(db)) == ["Server setup"]
 
 
-@pytest.mark.parametrize("what", ["reminder", "board", "board for all", "roster", "roster ping", "CWL bases"])
+@pytest.mark.parametrize(
+    "what", ["reminder", "board", "board for all", "roster", "roster ping", "requirements", "CWL bases"]
+)
 async def test_setup_list_says_where_nothing_arrives(db, what):
     if what == "reminder":
         await add_reminder(db, "#C", channel=CLOSED)
@@ -197,6 +207,8 @@ async def test_setup_list_says_where_nothing_arrives(db, what):
             await rosters.update_roster(db, rid, channel_id=CLOSED, message_id=500)
         else:
             await rosters.set_autoping(db, rid, start_hours=2, channel_id=CLOSED)
+    elif what == "requirements":
+        await add_requirements(db, "#C", CLOSED)
     else:
         on = replace(cwl_bases.CwlBaseSettings(), enabled=True, channel_id=CLOSED)
         await cwl_bases.save_settings(db, 1, "#C", on, by=7)
@@ -249,13 +261,14 @@ async def set_everything_up(db, guild_id, tag):
     await autoroles.set_mapping(db, guild_id, "war", tag, "war", MEMBER)
     on = replace(cwl_bases.CwlBaseSettings(), enabled=True, channel_id=5)
     await cwl_bases.save_settings(db, guild_id, tag, on, by=7)
+    await add_requirements(db, tag, 5, guild_id)
 
 
 async def test_removing_a_clan_names_what_has_stopped(db):
     await set_everything_up(db, 1, "#2PP")
     assert await remove_clan(db, "#2PP") == (
-        "✅ Unlinked `#2PP`. Its logs, live messages, scheduled boards, reminders, roster pings, war role "
-        "and CWL bases have stopped."
+        "✅ Unlinked `#2PP`. Its logs, live messages, scheduled boards, reminders, roster pings, war role, "
+        "CWL bases and requirement reports have stopped."
     )
     assert not (await cwl_bases.get_settings(db, 1, "#2PP")).enabled
 
@@ -265,6 +278,10 @@ async def test_removing_a_clan_doesnt_name_what_it_never_had(db):
     await set_everything_up(db, 2, "#2PP")  # the clan on another server
     assert await remove_clan(db, "#2PP") == "✅ Unlinked `#2PP`."
     await autoroles.set_mapping(db, 1, "war", "#2PP", "war", MEMBER)
+    await add_requirements(db, "#2PP", None)  # nothing was posted about them
+    assert await remove_clan(db, "#2PP") == "✅ Unlinked `#2PP`. Its war role has stopped."
+    await add_requirements(db, "#2PP")
+    await requirements.set_posts(db, 1, "#2PP", set(), 7, datetime.now(UTC))  # all of it switched off
     assert await remove_clan(db, "#2PP") == "✅ Unlinked `#2PP`. Its war role has stopped."
 
 

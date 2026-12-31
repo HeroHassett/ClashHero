@@ -8,7 +8,7 @@ import coc
 import pytest
 from test_collector import RaidLogs, raid_obj, setup  # noqa: F401 (fixture)
 
-from clashhero.repos.raid_attacks import attack_rows, weekend_attacks
+from clashhero.repos.raid_attacks import attack_rows, left_open, weekend_attacks
 from clashhero.services import collector, privacy
 from clashhero.utils.seasons import raid_weekend
 
@@ -180,3 +180,77 @@ async def test_attacks_are_deleted_after_70_days(setup):  # noqa: F811
     report = await privacy.purge_old_data(bot.db, now)
     assert (len(await kept(bot, old)), len(await kept(bot, new))) == (0, 1)
     assert report.rows["raid_attacks"] == 1
+
+
+# ------------------------------------------------------------------ districts left unfinished
+
+
+def made(*attacks):
+    """The stored attacks of a weekend that was read every ten minutes: (minute, player, district, the
+    district's destruction after it), or with a fifth value for one whose last read isn't known."""
+    rows, numbers = [], {}
+    for minute, who, district, after, *unknown in attacks:
+        read = START + timedelta(minutes=minute // 10 * 10)
+        numbers[district] = numbers.get(district, 0) + 1
+        rows.append(
+            {
+                "enemy_tag": "#E",
+                "district_id": district,
+                "attack_no": numbers[district],
+                "attacker_tag": who,
+                "destruction": after,
+                "last_read": None if unknown else read.isoformat(),
+                "seen_at": (read + timedelta(minutes=10)).isoformat(),
+            }
+        )
+    return rows
+
+
+@pytest.mark.parametrize(
+    ("what", "attacks"),
+    [
+        ("finished", [(1, "#A", 1, 60), (5, "#A", 1, 100), (25, "#A", 2, 40)]),
+        ("a teammate finished it first", [(1, "#A", 1, 60), (15, "#B", 1, 100), (25, "#A", 2, 40)]),
+        ("a teammate took over", [(1, "#A", 1, 60), (15, "#B", 1, 80), (25, "#A", 2, 40)]),
+        ("no attack after it", [(1, "#A", 1, 40), (5, "#A", 1, 60), (25, "#B", 2, 40)]),
+        ("came back to it", [(1, "#A", 1, 60), (15, "#A", 2, 40), (25, "#A", 1, 100), (45, "#A", 2, 90)]),
+    ],
+)
+def test_nobody_is_named_for_a_district_who_may_have_had_a_reason(what, attacks):
+    last = [(60, "#A", 2, 100)] if what == "came back to it" else []
+    proven, unsure = left_open(made(*attacks, *last))
+    assert [x for x in proven if x[2] == 1] == [] == [x for x in unsure if x[2] == 1], what
+
+
+def test_whoever_goes_on_elsewhere_and_leaves_a_district_open_is_named():
+    """Also when a teammate cleans up later."""
+    left = [(1, "#A", 1, 60), (25, "#A", 2, 40), (28, "#A", 2, 100)]
+    assert left_open(made(*left)) == ([("#A", "#E", 1)], [])
+    assert left_open(made(*left, (65, "#B", 1, 100))) == ([("#A", "#E", 1)], [])
+
+
+def test_a_teammate_at_the_district_around_that_time_leaves_it_open_who_was_first():
+    for minute in (22, 31):  # seen with the attack elsewhere, or right after it
+        rows = made((1, "#A", 1, 60), (minute, "#B", 1, 100), (25, "#A", 2, 40))
+        assert left_open(rows) == ([], [("#A", "#E", 1)])
+
+
+def test_two_attacks_between_the_same_reads_have_no_known_order():
+    assert left_open(made((1, "#A", 1, 60), (5, "#A", 2, 100))) == ([], [("#A", "#E", 1)])
+    after_a_restart = made((1, "#A", 1, 60), (25, "#A", 2, 100, "unknown"))
+    assert left_open(after_a_restart) == ([], [("#A", "#E", 1)])
+
+
+def test_the_same_district_of_the_next_enemy_is_another_one():
+    here, there = made((1, "#A", 1, 60)), made((25, "#A", 1, 100))
+    assert left_open([*here, *({**a, "enemy_tag": "#F"} for a in there)]) == ([("#A", "#E", 1)], [])
+
+
+def test_the_attacks_may_come_in_any_order():
+    """Whoever came back and finished it isn't named for their first attack."""
+    rows = made((1, "#A", 1, 60), (25, "#A", 2, 100), (45, "#A", 1, 100))
+    assert left_open(rows) == left_open(rows[::-1]) == ([], [])
+
+
+def test_a_weekend_without_attacks_has_no_open_districts():
+    assert left_open([]) == ([], [])

@@ -2,7 +2,7 @@
 log, for what the bot's record of them (``legend_events``) lacks.
 
 The league is noted with every read of a player (``services/collector.py``). What's missing for a suggested
-lineup is looked up at the game (``services/ranked_lookup.py``)."""
+lineup, or for a clan's rule about leagues, is looked up at the game (``services/ranked_lookup.py``)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,14 @@ from typing import Any
 from clashhero.db import Database
 from clashhero.services.battlelog import BATTLE_LAG
 from clashhero.utils.ranked import is_legend_one
-from clashhero.utils.seasons import legend_day_bounds, legend_day_id, monday_of, ranked_week, week_with
+from clashhero.utils.seasons import (
+    WEEK,
+    legend_day_bounds,
+    legend_day_id,
+    monday_of,
+    ranked_week,
+    week_with,
+)
 
 DEFAULT_WEEKS = 4  # whose attacks count in a suggested lineup
 MOST_WEEKS = 12
@@ -131,6 +138,38 @@ async def looked_up_leagues(db: Database, tags: Iterable[str], now: datetime) ->
             (ranked_week(now).id, json.dumps(list(tags))),
         )
     }
+
+
+def last_four(now: datetime) -> list[str]:
+    """The four weeks whose best league counts for a clan's rules; the running one is the last."""
+    return [(ranked_week(now).start - n * WEEK).date().isoformat() for n in (3, 2, 1, 0)]
+
+
+def _over(now: datetime) -> list[str]:
+    """Those of them that the game has in its history."""
+    return [week for week in last_four(now) if week < ranked_week(now - HISTORY_LAG).id]
+
+
+async def unsure_leagues(db: Database, tags: Iterable[str], now: datetime) -> set[str]:
+    """Who may have been in a higher league during the last four weeks: the bot doesn't know all of them,
+    and hasn't asked the game. If that had no league for a week just after its end, it's asked once more."""
+    tags, over = set(tags), _over(now)
+    lately, settled = (now - ASK_AGAIN_AFTER).astimezone(UTC).isoformat(), (WEEK + SETTLED_AFTER).days
+    rows = await db.fetchall(
+        "SELECT player_tag FROM ranked_weeks WHERE week >= ? AND week <= ? "
+        "AND (league IS NOT NULL OR league_asked_at > ? "
+        "OR league_asked_at >= date(week, ?) || 'T05:00:00+00:00') "
+        "AND player_tag IN (SELECT value FROM json_each(?)) GROUP BY player_tag HAVING COUNT(*) = ?",
+        (over[0], over[-1], lately, f"+{settled} days", json.dumps(list(tags)), len(over)),
+    )
+    return tags - {r["player_tag"] for r in rows}
+
+
+async def save_last_four(db: Database, tag: str, leagues: Mapping[str, str], now: datetime) -> None:
+    """Their leagues of the last four weeks by the game's history. What the bot read itself stays."""
+    known = (await load(db, [tag])).get(tag, {})
+    unread = [week for week in _over(now) if not known.get(week, Week()).league]
+    await save_leagues(db, tag, {week: leagues.get(week) for week in unread}, now)
 
 
 async def recorded(db: Database, tags: Iterable[str], first: str, before: str) -> list[Any]:

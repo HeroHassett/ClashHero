@@ -6,10 +6,13 @@ title: ClashHero Privacy Policy
 
 **Effective date:** December 31, 2026
 
-**What changed:** for suggested roster lineups, the bot can now look up results of players who signed up
-that it didn't record itself: Clan War League results in ClashKing's public archive, and past ranked
-leagues and attacks in the game's own API. It also keeps which ranked league players were in each week,
-and how many multiplayer attacks they won each season.
+**What changed:** a server's managers can now set requirements for a clan: rules for joining it, and for its
+members. The bot tells the managers who doesn't meet them, and any member can check which of the server's
+clans a player may join. For this the bot also keeps how many multiplayer attacks players win each season,
+and their single attacks in Raid Weekends. And for suggested roster lineups, it can now look up results of
+players who signed up that it didn't record itself: Clan War League results in ClashKing's public archive,
+and past ranked leagues and attacks in the game's own API. It also keeps which ranked league players were
+in each week.
 
 ClashHero ("the bot", "we", "us") is a Discord bot that helps people run Clash of Clans clans. It is
 operated by the ClashHero Team (Alex Hassett). This policy explains what data the bot collects, why, how long it is
@@ -36,7 +39,7 @@ kept, and how you can see or delete it. Questions or requests: **[clashherobot@g
 | Discord user ID | To remember which Clash of Clans accounts are linked to you, your alerts, roster signups and target calls, roles you are about to lose, and who set up or changed something. The bot also uses it to ping or DM you about your linked accounts, e.g. in reminders or when a manager tells you about a ban or strike. Server managers can link an account to you or sign it up for a roster, and any member can claim a target for it. Posts and lists can name who did something, e.g. who added a flag or a base card or changed a roster |
 | Server (guild), channel and role IDs, and the IDs of the bot's own posts | To store each server's settings (tracked clans, log channels, reminders, autoroles and similar) and keep the posts up to date |
 | Server member list and members' roles | To give and remove roles, set nicknames, see who may use manager commands and whom a reminder may ping, show names in lists and downloads, and check who is in the server. Discord sends the list when the bot starts, and the bot keeps it in memory while it runs. The only part it stores is which role a member is about to lose |
-| What you type into commands | To carry out the command, e.g. player tags, roster names, base names and links, reminder text, target-call notes, flag reasons, and push event prizes, notes and reasons |
+| What you type into commands | To carry out the command, e.g. player tags, roster names, base names and links, reminder text, target-call notes, flag reasons, push event prizes, notes and reasons, and a clan's requirements |
 | Images you attach to `/bases add` or `/bases edit`, or upload in the base library panel's form | We store the image itself, so the bot can show it on the base card and attach it again when the base is posted or sent |
 
 We do **not** collect message content, voice data, or your email address, and we do not store
@@ -59,8 +62,10 @@ leaderboards include players whom nobody linked and no server tracks. For those 
 tag, country, league, ranks and trophies. It only has their name if it knows them from a battle or a
 clan it tracks.
 
-For players who signed up for a roster, the bot also reads which ranked league they played in during past
-weeks, and the attacks of their last two ranked tournaments: the day, stars and destruction of each.
+The bot also reads which ranked league players were in during past weeks: those who signed up for a roster,
+the members of clans with a rule about leagues, and whoever is checked against such a rule. For those who
+signed up for a roster, it also reads the attacks of their last two ranked tournaments: the day, stars and
+destruction of each.
 
 When somebody asks for a suggested roster lineup, the bot looks up finished Clan War League seasons that
 players who signed up fought in clans it didn't follow at the time. These results come from
@@ -78,6 +83,8 @@ From this public data the bot also **works out** some information, for example:
 - multiplayer attacks won each season, from the change in the "Conqueror" achievement;
 - how close a player's heroes are to their max level, and how rushed an account is;
 - roster suggestion scores, worked out when someone asks for a suggested lineup and not stored;
+- who meets the requirements that a server's managers set for a clan, worked out each time (what is
+  stored is listed below);
 - war, raid and season statistics.
 
 These are estimates and may be inaccurate.
@@ -117,6 +124,31 @@ For servers that set up a push event (prizes for a clan's best season finishes),
   (only if that person is in the server), and missed CWL attacks on the other accounts linked to it.
 - ClashHero never pays anyone and doesn't ask for payment details.
 
+### Clan requirements
+
+For servers that set requirements for a clan (rules for joining it, and for its members), the bot stores:
+
+| Data | Why |
+| --- | --- |
+| The clan's requirements, the managers' channel and what is posted there, and the last season it got a report on | To check the clan the way the server's managers set it up, and to post each report only once |
+| The tags of players the managers excused, from which rules, and until when | To leave them out of the check |
+| The tags of players the managers were told about, for which rule, and when | To tell them only once |
+| The Discord user ID of whoever last changed the requirements or excused a player, with the time | To show the managers who changed the requirements last. Who excused a player is stored but not shown |
+
+- Who meets the requirements is worked out each time, from the game data above and the server's own bans
+  and strikes. Apart from whom the managers were told about, the result isn't stored.
+- The managers see the result privately and in the channel they chose for it. Everyone who can read that
+  channel sees it too.
+- Any member can check which of the server's clans a player may join, and what is missing for the others.
+  Managers also see there the player's bans and strikes in the server, earlier stays in its clans, missed
+  war attacks, and how a member stands with their clan's requirements. If there is a ban or too many
+  strikes, everyone else is told to ask a leader first.
+- Managers can post a report, or what the check says about a player, for everyone. Such a post leaves out
+  bans, strikes and who is excused. So do the posts in the managers' channel if everyone in the server can
+  read it.
+- The bot only knows what it recorded, so a result can be incomplete or wrong.
+- ClashHero can't remove anyone from a clan. What happens next is up to the clan's leaders.
+
 ### Account verification
 
 When you use `/verify`, you give the bot a one-time API token from the game's settings. The bot
@@ -140,21 +172,22 @@ you open a page. We don't collect anything about visitors.
 ## 2. How we use data
 
 Only to provide ClashHero's features: tracking and statistics, logs, boards and live messages,
-reminders and alerts, rosters, target calls, flags (bans and strikes), base tracking, push events,
-autoroles and nicknames, account linking, downloads, and keeping the bot secure and working. We may look
-at totals, such as the number of servers.
+reminders and alerts, rosters, target calls, flags (bans and strikes), base tracking, push events, clan
+requirements, autoroles and nicknames, account linking, downloads, and keeping the bot secure and working.
+We may look at totals, such as the number of servers.
 
 ## 3. Who can see it
 
 - **Members of any server that has the bot** can see what the bot posts there, e.g. stats, logs,
-  rosters and push event standings. They can also read the server's flags, list which players of its
-  clans are linked to whom, and download its rosters, with Discord IDs and names. A server can add any
-  clan and flag any player, so this can include your game accounts even if you aren't in that server.
-  But its lists and downloads name the Discord user linked to an account only if that person is in the
-  server.
-- **Server managers** can also see and manage server data such as flags, rosters, reminders and push
-  event results. They can download a list of the server's members who are linked to its clans' players,
-  with their Discord IDs, their names and all their linked accounts.
+  rosters and push event standings. They can also read the server's flags, check which of its clans a
+  player may join, list which players of its clans are linked to whom, and download its rosters, with
+  Discord IDs and names. A server can add any clan, set requirements for it, and flag or check any player,
+  so this can include your game accounts even if you aren't in that server. But its lists and downloads
+  name the Discord user linked to an account only if that person is in the server.
+- **Server managers** can also see and manage server data such as flags, rosters, reminders, push event
+  results and clan requirements, and see who doesn't meet these. They can download a list of the server's
+  members who are linked to its clans' players, with their Discord IDs, their names and all their linked
+  accounts.
 - **Anyone who uses the bot** can look up the game data it has on a player, and which Discord and Clash
   of Clans accounts are linked to each other, for example with `/player info`, `/whois` or `/profile`.
   They can also follow any player to get alerts about their ranked battles (`/track add`).
@@ -185,6 +218,8 @@ We never sell, rent or trade data.
 | Bases handed out in each CWL round, and base usage history | About 13 months, or until the bot is removed from the server |
 | Base images | Until the base is deleted or the bot is removed from the server |
 | Push events, with their players, decisions and posted winners | About 13 months, or until the server's managers delete them or the bot is removed from the server |
+| A clan's requirements, and who is excused from them | Until the server's managers delete them or the bot is removed from the server (taking the clan off the server keeps them, in case it's added again). If a player is only excused from the rules for joining: 60 days after they left the clan. If only for a season: 60 days after it ended |
+| Which players a clan's managers were told about because of its requirements | 60 days, or until the server's managers delete the requirements or the bot is removed from the server |
 | Hourly activity estimates | 90 days |
 | War, raid, legend, Clan Games, season, CWL star, attack win and membership history, ranked leagues by week, and looked-up Clan War League and ranked results | About 13 months |
 | Single attacks in Raid Weekends (who attacked which district, and the destruction) | 70 days |
@@ -212,8 +247,8 @@ players' game data. If you can't use its commands any more, email us to have the
   target calls in every server.
   - Things you set up for a server (such as reminders, flags and bases) stay, without your Discord ID.
   - What is stored about your Clash of Clans accounts also stays: game history, flags, base layouts,
-    places in push events, and roster signups or target calls entered before the account was linked to
-    you. It is deleted as section 4 says.
+    places in push events, what is kept about them for a clan's requirements, and roster signups or target
+    calls entered before the account was linked to you. It is deleted as section 4 says.
   - Messages the bot already posted stay in Discord.
   - If a server removes roles with a delay, the bot notes your Discord ID until it has removed them
     (see section 4).

@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
+from test_requirement_embeds import EARLY, member, missed, report, shown, text
 from test_roster_flows import FakeGuild
 from test_war import add_war, interaction_for
 
@@ -12,13 +13,14 @@ from clashhero.cogs.accounts import MAX_ACCOUNTS
 from clashhero.cogs.export import member_names
 from clashhero.cogs.privacy import RECORD_NAMES, Privacy
 from clashhero.cogs.war import War
-from clashhero.repos import autoroles, cwl_bases, push_events, ranks, war
+from clashhero.repos import autoroles, cwl_bases, push_events, ranks, requirements, war
 from clashhero.repos.push_rules import SKIP, PushEvent
+from clashhero.repos.requirement_report import public
 from clashhero.services import privacy
 from clashhero.services.emojis import EMOJIS
 from clashhero.utils.fmt import player_link
 from clashhero.utils.resolve import ResolveError
-from clashhero.utils.seasons import season_by_id
+from clashhero.utils.seasons import game_season, season_by_id
 
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = ROOT / "docs" / "privacy-policy.md"
@@ -329,6 +331,7 @@ async def test_mydata_names_records_in_words(db):
             (user, player),
         )
     await cwl_bases.save_settings(db, 1, "#C", cwl_bases.CwlBaseSettings(), by=42)
+    await seed_requirements(db, 1, by=42)
     fields = await mydata(db)
     assert list(fields) == ["Also stored about you", FOR_SERVERS]
     assert fields["Also stored about you"] == ["`2` ranked battle alerts"]
@@ -337,6 +340,8 @@ async def test_mydata_names_records_in_words(db):
         "`1` CWL base setup you changed last",
         "`1` push event you set up or changed last",
         "`2` push event players you added or decided about",
+        "`1` clan's requirements you changed last",
+        "`3` exceptions you made to clans' requirements",
     ]
 
 
@@ -607,6 +612,106 @@ async def test_purge_user_anonymises_push_events(db):
     assert (ann.decision, ann.reason, ann.decided_by) == (SKIP, "Missed CWL", 0)
 
 
+SEASON = game_season(NOW)
+REQUIREMENT_TABLES = ("clan_requirements", "clan_requirement_skips", "clan_requirement_notes")
+
+
+async def seed_requirements(db, guild_id, *, by=7):
+    """A clan with rules and a leaders' channel, three accounts excused from them, and somebody its leaders
+    were told about."""
+    where = (db, guild_id, "#2PP")
+    await db.add_guild_clan(guild_id, "#2PP")
+    await requirements.save_rules(*where, {"town_hall": 17, "war_missed": 4}, by, NOW)
+    await requirements.set_channel(*where, 5, by, NOW)
+    for tag, what, until in (("#P1", "all", None), ("#P2", "all", SEASON.end), ("#P3", "join", None)):
+        await requirements.skip(*where, [tag], what, until, by, NOW)
+    await requirements.told(*where, [("#P4", f"war_missed 4 {SEASON.id}")], NOW)
+
+
+async def test_purge_guild_removes_a_clans_requirements(db):
+    for guild in (1, 2):
+        await seed_requirements(db, guild)
+    await privacy.purge_guild(db, 1)
+    for table in REQUIREMENT_TABLES:
+        assert {r["guild_id"] for r in await db.fetchall(f"SELECT guild_id FROM {table}")} == {2}
+
+
+async def test_purge_user_anonymises_a_clans_requirements(db):
+    """The rules and who is excused from them are the server's and stay, also what is about the person's own
+    account; who set them up doesn't."""
+    await seed_requirements(db, 1, by=42)
+    await seed_requirements(db, 2, by=7)
+    await db.link_player("#P1", 42)
+    before = await requirements.get(db, 1, "#2PP"), await requirements.skips(db, 1, "#2PP", NOW)
+    summary = await privacy.user_data_summary(db, 42)
+    assert summary == {
+        "clan_requirement_skips (created by you)": 3,
+        "clan_requirements (created by you)": 1,
+        "player_links": 1,
+    }
+    assert (await privacy.purge_user(db, 42)).total == sum(summary.values())
+    after = await requirements.get(db, 1, "#2PP"), await requirements.skips(db, 1, "#2PP", NOW)
+    assert after == (replace(before[0], updated_by=0), before[1])
+    for table, column in (("clan_requirements", "updated_by"), ("clan_requirement_skips", "added_by")):
+        rows = await db.fetchall(f"SELECT DISTINCT guild_id, {column} FROM {table} ORDER BY guild_id")
+        assert [tuple(r) for r in rows] == [(1, 0), (2, 7)]
+    assert await privacy.user_data_summary(db, 42) == {}
+
+
+async def test_retention_forgets_what_leaders_were_told_and_excuses_that_ended(db):
+    """60 days before NOW is 2026-09-08."""
+    where = (db, 1, "#2PP")
+    for tag, days in (("#P1", 61), ("#P2", 60), ("#P3", 1)):
+        ago = NOW - timedelta(days=days)
+        await requirements.told(*where, [(tag, "join")], ago)
+        await requirements.skip(*where, [tag], "all", ago, 7, NOW - timedelta(days=80))
+    await requirements.skip(*where, ["#P4"], "all", SEASON.end, 7, NOW)
+    for what in ("all", "join"):  # for good, however long ago
+        await requirements.skip(*where, ["#P5"], what, None, 7, NOW - timedelta(days=900))
+    assert (await privacy.purge_old_data(db, NOW)).rows == {
+        "clan_requirement_notes": 1,
+        "clan_requirement_skips": 1,
+    }
+    told = await db.fetchall("SELECT player_tag FROM clan_requirement_notes ORDER BY 1")
+    assert [r["player_tag"] for r in told] == ["#P2", "#P3"]
+    excused = await db.fetchall("SELECT player_tag FROM clan_requirement_skips ORDER BY 1")
+    assert [r["player_tag"] for r in excused] == ["#P2", "#P3", "#P4", "#P5", "#P5"]
+
+
+async def test_retention_forgets_who_was_fine_with_the_leaders_and_left(db):
+    """They're out of the clan's reports by then, so no manager can take it back."""
+    moves = {
+        "#GONE": [("join", 300), ("leave", 61)],
+        "#JUSTLEFT": [("leave", 100), ("join", 99), ("leave", 59)],
+        "#BACK": [("leave", 100), ("join", 99)],
+        "#ALWAYS": [],
+    }
+    for tag, events in moves.items():
+        for clan, kind, days in [*(("#2PP", *event) for event in events), ("#8QQ", "leave", 200)]:
+            await db.execute(
+                "INSERT INTO clan_membership_events (clan_tag, player_tag, kind, occurred_at) "
+                "VALUES (?, ?, ?, ?)",
+                (clan, tag, kind, (NOW - timedelta(days=days)).isoformat()),
+            )
+        for what in ("all", "join"):
+            await requirements.skip(db, 1, "#2PP", [tag], what, None, 7, NOW - timedelta(days=299))
+    assert (await privacy.purge_old_data(db, NOW)).rows == {"clan_requirement_skips": 1}
+    rows = await db.fetchall("SELECT what FROM clan_requirement_skips WHERE player_tag = '#GONE'")
+    assert [r["what"] for r in rows] == ["all"]
+
+
+async def test_the_cleanup_keeps_what_last_seasons_report_needs(db):
+    """It can be opened until the next season is over, and whoever was excused for that season still is in
+    it. What the leaders were told on its first day isn't told again on its last."""
+    await requirements.skip(db, 1, "#2PP", ["#P1"], "all", SEASON.end, 7, SEASON.start)
+    note = ("#P2", f"war_missed 4 {SEASON.id}")
+    await requirements.told(db, 1, "#2PP", [note], SEASON.start)
+    await privacy.purge_old_data(db, SEASON.end)
+    assert await requirements.untold(db, 1, "#2PP", [note]) == []
+    await privacy.purge_old_data(db, SEASON.end + timedelta(days=28))
+    assert set(await requirements.skips(db, 1, "#2PP", SEASON.end - timedelta(seconds=1))) == {"#P1"}
+
+
 # What section 4 of the policy says about each table: its lines, and the tables each one covers.
 HISTORY = (
     "War, raid, legend, Clan Games, season, CWL star, attack win and membership history, ranked leagues by "
@@ -614,6 +719,8 @@ HISTORY = (
 )
 CWL_BASES = "Bases handed out in each CWL round, and base usage history"
 PUSH_EVENTS = "Push events, with their players, decisions and posted winners"
+REQUIREMENTS = "A clan's requirements, and who is excused from them"
+TOLD = "Which players a clan's managers were told about because of its requirements"
 ACTIVITY = "Hourly activity estimates"
 PLAYERS = 'Other saved data on players (name, earlier names, levels, "last seen" and similar)'
 RAID_ATTACKS = "Single attacks in Raid Weekends (who attacked which district, and the destruction)"
@@ -638,6 +745,8 @@ IN_THE_POLICY = {
     CWL_BASES: "cwl_base_rounds cwl_base_assignments base_usages",
     "Base images": "base_images",
     PUSH_EVENTS: "push_events push_event_players",
+    REQUIREMENTS: "clan_requirements clan_requirement_skips",
+    TOLD: "clan_requirement_notes",
     ACTIVITY: "activity",
     HISTORY: "wars war_members war_attacks raid_seasons raid_members legend_events legend_days "
     "legend_promotions clan_games_points season_stats cwl_star_marks battle_marks cwl_lookups "
@@ -685,6 +794,8 @@ def test_the_policy_names_the_periods_the_clean_up_uses():
     kept = kept_for()
     assert kept[ACTIVITY] == f"{privacy.ACTIVITY_DAYS} days"
     assert kept[RAID_ATTACKS] == f"{privacy.RAID_ATTACK_DAYS} days"
+    assert kept[REQUIREMENTS].endswith(f"for a season: {privacy.REQUIREMENT_DAYS} days after it ended")
+    assert kept[TOLD].startswith(f"{privacy.REQUIREMENT_DAYS} days, ")
     assert privacy.HISTORY_DAYS // 30 == 13
     months = (HISTORY, CWL_BASES, PUSH_EVENTS, DAILY_TOP_200, TARGET_CALLS)
     assert [line for line in months if "About 13 months" not in kept[line]] == []
@@ -733,6 +844,43 @@ async def test_countries_and_final_rankings_stay_as_the_policy_says(db):
 def policy_text() -> str:
     """The policy on one line, for sentences that go over several."""
     return " ".join(POLICY.read_text().split())
+
+
+async def test_a_clans_requirements_are_kept_as_long_as_the_policy_says(db):
+    """Taking the clan off the server keeps them, so that nobody has to type them again; the bot forgets only
+    where to post. Deleting them takes everything with it."""
+    await seed_requirements(db, 1)
+    await db.remove_guild_clan(1, "#2PP")
+    there = await requirements.get(db, 1, "#2PP")
+    assert (there.rules, there.channel_id) == ({"town_hall": 17, "war_missed": 4}, None)
+    assert len(await requirements.skips(db, 1, "#2PP", NOW)) == 3
+    await requirements.delete(db, 1, "#2PP")
+    for table in REQUIREMENT_TABLES:
+        assert await db.fetchval(f"SELECT COUNT(*) FROM {table}") == 0
+    kept = kept_for()
+    assert kept[REQUIREMENTS].startswith(
+        "Until the server's managers delete them or the bot is removed from the server (taking the clan off "
+        "the server keeps them, in case it's added again)."
+    )
+    assert "or until the server's managers delete the requirements" in kept[TOLD]
+
+
+def test_a_report_for_everyone_leaves_out_what_the_policy_says():
+    """The one that a manager posts, and those in a channel that everyone can read."""
+    full = report(
+        {"war_missed": 4, "strikes": 3},
+        member("Alice", strikes=3),
+        member("Bob", banned=True),
+        member("Cara", wars=missed(4)),
+        member("Dan", wars=missed(4)),
+        skips=[requirements.Skip("#DAN", "all", None, EARLY)],
+    )
+
+    def named(rep):
+        return [name for name in ("Alice", "Bob", "Cara", "Dan") if name in text(shown(rep))]
+
+    assert named(full) == ["Alice", "Bob", "Cara", "Dan"] and named(public(full)) == ["Cara"]
+    assert "Such a post leaves out bans, strikes and who is excused." in policy_text()
 
 
 async def test_downloads_only_name_people_of_the_server_as_the_policy_says():

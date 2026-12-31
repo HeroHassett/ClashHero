@@ -128,7 +128,7 @@ section.alt { background: var(--bg-2); border-top: 1px solid var(--border); bord
 @media (min-width: 600px) and (max-width: 899px) {
   .card:last-child:nth-child(odd) { grid-column: 1 / -1; } /* no gap beside the last one */
 }
-@media (min-width: 900px) { .grid { grid-template-columns: 1fr 1fr 1fr; } }
+@media (min-width: 900px) { .grid, .guides { grid-template-columns: 1fr 1fr 1fr; } }
 @media (min-width: 1080px) { .trust { grid-template-columns: 1fr 1fr 1fr 1fr; } }
 .card {
   background: linear-gradient(180deg, var(--surface-2), var(--surface));

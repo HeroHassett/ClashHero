@@ -396,11 +396,12 @@ async def test_the_link_to_the_website_outlives_the_menu(bot, topic):
 @pytest.mark.parametrize(
     ("topic", "guides"),
     [
-        (None, ["CWL guide", "Push event guide"]),  # the first page
+        (None, ["CWL guide", "Push event guide", "Requirements guide"]),  # the first page
         ("Clan War League", ["CWL guide"]),
         ("Rosters", ["CWL guide"]),
         ("Bases", ["CWL guide"]),
         ("Push events", ["Push event guide"]),
+        ("Clan requirements", ["Requirements guide"]),
         ("Logs", []),
     ],
 )

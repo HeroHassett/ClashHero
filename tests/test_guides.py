@@ -1,25 +1,34 @@
-"""The guides on the website (docs/cwl-guide.md and docs/push-event-guide.md) say what the bot really does:
-its commands and options, buttons, groups, numbers and examples."""
+"""The guides on the website (docs/cwl-guide.md, docs/push-event-guide.md and docs/requirements-guide.md) say
+what the bot really does: its commands and options, buttons, groups, numbers and examples."""
 
 import asyncio
 import functools
 import re
+from datetime import UTC, datetime, timedelta
+from html import unescape
 from pathlib import Path
 
 import pytest
+import test_requirement_check as checking
+import test_requirement_embeds as reporting
 
 from clashhero.bot import ClashHeroBot, discover_extensions
+from clashhero.cogs._requirement_page import SWITCHES
 from clashhero.commands_doc import GUIDES, sections
 from clashhero.config import Config
 from clashhero.repos import roster_scoring as scoring
 from clashhero.repos import rosters as repo
 from clashhero.repos.push_text import MAX_DAYS, read_prizes
+from clashhero.repos.requirement_rules import GROUPS, RULES
+from clashhero.repos.requirements import Skip
 from clashhero.repos.roster_weights import FACTORS, LABELS, PRESETS, describe
-from clashhero.utils import cwl_leagues, ranked
+from clashhero.repos.war_facts import Missed, WarFacts
+from clashhero.utils import checks, cwl_leagues, ranked
 
 ROOT = Path(__file__).resolve().parents[1]
 CWL = (ROOT / "docs" / "cwl-guide.md").read_text()
 PUSH = (ROOT / "docs" / "push-event-guide.md").read_text()
+REQUIREMENTS = (ROOT / "docs" / "requirements-guide.md").read_text()
 SOURCE = "\n".join(p.read_text() for p in (ROOT / "src" / "clashhero").rglob("*.py"))
 
 
@@ -69,7 +78,7 @@ def typed(page):
     return re.findall(r"`(/[^`]+)`", page) + re.findall(r"^(/.+)$", page, re.MULTILINE)
 
 
-@pytest.mark.parametrize("page", [CWL, PUSH], ids=["cwl", "push"])
+@pytest.mark.parametrize("page", [CWL, PUSH, REQUIREMENTS], ids=["cwl", "push", "requirements"])
 def test_every_command_in_a_guide_exists_with_its_options(commands, page):
     for text in typed(page):
         words = text[1:].split(" ")
@@ -106,10 +115,13 @@ BUTTONS = {
     PUSH: "Post it, Edit, Cancel, Post winners, Update winners, Post full results here, Copy as text, "
     "Count them, Skip them, Let the rules decide, Prizes by place in the clan, Prizes by global rank, "
     "Players, Days in the clan, Note",
+    REQUIREMENTS: "Copy from another clan, Accounts to leave out, Who's not there yet, Excuse somebody, "
+    "They're fine with us, Leave them out this season, Leave them out for good, "
+    "Count the rules for them again, Post for everyone here",
 }
 
 
-@pytest.mark.parametrize("page", [CWL, PUSH], ids=["cwl", "push"])
+@pytest.mark.parametrize("page", [CWL, PUSH, REQUIREMENTS], ids=["cwl", "push", "requirements"])
 def test_the_buttons_have_the_names_they_have_in_discord(page):
     for label in BUTTONS[page].split(", "):
         assert f"**{label}" in page and f'"{label}' in SOURCE, label
@@ -180,3 +192,79 @@ def test_the_prizes_shown_can_be_typed_like_that():
 
 def test_a_season_has_as_many_resets_as_the_guide_says():
     assert f"the season's {MAX_DAYS} daily resets" in PUSH
+
+
+# ------------------------------------------------------------------ requirements
+
+
+def bold(table):
+    """What stands in the first cells of a table."""
+    return [cell.strip("*") for cell in table]
+
+
+def test_every_box_of_the_forms_is_explained():
+    for key, group in GROUPS.items():
+        if key != "strikes":  # that one is told without a table
+            asked = [RULES[rule].ask for rule in group.rules]
+            assert bold(rows(REQUIREMENTS, f"### {group.name}")) == asked
+        assert f"### {group.name}\n" in REQUIREMENTS
+
+
+def test_the_switches_and_the_parts_of_a_report_have_their_names():
+    assert bold(rows(REQUIREMENTS, "## What the bot posts by itself")) == [*SWITCHES.values()]
+    for part in bold(rows(REQUIREMENTS, "| Part | Who stands there |\n")):
+        assert f'"{part}"' in SOURCE, part
+
+
+def figure(title):
+    """The lines of an example in the guide, as they're read."""
+    [shown] = [
+        x for x in re.findall(r'<div class="post-card">(.*?)</div>', REQUIREMENTS, re.DOTALL) if title in x
+    ]
+    lines = re.sub(r"\s*(?:<br>|</p>)\s*", "\n", shown.replace("<br>\n", "<br>"))
+    return [" ".join(unescape(re.sub(r"<[^>]+>", "", x)).split()) for x in lines.split("\n") if x.strip()]
+
+
+def as_read(said):
+    """What the bot says, without what a page on the web shows in another way."""
+    said = re.sub(r"<t:\d+:R>", "2 days ago", re.sub(r"<t:\d+:d>", "November 15, 2026", said))
+    said = re.sub(r"^(?:## |-# )|\*\*|TH\d+ |[\[\]]", "", said, flags=re.MULTILINE)
+    return [line for line in said.split("\n") if line.strip()]
+
+
+def test_the_report_that_is_shown_reads_as_the_bots():
+    now = datetime(2027, 1, 13, 18, tzinfo=UTC)
+    rules = {"town_hall": 17, "league": "Legend League III", "wars": 4, "war_missed": 4}
+    rules |= {"cwl_missed": 1, "cwl_wars": 1}
+
+    def fought(wars, **more):
+        return {"wars": {reporting.RAVENS: WarFacts(wars=wars, played=wars, **more)}}
+
+    member, new = reporting.member, {"new": True, "joined": now - timedelta(days=2), "came_from": "Crows"}
+    report = reporting.report(
+        rules,
+        member("Alice", town_hall=16, **new),
+        member("Bob", **fought(5, missed=[Missed(None, "Owls", 4)])),
+        member("Cara", **fought(4, cwl_missed=[Missed(None, "Owls", 1)])),
+        member("Dan", first_cwl_after=0),
+        member("Eve", town_hall=16, **fought(4)),
+        member("Finn", best_league="Electro League 33", **fought(2)),
+        member("Gus"),
+        now=now,
+        skips=[Skip("#GUS", "all", None, now)],
+    )
+    assert figure("Reached a limit") == as_read(reporting.text(reporting.shown(report)))
+
+
+async def test_the_check_that_is_shown_reads_as_the_bots(db, monkeypatch):
+    world, alice, three = checking.World(db, monkeypatch), "#2PP0JCCL", "Legend League III"
+    monkeypatch.setattr(checks, "has_permission", lambda interaction, scope="bot": asyncio.sleep(0, True))
+    await world.clan(checking.RAVENS, "Ravens", members=48, town_hall=18, league=three, heroes=0)
+    await world.clan(checking.CROWS, "Crows", members=41, town_hall=17, heroes=10)
+    await world.clan(checking.OWLS, "Owls", members=44, town_hall=15)
+    world.game.add(alice, "Alice", th=17, league=three, rushed=4)
+    await world.move(alice, checking.RAVENS, "join", checking.ago(200))
+    await world.move(alice, checking.RAVENS, "leave", checking.ago(60))
+    await world.flag(alice, "strike")
+    said = checking.answer(await world.check(alice, checking.LEADER))
+    assert figure("Alice (#2PP0JCCL)") == as_read(said)

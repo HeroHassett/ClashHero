@@ -4,10 +4,10 @@ title: ClashHero Terms of Service
 
 # ClashHero Terms of Service
 
-**Effective date:** December 26, 2026
+**Effective date:** December 31, 2026
 
-**What changed:** reverse engineering is no longer forbidden, since ClashHero's code is public. We also
-say more exactly which accounts you may link and how to stop using the bot.
+**What changed:** managers can now set requirements for their clans. We say that the bot's results can be
+wrong, and that what managers decide about a player is up to them.
 
 These terms apply to your use of ClashHero ("the bot", "the service"), a Discord bot for managing
 Clash of Clans clans, operated by the ClashHero Team (Alex Hassett) ("we", "us"). By adding ClashHero to a server or
@@ -26,8 +26,9 @@ follow [Discord's Terms of Service](https://discord.com/terms) and
 ClashHero shows and organizes Clash of Clans information from Supercell's official public API, and
 provides tools such as logs, reminders, rosters, statistics, alerts, autoroles and nicknames.
 
-- **Estimates.** Some information (such as activity, "last seen" and the trophies won or lost in
-  each ranked battle) is worked out by the bot from public data and may be inaccurate or incomplete.
+- **Estimates.** Some information (such as activity, "last seen", the trophies won or lost in each
+  ranked battle and who meets a clan's requirements) is worked out by the bot from public data and may be
+  inaccurate or incomplete.
 - **No game access.** ClashHero never signs in to, controls or automates any game account, and never
   asks for game account credentials. Never share your game login with anyone.
 - **Free to use.** ClashHero is currently free. Features may be added, changed or removed at any
@@ -41,6 +42,8 @@ If you add ClashHero to a server or configure it, you are responsible for:
 - how you configure it, including roles and nicknames it changes and pings it sends;
 - content you or your server's managers add through the bot, such as flag reasons, roster names,
   reminder messages and notes. This content must be lawful, accurate and not abusive or defamatory;
+- what you decide about players. ClashHero can tell you who doesn't meet the requirements you set for a
+  clan or who has strikes, but check it before you act on it;
 - letting your members know the server uses ClashHero, and pointing them to the Privacy Policy.
 
 ## 4. Acceptable use

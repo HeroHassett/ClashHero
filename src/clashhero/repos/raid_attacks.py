@@ -4,9 +4,10 @@ as anything can, what somebody did after they had left a district unfinished."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import astuple, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from clashhero.db import Database
@@ -72,3 +73,44 @@ async def weekend_attacks(db: Database, clan_tag: str, start_time: str) -> list[
         (clan_tag, start_time),
     )
     return [dict(r) for r in rows]
+
+
+AN_ATTACK = timedelta(minutes=5)  # longer than one takes: whoever is at a base shows up within it
+
+Left = tuple[str, str, int]  # (player, enemy, district)
+
+
+def left_open(attacks: Sequence[Mapping[str, Any]]) -> tuple[list[Left], list[Left]]:
+    """Who left a district unfinished and attacked elsewhere, in one weekend's stored attacks: those it's
+    certain of, and those where the order of the attacks isn't known. Nobody counts whose district a
+    teammate finished, took over or was at by then, or who had no attack left for it."""
+    rows = [
+        {**a, "seen": datetime.fromisoformat(a["seen_at"]), "read": _time(a["last_read"])}
+        for a in sorted(attacks, key=lambda a: a["attack_no"])
+    ]
+    districts: dict[tuple[str, int], list[dict]] = defaultdict(list)
+    by_player: dict[str, list[dict]] = defaultdict(list)
+    for a in rows:
+        districts[a["enemy_tag"], a["district_id"]].append(a)
+        by_player[a["attacker_tag"]].append(a)
+    proven: list[Left] = []
+    unsure: list[Left] = []
+    for place, made in districts.items():
+        for player in dict.fromkeys(a["attacker_tag"] for a in made):
+            last = next(a for a in reversed(made) if a["attacker_tag"] == player)
+            if last["destruction"] >= 100:
+                continue
+            others = [a for a in by_player[player] if (a["enemy_tag"], a["district_id"]) != place]
+            later = [a["seen"] for a in others if a["read"] and a["read"] >= last["seen"]]
+            after = next((a for a in made if a["attack_no"] == last["attack_no"] + 1), None)
+            if later and (after is None or (after["read"] and after["read"] >= min(later) + AN_ATTACK)):
+                proven.append((player, *place))
+            elif after and later and after["seen"] < min(later):
+                continue  # a teammate was there first
+            elif any(a["seen"] >= last["seen"] for a in others):
+                unsure.append((player, *place))
+    return proven, unsure
+
+
+def _time(stored: str | None) -> datetime | None:
+    return datetime.fromisoformat(stored) if stored else None

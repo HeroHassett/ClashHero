@@ -516,7 +516,9 @@ def repick_embed(report: Any, round_row: Mapping[str, Any], settings: CwlBaseSet
 RUN = secrets.token_hex(4)  # this run of the bot
 REOPEN = {  # how leaders get back to a private view, by the word in the ids of its controls
     "panel": "Open a new panel with `/bases panel`.",
+    "report": "Open the report again with `/requirements report`.",
     "round": "Press **Change a base** on the round's panel again.",
+    "requirements": "Open the page again with `/requirements setup`.",
 }
 
 

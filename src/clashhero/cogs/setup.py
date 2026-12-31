@@ -295,6 +295,7 @@ def setup_list_embeds(
             _count_line("📅", its.boards, "scheduled board"),
             _count_line("📋", its.rosters, "roster"),
             "🧱 CWL bases" if its.cwl_bases else "",
+            "📏 Requirements" if its.requirements else "",
         ]
         add(e, lines, its.posts())
     if not rows:

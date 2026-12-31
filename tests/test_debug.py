@@ -29,7 +29,7 @@ from test_roster_flows import FUTURE, FakeInteraction
 
 from clashhero.cogs import _base
 from clashhero.cogs import setup as setup_cog
-from clashhero.repos import autoroles, cwl_bases, legends, push_events, rosters
+from clashhero.repos import autoroles, cwl_bases, legends, push_events, requirements, rosters
 from clashhero.repos import bases as base_repo
 from clashhero.repos.push_rules import PushEvent
 from clashhero.utils.seasons import game_season
@@ -99,6 +99,12 @@ async def cwl_base(db, channel):
     await cwl_bases.save_settings(db, 1, CLAN, on, by=7)
 
 
+async def requirement_reports(db, channel):
+    now = datetime.now(UTC)
+    await requirements.save_rules(db, 1, CLAN, {"wars": 4}, 7, now)
+    await requirements.set_channel(db, 1, CLAN, channel, 7, now)
+
+
 async def legend_board(db, channel):
     await db.upsert_live_message(1, "legend_board", "", channel)
 
@@ -132,6 +138,7 @@ EVERYTHING = {
     "1 roster ping": roster_ping,
     "1 base layout": base,
     "CWL bases": cwl_base,
+    "requirement reports": requirement_reports,
     "1 legend alert": alert,
     "1 push event": standings,
     "1 push event (the leaders' results)": leaders_post,
@@ -238,8 +245,22 @@ async def test_a_push_event_that_is_over_posts_nothing_more(db, bot):
 async def test_what_rests_since_its_clan_was_taken_off_the_server_posts_nothing(db, bot):
     await reminder(db, CLOSED)
     await board(db, CLOSED)  # for all clans, and that is the only one
-    assert "1 reminder, 1 scheduled board" in (await posts(bot))[0]
+    await requirement_reports(db, CLOSED)
+    assert "1 reminder, 1 scheduled board, requirement reports" in (await posts(bot))[0]
     await db.remove_guild_clan(1, CLAN)
+    assert await posts(bot) == []
+
+
+async def test_requirements_need_no_channel_while_nothing_of_them_is_posted(db, bot):
+    """All their posts are switched off, or the rules are gone."""
+    await requirement_reports(db, CLOSED)
+    now = datetime.now(UTC)
+    await requirements.set_posts(db, 1, CLAN, {"joins"}, 7, now)
+    assert "requirement reports" in (await posts(bot))[0]
+    await requirements.set_posts(db, 1, CLAN, set(), 7, now)
+    assert await posts(bot) == []
+    await requirements.set_posts(db, 1, CLAN, {"joins"}, 7, now)
+    await requirements.save_rules(db, 1, CLAN, {"wars": None}, 7, now)
     assert await posts(bot) == []
 
 

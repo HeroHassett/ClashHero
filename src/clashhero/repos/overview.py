@@ -8,6 +8,7 @@ from datetime import datetime
 
 from clashhero.db.database import Database, Row
 from clashhero.repos import autoboards, autoroles, bases, cwl_bases, legends, push_events, reminders, rosters
+from clashhero.repos import requirements as rules
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,7 @@ class SetUp:
     rosters: list[Row]
     pinging: list[Row]  # the rosters that ping by themselves
     cwl_bases: list[Row]  # the settings of the clans whose CWL base layouts are on
+    requirements: list[rules.Setup]  # of the clans that have some
     autoroles: list[Row]
 
     def of(self, tag: str) -> SetUp:
@@ -46,6 +48,7 @@ class SetUp:
             rosters=[r for r in self.rosters if r["clan_tag"] == tag],
             pinging=[r for r in self.pinging if r["clan_tag"] == tag],
             cwl_bases=[r for r in self.cwl_bases if r["clan_tag"] == tag],
+            requirements=[r for r in self.requirements if r.clan_tag == tag],
             autoroles=[r for r in self.autoroles if r["scope"] == tag],
         )
 
@@ -62,6 +65,7 @@ class SetUp:
             "roster pings": its.pinging,
             "war role": [r for r in its.autoroles if r["kind"] == "war"],
             "CWL bases": its.cwl_bases,
+            "requirement reports": [r for r in its.requirements if r.channel_id and r.posts],
         }
         return [name for name, there in stops.items() if there]
 
@@ -80,6 +84,7 @@ class SetUp:
                 for r in self.pinging
             ),
             *(Post(r["channel_id"], "CWL bases", files=True) for r in self.cwl_bases),
+            *(Post(r.channel_id, "requirement reports") for r in self.requirements if r.posts),
         ]
         return [p for p in out if p.channel_id]
 
@@ -105,6 +110,7 @@ async def set_up(db: Database, guild_id: int) -> SetUp:
         rosters=await rosters.list_rosters(db, guild_id),
         pinging=[r for r in await rosters.autoping_rosters(db) if r["guild_id"] == guild_id],
         cwl_bases=await cwl_bases.enabled_settings(db, guild_id),
+        requirements=list((await rules.of_server(db, guild_id)).values()),
         autoroles=[r for r in await autoroles.get_mappings(db, guild_id) if r["scope"] in {"", *here}],
     )
 

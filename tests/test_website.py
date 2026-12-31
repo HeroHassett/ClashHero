@@ -10,6 +10,7 @@ import pytest
 from PIL import Image
 
 from clashhero.commands_doc import GET_STARTED, build
+from clashhero.commands_doc import GUIDES as TOPICS
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
@@ -158,6 +159,16 @@ def test_the_first_steps_are_the_same_as_in_help():
     steps = HOME.split('<div class="steps">')[1].split("</section>")[0]
     named = [name for name in re.findall(r"<code>/([a-z ]+)</code>", steps) if name in dict(GET_STARTED)]
     assert named == [name for name, _ in GET_STARTED]
+
+
+def test_the_home_page_and_the_readme_name_every_guide():
+    """On the home page side by side, where the screen is wide enough."""
+    named = {page for _, page in TOPICS.values()}
+    cards = HOME.split('<div class="guides">')[1].split("</section>")[0]
+    assert {address.strip("/") for address in links(cards)} == named
+    assert {page for page in named if f"](docs/{page}.md)" in README} == named
+    [columns] = re.findall(r"min-width: 900px\) \{[^{]*\.guides \{ grid-template-columns: ([^;]+);", STYLE)
+    assert len(columns.split()) == len(named)
 
 
 def test_the_note_on_private_channels_is_the_same_as_in_the_readme():

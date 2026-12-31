@@ -54,6 +54,14 @@ RECORD_NAMES = {
         "push event player you added or decided about",
         "push event players you added or decided about",
     ),
+    "clan_requirements" + _MADE: (
+        "clan's requirements you changed last",
+        "clans' requirements you changed last",
+    ),
+    "clan_requirement_skips" + _MADE: (
+        "exception you made to a clan's requirements",
+        "exceptions you made to clans' requirements",
+    ),
 }
 _OTHER, _OTHER_MADE = ("other record", "other records"), ("other setting", "other settings")
 

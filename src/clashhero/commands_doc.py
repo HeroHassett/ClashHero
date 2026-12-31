@@ -33,6 +33,7 @@ SECTION_TITLES = {
     "Boosts": "Armies and Super Troops",
     "Rosters": "Rosters",
     "Bases": "Bases",
+    "Requirements": "Clan requirements",
     "Flags": "Bans and strikes",
     "Autoroles": "Autoroles and nicknames",
     "Export": "Exports",
@@ -61,6 +62,7 @@ SECTION_ABOUT = {
     "Armies and Super Troops": ("troops", "What's in an army link, and who has a Super Troop active"),
     "Rosters": ("📋", "Signups for CWL and wars, suggested lineups, pings"),
     "Bases": ("🧱", "Your base library, and a new base for each player in CWL"),
+    "Clan requirements": ("📏", "What it takes to join and stay, and who doesn't meet it"),
     "Bans and strikes": ("warning", "Notes on players, and a warning when one joins"),
     "Autoroles and nicknames": ("🏷️", "Roles and nicknames that follow the game"),
     "Exports": ("📁", "Spreadsheets of members, wars, CWL and more"),
@@ -101,6 +103,9 @@ FIRST = (
     "roster show",
     "roster ping",
     "bases panel",
+    "requirements setup",
+    "requirements check",
+    "requirements report",
     "flag create",
     "autorole clan-roles",
     "autorole town-hall",
@@ -118,11 +123,13 @@ GET_STARTED = (
 )
 # Topics that a guide on the website goes through step by step: (its name, its page in docs/).
 CWL_GUIDE, PUSH_GUIDE = ("CWL guide", "cwl-guide"), ("Push event guide", "push-event-guide")
+REQUIREMENTS_GUIDE = ("Requirements guide", "requirements-guide")
 GUIDES = {
     "Clan War League": CWL_GUIDE,
     "Rosters": CWL_GUIDE,
     "Bases": CWL_GUIDE,
     "Push events": PUSH_GUIDE,
+    "Clan requirements": REQUIREMENTS_GUIDE,
 }
 GET_STARTED_TITLE = f"Set up your server in {len(GET_STARTED)} steps"
 COMMON = (  # what people mostly come for, on the first page of /help

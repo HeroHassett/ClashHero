@@ -346,6 +346,9 @@ ONE_TIME_FIXES = (
     "MAX(MIN(x.seen_at, w.end_time)) AS at FROM war_attacks x JOIN wars w ON w.id = x.war_id "
     "WHERE x.is_opponent = 0 GROUP BY x.attacker_tag) a "
     "WHERE a.tag = players.player_tag AND a.at > COALESCE(players.last_seen, '')",
+    # Asked for a roster, the look-up of past leagues missed weeks in Legend League I. A clan's rule about
+    # leagues would take these weeks for known: they're asked about again.
+    "UPDATE ranked_weeks SET league_asked_at = NULL WHERE league IS NULL",
 )
 
 
@@ -554,6 +557,11 @@ class Database:
             # CWL base layouts stop for it here; the settings stay for if it's linked again.
             await self.execute(
                 "UPDATE cwl_base_settings SET enabled = 0 WHERE guild_id = ? AND clan_tag = ?",
+                (guild_id, clan_tag),
+            )
+            # Nor are its requirements posted anywhere; the rules stay, too.
+            await self.execute(
+                "UPDATE clan_requirements SET channel_id = NULL WHERE guild_id = ? AND clan_tag = ?",
                 (guild_id, clan_tag),
             )
 

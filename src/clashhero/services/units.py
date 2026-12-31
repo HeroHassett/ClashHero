@@ -4,7 +4,7 @@ the collector (which stores hero and rushed shares for roster scoring)."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import cache
 from typing import Any
@@ -323,6 +323,27 @@ def locked_units(player: Any, units: Iterable[UnitLevel], town_hall: int) -> lis
             category = "spells" if name.endswith(" Spell") else troop_kind(name)
         locked.append(UnitLevel(name, category, 0, None, None))
     return locked
+
+
+def heroes_short(
+    client: Any, levels: Mapping[str, int], town_hall: int | None
+) -> dict[str, tuple[int, int]] | None:
+    """The heroes below the most that the Town Hall before allows, each with its level and that limit;
+    one that was never unlocked is at level 0. ``levels``: as they're stored with a player ("Hero:Archer
+    Queen": 80). None: not known, as the game data doesn't have that Town Hall."""
+    top = static_top_town_hall(client)
+    if not town_hall or not top or town_hall - 1 > top:
+        return None
+    short = {}
+    heroes = kind_names("hero")
+    for name, unlocked_at in _unlock_town_halls(client).items():
+        if name not in heroes or unlocked_at >= town_hall:
+            continue
+        limit = _limit(name, _static_unit(client, "heroes", name), town_hall - 1)
+        level = levels.get(f"Hero:{name}", 0)
+        if limit and level < limit:
+            short[name] = (level, limit)
+    return short
 
 
 def _is_seasonal(static: Any, name: str) -> bool:

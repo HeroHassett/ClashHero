@@ -80,15 +80,15 @@ def seen_in_clan(clan: str, since: str) -> str:
 SHORT_BREAK = timedelta(days=1)  # away for less, somebody hasn't left their clan and joined it anew
 
 
-def stay_since(moves: Sequence[Row]) -> str | None:
-    """Since when a player is in a clan, by their joins and leaves there in order: whoever was only gone
-    for a :data:`SHORT_BREAK` stayed. None: not known, they were there before the first of them."""
+def stay_since(moves: Sequence[Row], away: timedelta = SHORT_BREAK) -> str | None:
+    """Since when a player is in a clan, by their joins and leaves there in order: whoever was gone for less
+    than ``away`` stayed. None: not known, they were there before the first of them."""
     since = left = None
     for i, m in enumerate(moves):
         if m["kind"] == "leave":
             left = m["occurred_at"]
             continue
-        if i == 0 or (left and from_iso(m["occurred_at"]) - from_iso(left) >= SHORT_BREAK):
+        if i == 0 or (left and from_iso(m["occurred_at"]) - from_iso(left) >= away):
             since = m["occurred_at"]
         left = None
     return None if left else since  # gone at last: the bot didn't see them come back

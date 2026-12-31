@@ -1,4 +1,5 @@
-"""Looks up, at the game, what the bot's own records lack of players' ranked weeks.
+"""Looks up, at the game, what the bot's own records lack of players' ranked weeks: for suggested lineups,
+and for a clan's rule about the league of its members.
 
 A suggested roster lineup counts each ranked attack by the league it was made in. Two things can be missing
 for that, and the official API has both:
@@ -17,7 +18,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
@@ -82,12 +84,30 @@ class RankedLookup:
         try:
             async with asyncio.timeout_at(began + TOTAL_SECONDS), self._one_at_a_time:
                 leagues, attacks = await repo.gaps(self.db, tags, weeks, now)
-                if self._rest_until is None or now >= self._rest_until:
-                    todo = self._in_turn([t for t in tags if t in leagues or t in attacks], now, limit)
-                    await self._look_up(todo, leagues, attacks, now, clock)
+
+                async def read(tag: str) -> None:
+                    if tag in attacks:
+                        await self._read_attacks(tag, leagues.get(tag, ()), now, clock)
+                    else:
+                        await self._read_leagues(tag, leagues[tag], now)
+
+                await self._look_up([t for t in tags if t in leagues or t in attacks], read, now, limit)
         except TimeoutError:
             log.warning("Looking up ranked weeks of %d players: the time was up", len(tags))
         return len(await self._missing(tags, weeks, now))
+
+    async def fill_leagues(self, tags: Sequence[str], now: datetime, *, limit: int) -> None:
+        """Look up the leagues of the last four weeks that aren't known, for ``limit`` players at most: ahead
+        of time, for a clan's rule about them."""
+
+        async def read(tag: str) -> None:
+            answer = await self._get(f"/players/{quote(tag, safe='')}/leaguehistory")
+            await repo.save_last_four(self.db, tag, leagues_by_week(answer), now)
+
+        if unsure := await repo.unsure_leagues(self.db, tags, now):
+            with suppress(TimeoutError):  # the rest has its turn in the next round
+                async with asyncio.timeout(TOTAL_SECONDS), self._one_at_a_time:
+                    await self._look_up([t for t in tags if t in unsure], read, now, limit)
 
     async def _missing(self, tags: Sequence[str], weeks: int, now: datetime) -> set[str]:
         leagues, attacks = await repo.gaps(self.db, tags, weeks, now)
@@ -103,14 +123,12 @@ class RankedLookup:
         return sorted(todo, key=lambda t: self._unread.get(t, _NEVER))[:limit]
 
     async def _look_up(
-        self,
-        tags: Sequence[str],
-        leagues: Mapping[str, Iterable[str]],
-        attacks: set[str],
-        now: datetime,
-        clock: Callable[[], datetime],
+        self, tags: Iterable[str], read: Callable[[str], Awaitable[None]], now: datetime, limit: int | None
     ) -> None:
         """Some players at a time, and each to the end: what was read of them stays, whatever comes later."""
+        if self._rest_until and now < self._rest_until:
+            return
+        tags = self._in_turn(tags, now, limit)
         self._failed, trouble, waiting = 0, [], iter(tags)
 
         async def work() -> None:
@@ -121,10 +139,7 @@ class RankedLookup:
                 self._unread[tag] = now
                 self._in_vain.discard(tag)
                 try:
-                    if tag in attacks:
-                        await self._read_attacks(tag, leagues.get(tag, ()), now, clock)
-                    else:
-                        await self._read_leagues(tag, leagues[tag], now)
+                    await read(tag)
                 except TROUBLE as e:
                     self._failed += 1
                     self._in_vain.add(tag)
@@ -150,7 +165,9 @@ class RankedLookup:
         oldest = monday_of(repo.window(now, repo.MOST_WEEKS)[0])
         answer = await self._get(f"/players/{quote(tag, safe='')}/leaguehistory")
         found = {week: league for week, league in past_leagues(answer).items() if week >= oldest}
-        await repo.save_leagues(self.db, tag, dict.fromkeys(wanted) | found, now)
+        # A clan's rule goes by these notes, too: a season in Legend League I counts in each of its weeks.
+        every = leagues_by_week(answer)
+        await repo.save_leagues(self.db, tag, {week: every.get(week) for week in wanted} | found, now)
         return found
 
     async def _read_attacks(
@@ -247,6 +264,20 @@ def past_leagues(answer: Mapping[str, Any] | None) -> dict[str, str]:
         if league and (week not in out or is_legend_one(out[week])):
             out[week] = league
     return out
+
+
+def leagues_by_week(answer: Mapping[str, Any] | None) -> dict[str, str]:
+    """week -> the league a player was in, from their league history. It lists a season in Legend League I
+    once, by its first week, also if they only moved up during it: that's every week of it without another
+    tournament."""
+    below, seasons = {}, []
+    for item in (answer or {}).get("items") or ():
+        began, league = item["leagueSeasonId"], league_by_id(item["leagueTierId"])
+        if is_legend_one(league):
+            seasons += [week_of(began + n * int(WEEK.total_seconds())) for n in range(4)]
+        elif league:
+            below[week_of(began)] = league
+    return dict.fromkeys(seasons, LEGEND_ONE) | below
 
 
 def attacks_in(answer: Mapping[str, Any] | None) -> tuple[str | None, dict[str, list[repo.Attack]]]:
